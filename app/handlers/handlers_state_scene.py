@@ -360,7 +360,7 @@ from ..story_generation import (
     archive_story_voiceover_version,
     archive_story_subject_titles,
     build_narration_windows_for_intervals,
-    format_story_scene_plan,
+    format_story_visual_overview,
     story_style_uses_character_references_only,
     story_visual_style_config,
     generate_story_audio,
@@ -3256,7 +3256,7 @@ async def _approve_story_audio_and_build_scenes(
         await update.message.reply_text("Gemini не вернул план видеоряда. Попробуйте ещё раз.")
         return True
     session["scenes_plan"] = plan
-    session["scenes_text"] = scenes["text_plan"]
+    session["scenes_text"] = format_story_visual_overview(plan)
     session[STORY_CHARACTER_BIBLE_SESSION_KEY] = (
         scenes.get("character_bible") if isinstance(scenes.get("character_bible"), list) else []
     )
@@ -3373,11 +3373,10 @@ async def _approve_story_audio_and_build_scenes(
         session["state"] = STATE_WAITING_OVERLAY_TITLE_STYLE_APPROVAL
         session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] = "editorial_scene_approval"
         return await _ask_overlay_title_style_approval(update, session, context)
-    await _reply_text_chunked(update, scenes["text_plan"])
+    await _reply_text_chunked(update, session["scenes_text"])
     await _reply_text_with_optional_markup(
         update,
-        "Проверьте, что каждый кадр подтверждает расположенную рядом фразу озвучки. "
-        "«ОК» — подготовить START-кадры и беззвучные Kling-промпты; иначе пришлите правку.",
+        "Если видеоряд подходит, нажмите «ОК», чтобы подготовить кадры. Если есть замечания, пришлите правку.",
         reply_markup=ok_only_markup(),
     )
     return True
@@ -6080,7 +6079,7 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
             return True
         session["state"] = STATE_WAITING_SCENE_APPROVAL
         session["scenes_plan"] = scenes["json_plan"]
-        session["scenes_text"] = scenes["text_plan"]
+        session["scenes_text"] = format_story_visual_overview(scenes["json_plan"])
         session[STORY_CHARACTER_BIBLE_SESSION_KEY] = (
             scenes.get("character_bible") if isinstance(scenes.get("character_bible"), list) else []
         )
@@ -6091,7 +6090,7 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
         ]
         SESSIONS[chat_id] = session
         await update.message.reply_text("Обновила видеоряд по правке, озвучка и её тайминг сохранены:")
-        await _reply_text_chunked(update, scenes["text_plan"])
+        await _reply_text_chunked(update, session["scenes_text"])
         await _reply_text_with_optional_markup(
             update,
             "Если всё совпадает с озвучкой — нажмите «ОК». Иначе пришлите следующую правку.",

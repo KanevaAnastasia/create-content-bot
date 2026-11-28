@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from app import discipline_modes as modes, story_generation, discipline_intro
@@ -415,6 +415,43 @@ def test_literary_story_keeps_cast_when_one_interval_spans_two_beats(monkeypatch
     assert plan[1]["action"] == "Продавщица подаёт багет."
 
 
+def test_story_overview_shows_actions_and_connection_without_technical_fields():
+    scenes = [
+        {"scene": 1, "action": "Алан поднимает взгляд.", "start_sec": 0, "lighting": "Охра",
+         "match_cut": "gaze", "cut_to_next": "Алан заканчивает в левом профиле.",
+         "next_start_pose": "На башне тот же левый профиль, взгляд вправо."},
+        {"scene": 2, "action": "Алан встречает незнакомца.", "end_sec": 10.0},
+    ]
+    overview = story_generation.format_story_visual_overview(scenes)
+    assert "1. Алан поднимает взгляд." in overview
+    assert "Склейка по взгляду. На башне тот же левый профиль, взгляд вправо." in overview
+    assert "2. Алан встречает незнакомца." in overview
+    assert "Охра" not in overview and "10.0" not in overview
+
+
+def test_matched_story_frame_uses_approved_previous_video_only(monkeypatch):
+    from app.handlers import handlers_media_scene as media
+    from app.scene_media_candidates import register_video_candidate
+
+    scenes = [
+        {"scene": 1, "generation_mode": "story"},
+        {"scene": 2, "generation_mode": "story", "model": "kling_3_0", "text": "Реплика.",
+         "opening_match_pose": "Профиль и взгляд вправо."},
+    ]
+    approved = register_video_candidate(scenes[0], language="ru", video_bytes=b"approved video")
+    register_video_candidate(scenes[0], language="ru", video_bytes=b"unapproved video")
+    extract = Mock(return_value=b"last frame")
+    monkeypatch.setattr("app.video_frame_extraction.extract_last_video_frame", extract)
+    session = {"production": {"json_plan": scenes}}
+    assert asyncio.run(media.story_match_reference(session, scenes[1], 1)) is None
+    approved["approved_for_production"] = True
+    assert asyncio.run(media.story_match_reference(session, scenes[1], 1)) == b"last frame"
+    assert asyncio.run(media.story_match_reference(session, {"generation_mode": "story"}, 1)) is None
+    raw_scene = {**scenes[1], "start_frame_prompt_raw_mode": True}
+    assert asyncio.run(media.story_match_reference(session, raw_scene, 1)) is None
+    extract.assert_called_once_with(video_bytes=b"approved video")
+
+
 def test_story_keeps_motion_and_cut_out_of_opening_image_prompt(monkeypatch):
     instructions = []
 
@@ -433,14 +470,20 @@ def test_story_keeps_motion_and_cut_out_of_opening_image_prompt(monkeypatch):
         "duration_sec": 5,
         "action": "Алан поднимает взгляд.",
         "performance_direction": "Продавщица кладёт багет и убирает руку.",
-        "cut_to_next": "По взгляду склейка на башню.",
+        "cut_to_next": "В конце Алан поднимает глаза вправо.",
+        "match_cut": "gaze",
+        "next_start_pose": "Глаза Алана уже смотрят вправо, лицо в левом профиле.",
     }
-    result, = story_generation.generate_story_production([scene])["json_plan"]
+    result, following = story_generation.generate_story_production([
+        scene, {**scene, "cut_to_next": "", "match_cut": "", "next_start_pose": ""},
+    ])["json_plan"]
     assert "time zero" in instructions[0]
     assert "Продавщица кладёт багет" not in result["start_frame_prompt"]
     assert scene["cut_to_next"] not in result["start_frame_prompt"]
     assert scene["performance_direction"] in result["video_prompt"]
     assert scene["cut_to_next"] in result["video_prompt"]
+    assert scene["next_start_pose"] in following["start_frame_prompt"]
+    assert scene["cut_to_next"] not in following["start_frame_prompt"]
 
 
 def test_literary_story_reuses_only_approved_recurring_book_characters(monkeypatch, tmp_path):

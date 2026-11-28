@@ -6712,6 +6712,9 @@ async def _scene_media_start_ok(
         scene_refs = _dedupe_image_reference_bytes(
             [*scene_reference_images, *user_reference_images, *advertising_reference_images]
         )
+    from .handlers_media_scene import story_match_reference
+
+    match_reference = await story_match_reference(session, scene, idx)
     raw_mode = bool(scene.get(START_PROMPT_RAW_MODE_KEY))
     silence_mode = str(session.get("generation_mode") or "").strip().lower() == "silence"
     if raw_mode:
@@ -6731,6 +6734,15 @@ async def _scene_media_start_ok(
             opening_scene,
             include_location=False,
             allow_grandma_face_crop_rule=not silence_mode,
+        )
+    if match_reference:
+        if match_reference not in scene_refs:
+            scene_refs.append(match_reference)
+        reference_number = scene_refs.index(match_reference) + 1
+        prompt += (
+            f" Изображение №{reference_number} показывает конец предыдущего утверждённого клипа. "
+            f"Совмести только указанную опору в стартовой композиции: {scene['opening_match_pose']} "
+            "Сохрани локацию, персонажей и предметы текущего кадра."
         )
     prompt = append_dish_visual_brief_to_prompt(prompt, _dish_visual_brief_for_scene(session, scene, idx))
     scene["start_frame_prompt_effective"] = prompt

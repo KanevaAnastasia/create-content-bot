@@ -1887,7 +1887,7 @@ def generate_story_scene_plan(
         "grandma_age (young/current/none), cat_present, time_period (present/past), "
         "characters (grandma, cat и/или id из characters), continuity_anchors, location_segment, "
         "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
-        "location_transition (true/false), transition_note.\n"
+        "location_transition (true/false), transition_note, match_cut, next_start_pose.\n"
         "Все clip_visuals одного beat подтверждают ПОЛНЫЙ смысл narration_excerpt, а не отдельные обрывки слов. "
         "Первый clip_visual сразу устанавливает весь смысловой тезис; следующие развивают его визуально. "
         f"{camera_instruction}{sound_instruction}"
@@ -2077,6 +2077,8 @@ def generate_story_scene_plan(
                 "camera_direction": camera_direction,
                 "performance_direction": str(candidate.get("performance_direction") or "").strip()[:800],
                 "cut_to_next": str(candidate.get("cut_to_next") or "").strip()[:800],
+                "match_cut": str(candidate.get("match_cut") or "").strip().lower()[:20],
+                "next_start_pose": str(candidate.get("next_start_pose") or "").strip()[:500],
                 "location": location,
                 "lighting": lighting,
                 "color_palette": color_palette,
@@ -2295,6 +2297,24 @@ def generate_story_scene_plan(
     }
 
 
+def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
+    """Show the actions and matched cuts without repeating the technical plan."""
+    from .discipline_craft import MATCH_CUT_LABELS, next_shot_match
+
+    blocks = ["Как будет выглядеть видео"]
+    for index, scene in enumerate(scenes, 1):
+        action = " ".join(str(scene.get("display_action") or scene.get("action") or "").split())
+        if not action:
+            continue
+        block = f"{index}. {action}"
+        match = next_shot_match(scene) if index < len(scenes) else None
+        if match:
+            kind, pose = match
+            block += f"\n{MATCH_CUT_LABELS[kind]}. {pose}"
+        blocks.append(block)
+    return "\n\n".join(blocks)
+
+
 def format_story_scene_plan(scenes: list[dict[str, Any]]) -> str:
     grouped: dict[int, list[dict[str, Any]]] = {}
     for scene in scenes:
@@ -2411,10 +2431,14 @@ def generate_story_production(
     user_feedback: str | None = None,
     previous_enriched_scenes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    from .discipline_craft import next_shot_match
+
     safe_scenes_plan: list[dict[str, Any]] = []
     previous_camera_direction = ""
     for index, source_scene in enumerate(scenes_plan):
         scene = dict(source_scene)
+        match = next_shot_match(scenes_plan[index - 1]) if index > 0 else None
+        scene["opening_match_pose"] = match[1] if match else ""
         scene["camera_direction"] = "locked-off camera" if scene.get(MODE_KEY) in SHORT_FORMATS and scene.get(MODE_KEY) not in STORY_CAST_MODES else _story_camera_direction(
             index,
             scene.get("camera_direction"),
@@ -2471,7 +2495,8 @@ def generate_story_production(
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
         "Describe only the initial body pose, gaze, prop positions and static framing. Keep motion, reactions after the first "
         "movement, camera travel, edit transitions and the action's result in VIDEO only. Include the correct era, "
-        "character identity, age and requested opening cast. Explicitly include each scene's "
+        "character identity, age and requested opening cast. When opening_match_pose is given, use it for the first instant "
+        "and keep this scene's own setting. Explicitly include each scene's "
         "location, lighting and color_palette. Preserve the current physical setting across adjacent semantic beats: the same architecture, "
         "key props, lighting basis and palette remain recognizable. Change it only when the approved scene has location_transition=true; "
         "then visually establish the motivated arrival described in transition_note and keep that new setting continuous in following clips. "
@@ -2508,6 +2533,8 @@ def generate_story_production(
             else str(candidate.get("start_frame_prompt_ru") or "").strip() or _fallback_start_prompt(scene)
         )
         start_prompt = _ensure_story_environment_in_start_prompt(start_prompt, scene)
+        if scene["opening_match_pose"]:
+            start_prompt += " Исходная поза на 0:00 для склейки. " + scene["opening_match_pose"]
         cast = list(scene.get("characters") or [])
         opening_cast = kling_start_frame_cast(dict(scene, start_frame_characters=candidate.get("start_frame_characters")))
         if opening_cast is None:

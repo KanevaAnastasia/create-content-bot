@@ -7,6 +7,7 @@ import io
 import logging
 import os
 import re
+from subprocess import SubprocessError
 from typing import Any
 
 from telegram import ReplyKeyboardMarkup, Update
@@ -1279,6 +1280,26 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
                 out.setdefault(k, base.strip())
 
     return out
+
+
+async def story_match_reference(session: dict, scene: dict, index: int) -> bytes | None:
+    """Use the prior approved clip only for explicitly matched Story openings."""
+    if (scene.get("generation_mode") != "story" or not scene.get("opening_match_pose")
+            or scene.get("start_frame_prompt_raw_mode") or index <= 0):
+        return None
+    from ..scene_media_candidates import continuation_source_for_scene, video_candidate_bytes
+    from ..video_frame_extraction import extract_last_video_frame
+
+    scenes = (session.get("production") or {}).get("json_plan") or []
+    source = continuation_source_for_scene(session, scenes, index)
+    if source is None:
+        return None
+    try:
+        video = await asyncio.to_thread(video_candidate_bytes, source[1])
+        return await asyncio.to_thread(extract_last_video_frame, video_bytes=video) if video else None
+    except (ValueError, RuntimeError, OSError, SubprocessError):
+        logger.warning("story match reference unavailable for scene %s", index + 1, exc_info=True)
+        return None
 
 
 def _load_scene_reference_images(
