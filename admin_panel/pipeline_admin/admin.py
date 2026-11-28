@@ -3218,19 +3218,29 @@ def _publication_recipe_for_run(run: GenerationRun) -> str:
     return ""
 
 
+def _publication_voiceover_for_run(run: GenerationRun | None) -> dict[str, str]:
+    from app.discipline_publication_copy import NARRATION_ARTIFACT_TYPES, artifact_voiceover
+
+    run_id = getattr(run, "id", None)
+    if not run_id:
+        return {}
+    rows = GenerationArtifact.objects.filter(
+        run_id=run_id, artifact_type__in=NARRATION_ARTIFACT_TYPES,
+    ).order_by("-created_at", "-id").values_list("language", "payload_json")
+    return artifact_voiceover(rows)
+
+
 def _generate_publication_copy_for_admin(
-    run: GenerationRun,
+    run: GenerationRun | None,
     *,
     current_copy: dict[str, str],
     recipe: str | None = None,
     feedback: str = "",
     project_slug: str | None = None,
 ) -> dict[str, str]:
-    recipe_text = str(recipe if recipe is not None else _publication_recipe_for_run(run)).strip()
-    if not recipe_text:
-        raise ValueError("Generation run has no recipe/script text for description generation.")
     from app.handlers.handlers_state_media import (
         _generate_social_copy_from_recipe,
+        _is_discipline_social_project,
         _refine_social_copy_from_feedback,
     )
 
@@ -3242,15 +3252,26 @@ def _generate_publication_copy_for_admin(
     resolved_project_slug = str(
         project_slug or (_project_slug_for_publication_run(run) if run is not None else "")
     ).strip() or None
+    discipline = _is_discipline_social_project(resolved_project_slug)
+    voiceover = _publication_voiceover_for_run(run) if discipline else {}
+    source_context = {"voiceover_by_lang": voiceover} if voiceover else {}
+    recipe_text = voiceover.get("ru") or voiceover.get("en")
+    if not recipe_text:
+        recipe_text = str(
+            recipe if recipe is not None else (_publication_recipe_for_run(run) if run is not None else "")
+        ).strip()
+    if not recipe_text:
+        raise ValueError("Generation run has no recipe/script text for description generation.")
     if not clean_feedback:
         return asyncio.run(
             _generate_social_copy_from_recipe(
                 recipe_text,
                 project_slug=resolved_project_slug,
+                **source_context,
             )
         )
     has_existing_copy = any(str(value or "").strip() for value in base_copy.values())
-    if not has_existing_copy:
+    if not has_existing_copy and not discipline:
         base_copy = asyncio.run(
             _generate_social_copy_from_recipe(
                 recipe_text,
@@ -3263,6 +3284,7 @@ def _generate_publication_copy_for_admin(
             previous_copy=base_copy,
             feedback=clean_feedback,
             project_slug=resolved_project_slug,
+            **source_context,
         )
     )
 

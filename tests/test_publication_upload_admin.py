@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponseRedirect
@@ -684,6 +685,33 @@ def test_admin_copy_generator_passes_project_to_hashtag_generator(monkeypatch) -
 
     assert result["instagram_ru"].endswith("#тихаядисциплина")
     assert calls == [("История", "discipline")]
+
+
+def test_discipline_admin_copy_prefers_saved_narration_over_old_form_source(monkeypatch):
+    saved = {"ru": "Алан попросил другой багет.", "en": "Alan asked for a fresh baguette."}
+    calls = []
+
+    artifacts = Mock()
+    artifacts.filter.return_value.order_by.return_value.values_list.return_value = [
+        ("ru", {"voiceover_text": ""}),
+        ("en", {"voiceover_text": saved["en"]}),
+        ("ru", {"voiceover_text": saved["ru"]}),
+        ("ru", {"voiceover_text": "Старая версия."}),
+    ]
+    monkeypatch.setattr(admin_module.GenerationArtifact, "objects", artifacts)
+
+    async def generate(source, **kwargs):
+        calls.append((source, kwargs))
+        return _empty_copy()
+
+    monkeypatch.setattr("app.handlers.handlers_state_media._generate_social_copy_from_recipe", generate)
+    run_id = uuid.uuid4()
+    admin_module._generate_publication_copy_for_admin(
+        SimpleNamespace(id=run_id), current_copy=_empty_copy(),
+        recipe="Старая идея истории.", project_slug="discipline",
+    )
+    assert calls == [(saved["ru"], {"project_slug": "discipline", "voiceover_by_lang": saved})]
+    assert artifacts.filter.call_args.kwargs["run_id"] == run_id
 
 
 def test_trial_description_retries_when_generator_copies_normal_text(monkeypatch) -> None:

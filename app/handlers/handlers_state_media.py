@@ -2745,10 +2745,11 @@ def _pop_scene_video_speed_pending(session: dict, *, scene_idx: int) -> dict | N
     return pending
 
 
-def _clean_social_copy_message(text: str) -> str:
+def _clean_social_copy_message(text: str, *, preserve_punctuation: bool = False) -> str:
     clean = sanitize_character_names_and_keys(text).strip()
-    clean = clean.replace("—", ", ").replace("–", ", ")
-    clean = clean.replace('"', "").replace("«", "").replace("»", "")
+    if not preserve_punctuation:
+        clean = clean.replace("—", ", ").replace("–", ", ")
+        clean = clean.replace('"', "").replace("«", "").replace("»", "")
     clean = clean.replace("```", "'''")
     clean = "\n".join(line.rstrip() for line in clean.splitlines()).strip()
     return clean
@@ -2908,12 +2909,6 @@ def _discipline_specific_hashtags(
     return _dedupe_hashtags(tags or ["#самодисциплина"])[:2]
 
 
-def _discipline_social_copy_is_valid(text: str) -> bool:
-    value = str(text or "").casefold()
-    forbidden = ("бабуш", "grandma", "ингредиент", "ingredient", "рецепт", "recipe")
-    return not any(marker in value for marker in forbidden)
-
-
 def _with_social_hashtags(
     text: str,
     *,
@@ -2922,7 +2917,7 @@ def _with_social_hashtags(
     advertising: bool = False,
     project_slug: str | None = None,
 ) -> str:
-    clean = _clean_social_copy_message(text)
+    clean = _clean_social_copy_message(text, preserve_punctuation=_is_discipline_social_project(project_slug))
     existing_tags = re.findall(r"#[\wа-яА-ЯёЁ]+", clean, flags=re.UNICODE)
     clean = re.sub(r"(?:^|\s)#[\wа-яА-ЯёЁ]+", "", clean, flags=re.UNICODE)
     clean = re.sub(r"[ \t]+", " ", clean)
@@ -2951,40 +2946,8 @@ def _fallback_social_copy(
     recipe: str,
     *,
     advertising: bool = False,
-    project_slug: str | None = None,
 ) -> dict[str, str]:
     recipe_text = _clean_social_copy_message(recipe)
-    if _is_discipline_social_project(project_slug):
-        ru_description = (
-            "Большое дело кажется неподъёмным, пока мы пытаемся охватить его целиком. "
-            "Эта короткая история показывает проблему, один выполнимый первый шаг и путь к завершённому результату."
-        )
-        en_description = (
-            "A big task feels overwhelming when we try to hold all of it at once. "
-            "This short story shows the problem, one doable first step, and the path to a finished result."
-        )
-        return {
-            "youtube_ru_title": "Начать важнее, чем сделать всё сразу",
-            "youtube_ru_description": _with_social_hashtags(
-                ru_description, recipe=recipe_text, language="ru", project_slug=project_slug
-            ),
-            "instagram_ru": _with_social_hashtags(
-                ru_description, recipe=recipe_text, language="ru", project_slug=project_slug
-            ),
-            "vk_ru": _with_social_hashtags(
-                ru_description, recipe=recipe_text, language="ru", project_slug=project_slug
-            ),
-            "tiktok_ru": _with_social_hashtags(
-                ru_description, recipe=recipe_text, language="ru", project_slug=project_slug
-            ),
-            "instagram_en": _with_social_hashtags(
-                en_description, recipe=recipe_text, language="en", project_slug=project_slug
-            ),
-            "youtube_en_title": "Starting matters more than doing it all at once",
-            "youtube_en_description": _with_social_hashtags(
-                en_description, recipe=recipe_text, language="en", project_slug=project_slug
-            ),
-        }
     if advertising:
         ru_description = f"Показываем товар в деле и честно разбираем последовательность действий.\n\n{recipe_text}".strip()
         en_description = f"A clear product demonstration with a practical step by step result.\n\n{recipe_text}".strip()
@@ -3043,7 +3006,6 @@ def _social_copy_prompt(
     scheduled_comment: str = "",
     advertising: bool = False,
     product_context: str = "",
-    project_slug: str | None = None,
 ) -> str:
     comment = str(scheduled_comment or "").strip()
     comment_block = (
@@ -3052,26 +3014,6 @@ def _social_copy_prompt(
         if comment
         else ""
     )
-    if _is_discipline_social_project(project_slug):
-        return (
-            "Ты редактор коротких видео проекта «Дисциплина» для Reels, YouTube Shorts, VK и TikTok.\n\n"
-            "Из утверждённой истории или метода подготовь публикационные тексты. Это НЕ кулинарный проект.\n\n"
-            "ТРЕБОВАНИЯ:\n"
-            "- русские тексты раскрывают проблему героя, применённый метод, первый выполнимый шаг и завершённый результат\n"
-            "- английские тексты являются естественной адаптацией той же истории\n"
-            "- не оформляй текст как рецепт, не добавляй ингредиенты, готовку, блюда или кулинарные шаги\n"
-            "- нигде не упоминай бабушку, бабушкины рецепты, grandma или семейную кухню\n"
-            "- русский обязательный хэштег: #тихаядисциплина, после него 1-2 русских хэштега строго по теме ролика\n"
-            "- английский обязательный хэштег: #quietdiscipline, после него 1-2 английских хэштега строго по теме ролика\n"
-            "- не добавляй кулинарные или бабушкины хэштеги\n"
-            "- без markdown, кавычек и тире; не выдумывай факты, которых нет в исходнике\n\n"
-            "Верни строго JSON объект без markdown с ключами:\n"
-            "youtube_ru_title, youtube_ru_description, instagram_ru, vk_ru, "
-            "tiktok_ru, instagram_en, youtube_en_title, youtube_en_description.\n\n"
-            f"{comment_block}"
-            "УТВЕРЖДЁННАЯ ИСТОРИЯ ИЛИ МЕТОД:\n"
-            f"{recipe.strip()}"
-        )
     if advertising:
         return (
             "Ты эксперт по рекламным Reels, YouTube Shorts и продвижению в соцсетях.\n\n"
@@ -3124,6 +3066,32 @@ def _social_copy_prompt(
     )
 
 
+async def _reviewed_discipline_social_copy(
+    recipe: str,
+    *,
+    project_slug: str | None,
+    voiceover_by_lang: dict[str, str] | None = None,
+    scheduled_comment: str = "",
+    feedback: str = "",
+    previous_copy: dict[str, str] | None = None,
+) -> dict[str, str]:
+    from ..discipline_publication_copy import generate_reviewed_copy
+
+    out = await asyncio.to_thread(
+        generate_reviewed_copy,
+        recipe,
+        generate=gemini_generate_sync,
+        voiceover_by_lang=voiceover_by_lang,
+        comment=scheduled_comment,
+        feedback=feedback,
+        previous_copy=previous_copy,
+    )
+    for language, keys in (("ru", SOCIAL_COPY_RU_KEYS), ("en", SOCIAL_COPY_EN_KEYS)):
+        for key in keys:
+            out[key] = _with_social_hashtags(out[key], recipe=recipe, language=language, project_slug=project_slug)
+    return out
+
+
 async def _generate_social_copy_from_recipe(
     recipe: str,
     *,
@@ -3131,14 +3099,16 @@ async def _generate_social_copy_from_recipe(
     advertising: bool = False,
     product_context: str = "",
     project_slug: str | None = None,
+    voiceover_by_lang: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    fallback = _fallback_social_copy(recipe, advertising=advertising, project_slug=project_slug)
+    if _is_discipline_social_project(project_slug):
+        return await _reviewed_discipline_social_copy(
+            recipe, project_slug=project_slug, voiceover_by_lang=voiceover_by_lang,
+            scheduled_comment=scheduled_comment,
+        )
+    fallback = _fallback_social_copy(recipe, advertising=advertising)
     prompt = _social_copy_prompt(
-        recipe,
-        scheduled_comment=scheduled_comment,
-        advertising=advertising,
-        product_context=product_context,
-        project_slug=project_slug,
+        recipe, scheduled_comment=scheduled_comment, advertising=advertising, product_context=product_context,
     )
     try:
         raw = await asyncio.to_thread(
@@ -3154,8 +3124,6 @@ async def _generate_social_copy_from_recipe(
     for key, fallback_value in fallback.items():
         value = _clean_social_copy_message(str(obj.get(key) or ""))
         value = value or fallback_value
-        if _is_discipline_social_project(project_slug) and not _discipline_social_copy_is_valid(value):
-            value = fallback_value
         if key in SOCIAL_COPY_RU_KEYS:
             value = _with_social_hashtags(
                 value,
@@ -3331,11 +3299,12 @@ async def _send_social_copy_for_approval(
     mapping = _social_copy_video_targets(video_targets)
     if mapping:
         await _reply_text_with_optional_markup(update, mapping)
+    discipline = _is_discipline_social_project((pending or {}).get("project_slug"))
     for title, body in _social_copy_messages(copy):
-        await _send_copyable_message(update, title, body)
+        await _send_copyable_message(update, title, body, preserve_punctuation=discipline)
     if isinstance(pending, dict) and pending.get("instagram_ru_trial_description"):
         await _send_copyable_message(update, "Instagram RU пробный Reel, скопировать отдельно",
-                                     pending["instagram_ru_trial_description"])
+                                     pending["instagram_ru_trial_description"], preserve_punctuation=discipline)
     elif isinstance(pending, dict) and pending.get("trial_generation_failed"):
         await _reply_text_with_optional_markup(update, "Пробное описание не удалось сгенерировать. Основные тексты сохранены; повторите генерацию пробного перед публикацией.")
     if isinstance(pending, dict):
@@ -3360,37 +3329,15 @@ async def _refine_social_copy_from_feedback(
     advertising: bool = False,
     product_context: str = "",
     project_slug: str | None = None,
+    voiceover_by_lang: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    discipline_fallback = _fallback_social_copy(
-        recipe,
-        advertising=advertising,
-        project_slug=project_slug,
-    )
-    fallback = previous_copy or discipline_fallback
     if _is_discipline_social_project(project_slug):
-        fallback = {
-            key: (
-                str(fallback.get(key) or "")
-                if _discipline_social_copy_is_valid(str(fallback.get(key) or ""))
-                else discipline_fallback[key]
-            )
-            for key in discipline_fallback
-        }
-    prompt = (
-        (
-            "Ты редактируешь публикационные тексты проекта «Дисциплина». Сохрани JSON-структуру и учти фидбэк. "
-            "Это описание короткой истории или метода, а не рецепт: никаких ингредиентов, блюд, готовки и рецептурной структуры. "
-            "Нигде не упоминай бабушку, grandma, бабушкины рецепты или семейную кухню. "
-            "Русские описания: #тихаядисциплина + 1-2 русских тематических хэштега. "
-            "Английские описания: #quietdiscipline + 1-2 английских тематических хэштега. "
-            "Верни строго JSON объект без markdown с ключами: youtube_ru_title, youtube_ru_description, "
-            "instagram_ru, vk_ru, tiktok_ru, instagram_en, youtube_en_title, youtube_en_description.\n\n"
-            f"ИСТОРИЯ ИЛИ МЕТОД:\n{recipe.strip()}\n\n"
-            f"ПРЕДЫДУЩИЕ ОПИСАНИЯ JSON:\n{previous_copy}\n\n"
-            f"ФИДБЭК ПОЛЬЗОВАТЕЛЯ:\n{feedback.strip()}\n"
+        return await _reviewed_discipline_social_copy(
+            recipe, project_slug=project_slug, voiceover_by_lang=voiceover_by_lang,
+            feedback=feedback, previous_copy=previous_copy,
         )
-        if _is_discipline_social_project(project_slug)
-        else
+    fallback = previous_copy or _fallback_social_copy(recipe, advertising=advertising)
+    prompt = (
         (
             "Ты редактируешь рекламные публикационные тексты для Reels, YouTube Shorts, VK и TikTok.\n"
             "Сохрани JSON-структуру. Учти фидбэк, не выдумывай свойства, обещания или факты о товаре. "
@@ -3433,8 +3380,6 @@ async def _refine_social_copy_from_feedback(
     for key, fallback_value in fallback.items():
         value = _clean_social_copy_message(str(obj.get(key) or ""))
         value = value or fallback_value
-        if _is_discipline_social_project(project_slug) and not _discipline_social_copy_is_valid(value):
-            value = fallback_value
         if key in SOCIAL_COPY_RU_KEYS:
             value = _with_social_hashtags(
                 value,
@@ -3466,6 +3411,7 @@ async def _prepare_trial_copy_for_pending(session: dict, pending: dict) -> None:
             recipe=pending["recipe"], normal_copy=pending["copy"],
             feedback=pending.get("last_feedback", ""),
             project_slug=pending.get("project_slug") or session.get("selected_project_key"),
+            voiceover_by_lang=pending.get("voiceover_by_lang"),
         )
     except Exception:
         logger.exception("Trial caption generation failed; normal copy is preserved")
@@ -3484,6 +3430,7 @@ async def _start_social_descriptions_approval(
     advertising: bool = False,
     product_context: str = "",
     project_slug: str | None = None,
+    voiceover_by_lang: dict[str, str] | None = None,
 ) -> None:
     session["state"] = STATE_WAITING_SOCIAL_DESCRIPTIONS_APPROVAL
     pending = {
@@ -3497,6 +3444,8 @@ async def _start_social_descriptions_approval(
         SOCIAL_PUBLISH_TARGETS_KEY: [],
         SOCIAL_PUBLISH_VIDEO_VARIANT_KEY: DEFAULT_PUBLICATION_VIDEO_VARIANT,
     }
+    if voiceover_by_lang:
+        pending["voiceover_by_lang"] = dict(voiceover_by_lang)
     session[SOCIAL_DESCRIPTIONS_PENDING_KEY] = pending
     from ..publication_copy_store import save_bot_publication_copy
 
@@ -3505,8 +3454,10 @@ async def _start_social_descriptions_approval(
     await _send_social_copy_for_approval(update, copy, video_targets=video_targets, pending=pending)
 
 
-async def _send_copyable_message(update: Update, title: str, body: str) -> None:
-    clean = _clean_social_copy_message(body)
+async def _send_copyable_message(
+    update: Update, title: str, body: str, *, preserve_punctuation: bool = False,
+) -> None:
+    clean = _clean_social_copy_message(body, preserve_punctuation=preserve_punctuation)
     text = f"{title}\n\n```\n{clean}\n```".strip()
     limit = 3400
     if len(text) <= limit:
@@ -3525,7 +3476,13 @@ async def _send_copyable_message(update: Update, title: str, body: str) -> None:
 
 
 async def _send_final_social_descriptions(update: Update, session: dict) -> bool:
-    recipe = str(session.get("copy_mode_description_text") or session.get("recipe_full_text") or "").strip()
+    from ..discipline_publication_copy import session_voiceover
+
+    project_slug = str(session.get("selected_project_key") or "").strip()
+    discipline_project = _is_discipline_social_project(project_slug)
+    voiceover = session_voiceover(session) if discipline_project else {}
+    recipe = str(voiceover.get("ru") or voiceover.get("en") or session.get("copy_mode_description_text")
+                 or session.get("recipe_full_text") or "").strip()
     if str(session.get("generation_mode") or "") == "copy" and recipe == "Копия видео":
         return False
     if not recipe or session.get(SOCIAL_DESCRIPTIONS_SENT_KEY) or session.get(SOCIAL_DESCRIPTIONS_PENDING_KEY):
@@ -3533,22 +3490,21 @@ async def _send_final_social_descriptions(update: Update, session: dict) -> bool
     run_id = str(session.get("generation_run_id") or "").strip()
     if not run_id:
         return False
-    resolved_recipe = await _resolve_social_recipe_text(recipe)
+    resolved_recipe = recipe if voiceover else await _resolve_social_recipe_text(recipe)
     if resolved_recipe and resolved_recipe != recipe:
         recipe = resolved_recipe
         session["recipe_full_text"] = resolved_recipe
     scheduled_comment = str(session.get("scheduled_generation_comment") or "").strip()
     advertising = is_advertising_generation(session)
     product_context = str(session.get("advertising_product_brief") or session.get("brand_context") or "")
-    project_slug = str(session.get("selected_project_key") or "").strip()
-    discipline_project = _is_discipline_social_project(project_slug)
     await reply_text_without_keyboard(
         update.message,
         (
             "Готовлю рекламные описания для публикаций на основе утверждённого источника и карточки товара.\n"
             if advertising
             else (
-                "Готовлю описания для публикаций на основе утверждённой истории или метода.\n"
+                ("Готовлю описания по тексту озвучки.\n" if voiceover
+                 else "Готовлю описания по исходному тексту ролика.\n")
                 if discipline_project
                 else "Готовлю описания для публикаций на основе утверждённого рецепта.\n"
             )
@@ -3556,11 +3512,17 @@ async def _send_final_social_descriptions(update: Update, session: dict) -> bool
         + f"Описания генерируются с учётом комментария: {'да' if scheduled_comment else 'нет'}.",
     )
     if discipline_project:
-        copy = await _generate_social_copy_from_recipe(
-            recipe,
-            scheduled_comment=scheduled_comment,
-            project_slug=project_slug,
-        )
+        try:
+            copy = await _generate_social_copy_from_recipe(
+                recipe,
+                scheduled_comment=scheduled_comment,
+                project_slug=project_slug,
+                voiceover_by_lang=voiceover,
+            )
+        except Exception:
+            logger.exception("Discipline publication copy generation failed")
+            await update.message.reply_text("Описания не прошли редактуру. Их можно повторно сгенерировать в админке.")
+            return False
     elif advertising:
         copy = await _generate_social_copy_from_recipe(
             recipe,
@@ -3594,6 +3556,7 @@ async def _send_final_social_descriptions(update: Update, session: dict) -> bool
         advertising=advertising,
         product_context=product_context,
         project_slug=project_slug,
+        voiceover_by_lang=voiceover,
     )
     return True
 
@@ -3617,7 +3580,12 @@ async def send_social_descriptions_for_recipe(update: Update, recipe: str) -> No
     )
     recipe_text = await _resolve_social_recipe_text(recipe_text)
     if discipline_project:
-        copy = await _generate_social_copy_from_recipe(recipe_text, project_slug=project_slug)
+        try:
+            copy = await _generate_social_copy_from_recipe(recipe_text, project_slug=project_slug)
+        except Exception:
+            logger.exception("Discipline publication copy generation failed")
+            await update.message.reply_text("Описания не прошли редактуру. Можно повторить генерацию.")
+            return
     else:
         copy = await _generate_social_copy_from_recipe(recipe_text)
     await _start_social_descriptions_approval(
@@ -4205,19 +4173,36 @@ async def _handle_waiting_social_descriptions_approval_state(
     }
     project_slug = str(pending.get("project_slug") or session.get("selected_project_key") or "").strip()
     if _is_discipline_social_project(project_slug):
+        from ..discipline_publication_copy import session_voiceover
+
+        voiceover = pending.get("voiceover_by_lang")
+        if not voiceover and pending.get("origin") == "production_final":
+            voiceover = session_voiceover(session)
         refinement_kwargs["project_slug"] = project_slug
+        refinement_kwargs["voiceover_by_lang"] = voiceover
     from ..publication_copy_store import save_bot_publication_copy
 
     # Preserve even legacy pending text before replacing it with a revision.
     if not pending.get("copy_revision_id"):
         save_bot_publication_copy(session, pending)
-    copy = await _refine_social_copy_from_feedback(**refinement_kwargs)
+    try:
+        copy = await _refine_social_copy_from_feedback(**refinement_kwargs)
+    except Exception:
+        logger.exception("Publication copy refinement failed")
+        session["state"] = STATE_WAITING_SOCIAL_DESCRIPTIONS_APPROVAL
+        await update.message.reply_text(
+            "Новый вариант не прошёл редактуру. Предыдущие описания сохранены. Можно прислать правку ещё раз.",
+            reply_markup=_social_descriptions_approval_markup(pending),
+        )
+        return True
     session["state"] = STATE_WAITING_SOCIAL_DESCRIPTIONS_APPROVAL
     next_pending = {
         **pending,
         "copy": copy,
         "last_feedback": feedback,
     }
+    if refinement_kwargs.get("voiceover_by_lang"):
+        next_pending["voiceover_by_lang"] = refinement_kwargs["voiceover_by_lang"]
     next_pending.pop("instagram_ru_trial_description", None)
     session[SOCIAL_DESCRIPTIONS_PENDING_KEY] = next_pending
     from ..publication_copy_store import save_bot_publication_copy

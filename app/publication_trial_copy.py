@@ -2,7 +2,7 @@
 from .publications import strip_instagram_ru_attribution
 
 
-async def generate_trial_copy(*, recipe, normal_copy, feedback="", project_slug=None, refine=None):
+async def generate_trial_copy(*, recipe, normal_copy, feedback="", project_slug=None, voiceover_by_lang=None, refine=None):
     if not str(recipe or "").strip():
         raise ValueError("Для пробного описания нужен исходный текст.")
     if refine is None:
@@ -16,10 +16,11 @@ async def generate_trial_copy(*, recipe, normal_copy, feedback="", project_slug=
         + str(feedback or "")
     )
     normal = strip_instagram_ru_attribution(str(normal_copy.get("instagram_ru") or "")).casefold()
+    voiceover_context = {"voiceover_by_lang": voiceover_by_lang} if voiceover_by_lang else {}
     for attempt in range(2):
         result = await refine(recipe=recipe, previous_copy=dict(normal_copy),
                               feedback=instruction + (" Полностью перепиши совпавший вариант." if attempt else ""),
-                              project_slug=project_slug)
+                              project_slug=project_slug, **voiceover_context)
         trial = strip_instagram_ru_attribution(str(result.get("instagram_ru") or ""))
         if trial.strip() and trial.casefold() != normal:
             return trial

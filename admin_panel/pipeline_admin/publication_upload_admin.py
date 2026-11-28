@@ -682,11 +682,13 @@ def _generate_instagram_ru_trial_description(
     normal_copy: dict[str, str],
     feedback: str = "",
     project_slug: str | None = None,
+    voiceover_by_lang: dict[str, str] | None = None,
 ) -> str:
     """Generate a distinct RU Trial Reel caption without the normal attribution."""
     from app.handlers.handlers_state_media import _refine_social_copy_from_feedback
 
-    clean_recipe = str(recipe or "").strip()
+    voiceover = voiceover_by_lang or {}
+    clean_recipe = str(voiceover.get("ru") or voiceover.get("en") or recipe or "").strip()
     if not clean_recipe:
         raise ValueError("Для пробного описания нужен исходный текст или рецепт.")
     instruction = (
@@ -712,6 +714,7 @@ def _generate_instagram_ru_trial_description(
                     + " Предыдущий вариант совпал с основным. Перепиши его полностью: другой хук, другая структура и формулировки."
                 ),
                 project_slug=project_slug,
+                **({"voiceover_by_lang": voiceover} if voiceover else {}),
             )
         )
         trial_description = strip_instagram_ru_attribution(
@@ -912,6 +915,7 @@ def generation_upload_view(self, request, object_id):
                 normal_copy=copy_payload,
                 feedback=feedback,
                 project_slug=selected_project,
+                voiceover_by_lang=legacy._publication_voiceover_for_run(run) if selected_project == "discipline" else None,
             )
             _save_instagram_ru_trial_draft(run, trial_description)
             legacy._save_publication_copy_draft(

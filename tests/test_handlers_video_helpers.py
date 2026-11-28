@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app import publication_copy_store
 
 from app.handlers import (
@@ -6095,64 +6097,80 @@ def test_social_copy_prompts_forbid_unconfirmed_personal_grandma_cliches(monkeyp
     assert "рецепт моей бабушки" in captured["prompt"]
 
 
-def test_discipline_social_copy_is_story_not_recipe_and_uses_project_hashtags(monkeypatch):
-    captured: dict[str, str] = {}
-    fallback = handlers_state_media._fallback_social_copy(
-        "Герой откладывает большой проект из-за прокрастинации.",
-        project_slug="discipline",
-    )
-    generated = dict(fallback)
-    generated.update(
-        {
-            "youtube_ru_title": "Как начать большой проект",
-            "youtube_ru_description": (
-                "Проект кажется огромным, поэтому герой выбирает один первый шаг. "
-                "#бабушкинырецепты #прокрастинация"
-            ),
-            "instagram_en": (
-                "An overwhelming project becomes doable after one first step. "
-                "#grandmasrecipes #procrastination"
-            ),
-            "vk_ru": "Рецепт бабушки: добавить ингредиенты.",
-        }
-    )
+def test_discipline_final_copy_uses_actual_voiceover_even_without_original_idea(monkeypatch):
+    calls = {}
 
-    def fake_gemini(prompt: str, **_kwargs) -> str:
-        captured["prompt"] = prompt
-        return json.dumps(generated, ensure_ascii=False)
+    async def generate(source, **kwargs):
+        calls.update(source=source, **kwargs)
+        return {"instagram_ru": "Алану достался чёрствый багет."}
 
-    monkeypatch.setattr(handlers_state_media, "gemini_generate_sync", fake_gemini)
-    result = asyncio.run(
-        handlers_state_media._generate_social_copy_from_recipe(
-            "Герой откладывает большой проект из-за прокрастинации.",
-            project_slug="discipline",
-        )
-    )
+    async def approve(_update, **kwargs):
+        calls.update(approval=kwargs)
 
-    assert "Это НЕ кулинарный проект" in captured["prompt"]
-    assert "#тихаядисциплина" in captured["prompt"]
-    assert "#quietdiscipline" in captured["prompt"]
-    assert "#тихаядисциплина #прокрастинация" in result["youtube_ru_description"]
-    assert "#quietdiscipline #procrastination" in result["instagram_en"]
-    assert "бабуш" not in result["youtube_ru_description"].lower()
-    assert "grandma" not in result["instagram_en"].lower()
-    assert "рецепт" not in result["vk_ru"].lower()
-    assert "ингредиент" not in result["vk_ru"].lower()
+    monkeypatch.setattr(handlers_state_media, "_generate_social_copy_from_recipe", generate)
+    monkeypatch.setattr(handlers_state_media, "_start_social_descriptions_approval", approve)
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    session = {
+        "generation_run_id": "example",
+        "selected_project_key": "discipline",
+        "generation_mode": "story",
+        "story_voiceover_text": "Алан стесняется попросить свежий багет.",
+        "story_voiceover_text_en": "Alan is too embarrassed to ask for a fresh baguette.",
+    }
+    assert asyncio.run(handlers_state_media._send_final_social_descriptions(update, session))
+    assert calls["source"] == session["story_voiceover_text"]
+    assert calls["voiceover_by_lang"] == {
+        "ru": session["story_voiceover_text"],
+        "en": session["story_voiceover_text_en"],
+    }
+    assert calls["approval"]["voiceover_by_lang"] == calls["voiceover_by_lang"]
 
 
-def test_discipline_social_copy_fallback_has_no_cooking_structure():
-    copy = handlers_state_media._fallback_social_copy(
-        "Я никогда не начну этот проект, он огромный!",
-        project_slug="discipline",
-    )
+def test_discipline_copy_gets_separate_editorial_review_and_rejects_failed_edit(monkeypatch):
+    prompts = []
+    draft = {
+        "youtube_ru_title": "Как попросить свежий багет",
+        "youtube_ru_description": "Алан просит заменить хлеб.",
+        "instagram_ru": "Важно отметить, что Алан попросил заменить хлеб.",
+        "vk_ru": "Алан боится задержать очередь.",
+        "tiktok_ru": "Он хотел попросить другой багет.",
+        "instagram_en": "Could you ask for a fresh baguette with a line behind you?",
+        "youtube_en_title": "Asking for a fresh baguette",
+        "youtube_en_description": "Alan wants to ask for a different loaf.",
+    }
+    edit = {**draft, "instagram_ru": "Вам дали чёрствый багет. Попросите другой, если сзади очередь? #бабушкинырецепты"}
 
-    all_text = "\n".join(copy.values()).lower()
-    assert "#тихаядисциплина" in copy["youtube_ru_description"]
-    assert "#quietdiscipline" in copy["youtube_en_description"]
-    assert "рецепт" not in all_text
-    assert "ингредиент" not in all_text
-    assert "бабуш" not in all_text
-    assert "grandma" not in all_text
+    def generate(prompt, **_kwargs):
+        prompts.append(prompt)
+        return json.dumps(draft if len(prompts) == 1 else edit, ensure_ascii=False)
+
+    monkeypatch.setattr(handlers_state_media, "gemini_generate_sync", generate)
+    voiceover = {"ru": "Алан стеснялся попросить другой багет.", "en": "Alan wanted a fresh loaf."}
+    result = asyncio.run(handlers_state_media._generate_social_copy_from_recipe(
+        voiceover["ru"], project_slug="discipline", voiceover_by_lang=voiceover,
+    ))
+
+    assert len(prompts) == 2
+    assert voiceover["en"] in prompts[0] and voiceover["en"] in prompts[1]
+    assert "CONTENT_FABRIC_WRITING_STYLE" in prompts[1]
+    assert result["instagram_ru"].split("\n\n", 1)[0] == edit["instagram_ru"].split(" #", 1)[0]
+    assert "#тихаядисциплина" in result["instagram_ru"]
+    assert "#quietdiscipline" in result["instagram_en"]
+    assert "#бабушкинырецепты" not in result["instagram_ru"]
+
+    prompts.clear()
+
+    def unchanged(prompt, **_kwargs):
+        prompts.append(prompt)
+        return json.dumps(draft, ensure_ascii=False)
+
+    monkeypatch.setattr(handlers_state_media, "gemini_generate_sync", unchanged)
+    with pytest.raises(ValueError):
+        asyncio.run(handlers_state_media._generate_social_copy_from_recipe(
+            voiceover["ru"], project_slug="discipline", voiceover_by_lang=voiceover,
+        ))
+    assert len(prompts) == 3
+    assert "шаблонное вступление" in prompts[-1]
 
 
 def test_final_social_descriptions_skip_when_pending_exists(monkeypatch):
