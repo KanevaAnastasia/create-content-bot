@@ -1,4 +1,6 @@
 """Editorial vocabulary and generation constraints; not a virality scoring model."""
+from textwrap import shorten
+
 TECHNIQUES = {
     'attention': (
         'Информационный разрыв', 'Нарушение ожидания', 'Узнаваемое скрытое поведение',
@@ -110,6 +112,27 @@ MATCH_CUT_LABELS = {
     'occlusion': 'Склейка через перекрытие',
 }
 
+_SHOT_LABELS = {
+    'close-up': 'Крупный план',
+    'extreme close-up': 'Сверхкрупный план',
+    'tight medium close-up': 'Плотный средне-крупный план',
+    'medium close-up': 'Средне-крупный план',
+    'medium': 'Средний план',
+    'medium shot': 'Средний план',
+    'wide': 'Общий план',
+    'wide shot': 'Общий план',
+    'detail': 'Деталь',
+}
+_CAMERA_LABELS = {
+    'locked-off camera': 'Камера неподвижна',
+    'slow optical zoom-in within the existing frame': 'Плавное приближение внутри кадра',
+    'slow optical zoom-in': 'Плавное приближение',
+    'tracking shot': 'Камера следует за героем',
+    'pov shot': 'Кадр глазами героя',
+    'over-the-shoulder shot': 'Съёмка через плечо',
+    'gentle orbit shot': 'Камера плавно огибает героя',
+}
+
 
 def next_shot_match(scene):
     kind = str(scene.get('match_cut') or '').strip().lower()
@@ -117,6 +140,32 @@ def next_shot_match(scene):
     if kind in MATCH_CUT_LABELS and pose and str(scene.get('cut_to_next') or '').strip():
         return kind, pose
     return None
+
+
+def format_story_camera_plan(scene: dict) -> str:
+    """Render the saved storyboard for human review, independent of prompt edits."""
+    if scene.get('generation_mode') != 'story':
+        return ''
+
+    shot = shorten(str(scene.get('shot_type') or ''), width=75, placeholder='…')
+    camera = shorten(str(scene.get('camera_direction') or ''), width=140, placeholder='…')
+    framing = '. '.join(
+        label for label in (_SHOT_LABELS.get(shot.lower(), shot), _CAMERA_LABELS.get(camera.lower(), camera))
+        if label
+    )
+    lines = [framing] if framing else []
+    match = next_shot_match(scene)
+    details = (
+        ('В начале', scene.get('opening_match_pose')),
+        ('В кадре', scene.get('performance_direction') or scene.get('display_action') or scene.get('action')),
+        (MATCH_CUT_LABELS[match[0]] if match else 'Финал плана', scene.get('cut_to_next')),
+    )
+    for label, value in details:
+        if value:
+            direction = shorten(str(value), width=195, placeholder='…')
+            if direction:
+                lines.append(f'{label}. {direction}')
+    return '\n'.join(['Операторская задумка по плану', *lines]) if lines else ''
 
 
 def shot_direction_text(scene):

@@ -5329,6 +5329,13 @@ def _scene_video_provider_payload_for_language(scene: dict, pending: dict, langu
     return payload
 
 
+def _scene_video_review_caption(scene: dict, caption: str) -> str:
+    from ..discipline_craft import format_story_camera_plan
+
+    review_caption = "\n\n".join(filter(None, (caption, format_story_camera_plan(scene))))
+    return review_caption if len(review_caption.encode("utf-16-le")) <= 2048 else caption
+
+
 async def _deliver_scene_video_result(
     update: Update,
     *,
@@ -5356,7 +5363,10 @@ async def _deliver_scene_video_result(
     sent_message = await _safe_reply_video(
         update.message,
         video=vb,
-        caption=f"Сцена {idx + 1}/{total}, язык {language}: видео готово{caption_suffix}",
+        caption=_scene_video_review_caption(
+            scene,
+            f"Сцена {idx + 1}/{total}, язык {language}: видео готово{caption_suffix}",
+        ),
     )
     latest_candidate = latest_scene_video_candidate(scene, language)
     register_media_message_candidate(
@@ -9019,9 +9029,10 @@ async def _handle_scene_syntax_fallback_pending(
     sent_message = await _safe_reply_video(
         update.message,
         video=vb,
-        caption=(
+        caption=_scene_video_review_caption(
+            scene,
             f"Сцена {idx + 1}/{total}, язык {language}: видео готово. "
-            "Источник: Syntax fallback."
+            "Источник: Syntax fallback.",
         ),
     )
     cost_summary = _store_scene_video_result(

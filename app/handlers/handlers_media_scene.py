@@ -15,6 +15,7 @@ from telegram import ReplyKeyboardMarkup, Update
 from ..assets import ASSETS
 from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
+from ..discipline_craft import format_story_camera_plan
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
 from .handlers_media_core import (
     _decode_b64,
@@ -313,11 +314,15 @@ def _video_approval_text(scene: dict, scene_index: int, total: int, *, languages
                 lines.append(f"• {speaker}: {text}")
         if lines:
             dialogue_block = "Структура говорящих в сцене 1:\n" + "\n".join(lines) + "\n\n"
+    camera_plan = format_story_camera_plan(scene)
+    if camera_plan:
+        camera_plan += "\n\n"
     return (
         f"Сцена {scene_index}/{total} — апрув перед генерацией видео.\n"
         f"Модель: {model}, длительность: {duration} сек\n"
         f"Язык текущей генерации: {current_lang}\n"
         f"Языков сцены: {', '.join(resolved_languages)}\n\n"
+        f"{camera_plan}"
         f"{dialogue_block}"
         "VIDEO PROMPT (как уйдут в генератор) — по языкам:\n"
         f"{prompts_text}\n\n"

@@ -1161,6 +1161,36 @@ def test_video_approval_text_shows_prompts_for_all_languages():
     assert "[en]" in text
 
 
+def test_story_video_approval_explains_camera_action_and_both_cut_boundaries():
+    scene = {
+        "generation_mode": "story",
+        "shot_type": "close-up",
+        "camera_direction": "locked-off camera",
+        "performance_direction": "Пальцы касаются корки, Алан замирает на полсекунды.",
+        "opening_match_pose": "Рука входит слева, как в конце прошлого плана.",
+        "match_cut": "gaze",
+        "cut_to_next": "Алан смотрит вправо на продавщицу.",
+        "next_start_pose": "Взгляд направлен вправо, продавщица в той же точке кадра.",
+        "video_prompt": "The exact Kling prompt.",
+    }
+
+    text = handlers_media_scene._video_approval_text(scene, scene_index=2, total=5)
+
+    heading = "Операторская задумка"
+    assert text.index(heading) < text.index("The exact Kling prompt.")
+    assert "Крупный план" in text
+    assert "Камера неподвижна" in text
+    assert scene["opening_match_pose"] in text
+    assert scene["performance_direction"] in text
+    assert f"Склейка по взгляду. {scene['cut_to_next']}" in text
+
+    caption = handlers_state_media._scene_video_review_caption(scene, "Сцена 2 готова.")
+    assert caption.startswith("Сцена 2 готова.\n\nОператорская задумка")
+    assert scene["opening_match_pose"] in caption
+    assert "The exact Kling prompt." not in caption
+    assert handlers_state_media._scene_video_review_caption({}, "Сцена 2 готова.") == "Сцена 2 готова."
+
+
 def test_video_approval_text_shows_multi_speaker_dialogue_structure():
     scene = {
         "model": "veo3_fast",
