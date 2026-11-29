@@ -24,15 +24,18 @@ from app.handlers.handlers_media_core import SyntaxFallbackPendingConfirmation, 
 from app.handlers.handlers_state_commands import generate_video_command
 from app.handlers.handlers_state_scene import on_message_reaction, on_text
 from app.scene_media_candidates import (
+    mark_video_candidate_approved,
     register_image_candidate,
     register_media_message_candidate,
     register_video_candidate,
+    resolve_latest_approved_scene_video_for_final_build,
     resolve_scene_video_for_production,
 )
 from app.scene_media_store import (
     persist_image_candidate,
     persist_message_link,
     persist_video_candidate,
+    persist_video_candidate_state,
     rebuild_production_session,
 )
 from app.state import SESSIONS
@@ -618,6 +621,26 @@ def test_save_and_load_session_restores_bytes_and_scene_candidates(monkeypatch):
     assert selected is not None
     assert selected["candidate_id"] == latest_video["candidate_id"]
     assert selected["speed_coef"] == 1.2
+
+
+def test_video_approval_order_survives_reloading_candidate_rows(monkeypatch):
+    _install_sqlite(monkeypatch)
+    scene = {"text": "Реплика", "duration_sec": 6}
+    session = {"production": {"json_plan": [scene]}}
+    earlier = register_video_candidate(scene, language="ru", video_bytes=b"earlier")
+    later = register_video_candidate(scene, language="ru", video_bytes=b"later")
+    for candidate in (earlier, later):
+        persist_video_candidate(session, scene_idx=0, candidate=candidate)
+    for candidate in (later, earlier):
+        mark_video_candidate_approved(scene, "ru", candidate["candidate_id"])
+        persist_video_candidate_state(candidate)
+    persist_video_candidate_state({
+        "candidate_id": earlier["candidate_id"], "liked": True, "approved_for_production": True,
+    })
+
+    rebuild_production_session(session, session["generation_run_id"], include_media_blobs=False)
+
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "ru")["candidate_id"] == earlier["candidate_id"]
 
 
 def test_video_candidate_persistence_drops_zero_duration_speech_cues(monkeypatch):

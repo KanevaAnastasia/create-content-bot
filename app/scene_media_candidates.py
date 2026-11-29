@@ -14,10 +14,18 @@ DEFAULT_SCENE_VIDEO_SPEED_COEF = 1.0
 DEFAULT_VEO_SCENE_VIDEO_SPEED_COEF = 1.1
 SCENE_MEDIA_MESSAGE_INDEX_KEY = "scene_media_message_index"
 CYRILLIC_CHAR_RE = re.compile(r"[А-Яа-яЁё]")
+VIDEO_APPROVED_AT_KEY = "approved_at"
 
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def video_approval_params(params: Any) -> dict[str, Any]:
+    return {
+        **(params if isinstance(params, dict) else {}),
+        VIDEO_APPROVED_AT_KEY: _utc_now_iso(),
+    }
 
 
 def _encode_b64(data: bytes) -> str:
@@ -104,7 +112,7 @@ def _legacy_end_image_candidate(scene: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _legacy_video_candidate(scene: dict[str, Any], language: str) -> dict[str, Any] | None:
+def legacy_video_candidate(scene: dict[str, Any], language: str) -> dict[str, Any] | None:
     results = scene.get("video_results_by_lang")
     if not isinstance(results, dict):
         return None
@@ -206,7 +214,7 @@ def resolve_scene_video_for_production(scene: dict[str, Any], language: str) -> 
     bucket = mapping.get(lang)
     candidates = [item for item in bucket if isinstance(item, dict)] if isinstance(bucket, list) else []
     if not candidates:
-        legacy = _legacy_video_candidate(scene, lang)
+        legacy = legacy_video_candidate(scene, lang)
         return legacy
     approved = [item for item in candidates if bool(item.get("approved_for_production"))]
     if approved:
@@ -232,7 +240,7 @@ def resolve_latest_approved_scene_video_for_final_build(
         if bool(item.get("approved_for_production")) and _candidate_matches_final_build_language(item, lang)
     ]
     if approved:
-        return approved[-1]
+        return most_recent_video_approval(approved)
     # Story visuals are deliberately generated once as silent Russian clips.
     # Localized final builds add their own narration and subtitles, so an EN
     # track must reuse the approved visual instead of requiring a duplicate
@@ -246,11 +254,23 @@ def resolve_latest_approved_scene_video_for_final_build(
             and _candidate_matches_final_build_language(item, "ru")
         ]
         if ru_candidates:
-            return ru_candidates[-1]
-    legacy = _legacy_video_candidate(scene, lang)
+            return most_recent_video_approval(ru_candidates)
+    legacy = legacy_video_candidate(scene, lang)
     if legacy is not None and bool(legacy.get("approved_for_production")):
         return legacy
     return None
+
+
+def most_recent_video_approval(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    # Historical rows predate approval timestamps and are restored in creation order.
+    selected = candidates[-1]
+    latest_at = ""
+    for candidate in candidates:
+        params = candidate.get("generation_params_json")
+        approved_at = str(params.get(VIDEO_APPROVED_AT_KEY) or "") if isinstance(params, dict) else ""
+        if approved_at and approved_at >= latest_at:
+            selected, latest_at = candidate, approved_at
+    return selected
 
 
 def scene_has_narration(scene: dict[str, Any]) -> bool:
@@ -329,7 +349,7 @@ def latest_scene_video_candidate(scene: dict[str, Any], language: str) -> dict[s
     bucket = mapping.get(lang)
     if isinstance(bucket, list) and bucket:
         return bucket[-1]
-    return _legacy_video_candidate(scene, lang)
+    return legacy_video_candidate(scene, lang)
 
 
 def find_image_candidate(scene: dict[str, Any], candidate_id: str) -> dict[str, Any] | None:
@@ -448,6 +468,7 @@ def mark_video_candidate_approved(
     if candidate is None:
         return None
     candidate["approved_for_production"] = True
+    candidate["generation_params_json"] = video_approval_params(candidate.get("generation_params_json"))
     if speed_coef is not None:
         candidate["speed_coef"] = float(speed_coef)
     else:

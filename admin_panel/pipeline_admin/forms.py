@@ -7,6 +7,7 @@ from typing import Any
 from django import forms
 
 from app.media_file_store import store_scene_candidate_media
+from app.scene_media_candidates import video_approval_params
 
 from .models import ChatSession, GenerationRun, Scene, SceneImageCandidate, SceneVideoCandidate
 
@@ -618,6 +619,8 @@ class SceneVideoCandidateAdminForm(forms.ModelForm):
 
     def save(self, commit=True):
         obj: SceneVideoCandidate = super().save(commit=False)
+        if obj.approved_for_production and "approved_for_production" in self.changed_data:
+            obj.generation_params_json = video_approval_params(obj.generation_params_json)
         uploaded = self.cleaned_data.get("replacement_video")
         if uploaded is not None:
             payload = uploaded.read()

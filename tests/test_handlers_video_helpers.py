@@ -898,6 +898,48 @@ def test_approve_scene_video_snapshots_speech_source_for_future_subtitles(monkey
     assert persisted[-1]["speech_by_lang"]["ru"] == "Старая фраза."
 
 
+def test_video_approval_and_qa_use_the_regenerated_preview(monkeypatch):
+    from app.ai_approval_service import AIApprovalResult, AI_APPROVAL_STATUS_APPROVE
+    from app.scene_media_candidates import resolve_latest_approved_scene_video_for_final_build
+
+    scene = {"video_approvals_by_lang": {"ru": False, "en": True}}
+    old = handlers_state_media.register_video_candidate(scene, language="ru", video_bytes=b"old", speed_coef=1.4)
+    old.update(approved_for_production=True, liked=True)
+    english = handlers_state_media.register_video_candidate(scene, language="en", video_bytes=b"english")
+    english["approved_for_production"] = True
+    current = handlers_state_media.register_video_candidate(scene, language="ru", video_bytes=b"preview")
+    scene["video_results_by_lang"] = {"ru": {"candidate_id": current["candidate_id"], "video_b64": "cHJldmlldw=="}}
+    handlers_state_media.register_video_candidate(scene, language="ru", video_bytes=b"unshown")
+    persisted = []
+    monkeypatch.setattr(handlers_state_media, "_persist_video_state_best_effort", lambda item: persisted.append(item))
+
+    result = AIApprovalResult(
+        status=AI_APPROVAL_STATUS_APPROVE,
+        stage="video",
+        speech_recognized_text="Реплика нового видео",
+    )
+    handlers_state_media._store_ai_video_speech_qa(scene, "ru", result)
+    handlers_state_media._approve_scene_video_language(scene, "ru")
+
+    assert handlers_state_media._scene_video_bytes_for_language(scene, "ru") == b"preview"
+    assert current["speech_by_lang"]["ru"] == "Реплика нового видео"
+    assert current["speed_coef"] == 1.0
+    assert current["approved_for_production"] is True
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "ru") is current
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "en") is english
+    assert all(candidate is current for candidate in persisted)
+
+
+def test_changing_video_speed_does_not_approve_a_pending_preview(monkeypatch):
+    scene = {}
+    candidate = handlers_state_media.register_video_candidate(scene, language="ru", video_bytes=b"preview")
+    monkeypatch.setattr(handlers_state_media, "_persist_video_state_best_effort", lambda item: None)
+
+    assert handlers_state_media._set_scene_video_speed(scene, "ru", 1.2)
+    assert candidate["speed_coef"] == 1.2
+    assert candidate["approved_for_production"] is False
+
+
 def test_approve_scene_video_uses_veo_default_speed_when_missing(monkeypatch):
     scene = {"model": "veo3_fast", "text": "Фраза"}
     candidate = handlers_state_media.register_video_candidate(scene, language="ru", video_bytes=b"video")

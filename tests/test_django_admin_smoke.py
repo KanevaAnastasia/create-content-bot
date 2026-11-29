@@ -3223,9 +3223,11 @@ def test_django_admin_video_candidate_form_replaces_blob():
     assert saved.video_blob == b"new-video"
     assert saved.approved_for_production is True
     assert saved.speed_coef == 1.1
+    assert saved.generation_params_json["approved_at"]
 
 
-def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monkeypatch, tmp_path):
+@pytest.mark.parametrize("stale_scene_videos", [False, True])
+def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monkeypatch, tmp_path, stale_scene_videos):
     admin_dir = Path(__file__).resolve().parents[1] / "admin_panel"
     sys.path.insert(0, str(admin_dir))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
@@ -3236,7 +3238,10 @@ def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monke
     source = tmp_path / "subtitled.mp4"
     source.write_bytes(b"approved captions")
     run = SimpleNamespace(id=uuid.uuid4())
-    artifact = SimpleNamespace(id=uuid.uuid4())
+    artifact = SimpleNamespace(
+        id=uuid.uuid4(),
+        payload_json={"scene_video_fingerprint": "stale"} if stale_scene_videos else {},
+    )
     updates, builds, statuses = [], [], []
     manager = SimpleNamespace(get=lambda **_: run,
                               filter=lambda **_: SimpleNamespace(update=lambda **kw: updates.append(kw)))
@@ -3262,6 +3267,11 @@ def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monke
     monkeypatch.setattr(module, "trigger_final_completion_followup", forbidden)
     monkeypatch.setattr(module, "_advance_series_after_successful_queued_final_build", forbidden)
     module._run_final_build_batch(str(run.id), "ru", ["titled_subtitled_music"], deliver=False)
+    if stale_scene_videos:
+        assert builds == []
+        assert statuses[-1]["status"] == "failed"
+        assert updates[-1]["status"] == "final_render_failed"
+        return
     assert len(builds) == 1
     assert builds[0]["target_variants"] == ["titled_subtitled_music"]
     assert builds[0]["source_subtitled_video_path"] == source

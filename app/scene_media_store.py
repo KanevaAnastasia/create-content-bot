@@ -23,7 +23,9 @@ from .models import GenerationArtifact, GenerationRun, Scene, SceneImageCandidat
 from .scene_media_candidates import (
     DEFAULT_SCENE_VIDEO_SPEED_COEF,
     SCENE_MEDIA_MESSAGE_INDEX_KEY,
+    VIDEO_APPROVED_AT_KEY,
     default_scene_video_speed_coef,
+    most_recent_video_approval,
 )
 
 
@@ -111,7 +113,6 @@ def _apply_video_candidate_snapshot_to_row(
     row.speech_plan_by_lang = snapshot.get("speech_plan_by_lang", {})
     row.video_prompt_by_lang = snapshot.get("video_prompt_by_lang", {})
     row.video_speech_qa_by_lang = snapshot.get("video_speech_qa_by_lang", {})
-    row.generation_params_json = _candidate_generation_params(candidate)
 
 
 def _video_candidate_snapshot_from_row(row: SceneVideoCandidate) -> dict[str, Any]:
@@ -127,13 +128,6 @@ def _video_candidate_snapshot_from_row(row: SceneVideoCandidate) -> dict[str, An
     if isinstance(params, dict) and params:
         snapshot["generation_params_json"] = copy.deepcopy(params)
     return snapshot
-
-
-def _latest_approved_candidate(candidates: Any) -> dict[str, Any] | None:
-    if not isinstance(candidates, list):
-        return None
-    approved = [item for item in candidates if isinstance(item, dict) and bool(item.get("approved_for_production"))]
-    return approved[-1] if approved else None
 
 
 def _scene_has_language_text_source(scene: dict[str, Any], language: str) -> bool:
@@ -153,11 +147,14 @@ def merge_missing_scene_text_from_approved_candidate(scene: dict[str, Any]) -> N
         return
     for raw_language, candidates in candidates_by_lang.items():
         language = str(raw_language or "").strip().lower()
-        if not language:
+        if not language or not isinstance(candidates, list):
             continue
-        candidate = _latest_approved_candidate(candidates)
-        if candidate is None:
+        approved = [
+            item for item in candidates if isinstance(item, dict) and item.get("approved_for_production")
+        ]
+        if not approved:
             continue
+        candidate = most_recent_video_approval(approved)
         current_speech = scene.get("speech_by_lang")
         current_speech_text = (
             str(current_speech.get(language) or "").strip() if isinstance(current_speech, dict) else ""
@@ -384,6 +381,10 @@ def persist_video_candidate(session: dict[str, Any], *, scene_idx: int, candidat
         row.approved_for_production = bool(candidate.get("approved_for_production"))
         row.speed_coef = speed_coef
         row.source_image_candidate_id = str(candidate.get("source_image_candidate_id") or "").strip() or None
+        row.generation_params_json = {
+            **(row.generation_params_json or {}),
+            **_candidate_generation_params(candidate),
+        }
         _apply_video_candidate_snapshot_to_row(row, candidate, text_snapshot)
         db.commit()
     persist_generation_artifact(
@@ -474,7 +475,7 @@ def persist_video_candidate_state(candidate: dict[str, Any]) -> None:
         return
     with SessionLocal() as db:
         row = db.execute(
-            select(SceneVideoCandidate).where(SceneVideoCandidate.candidate_id == candidate_id)
+            select(SceneVideoCandidate).where(SceneVideoCandidate.candidate_id == candidate_id).with_for_update()
         ).scalar_one_or_none()
         if row is None:
             return
@@ -482,6 +483,16 @@ def persist_video_candidate_state(candidate: dict[str, Any]) -> None:
         row.approved_for_production = bool(candidate.get("approved_for_production"))
         row.speed_coef = float(candidate.get("speed_coef") or DEFAULT_SCENE_VIDEO_SPEED_COEF)
         row.source_image_candidate_id = str(candidate.get("source_image_candidate_id") or "").strip() or None
+        params = dict(row.generation_params_json or {})
+        candidate_params = _candidate_generation_params(candidate)
+        approved_at = max(
+            str(params.get(VIDEO_APPROVED_AT_KEY) or ""),
+            str(candidate_params.get(VIDEO_APPROVED_AT_KEY) or ""),
+        )
+        params.update(candidate_params)
+        if approved_at:
+            params[VIDEO_APPROVED_AT_KEY] = approved_at
+        row.generation_params_json = params
         if any(isinstance(candidate.get(key), dict) and candidate.get(key) for key in SCENE_VIDEO_CANDIDATE_SNAPSHOT_KEYS):
             _apply_video_candidate_snapshot_to_row(row, candidate, {})
         artifact_rows = db.execute(

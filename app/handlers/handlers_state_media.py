@@ -196,14 +196,17 @@ from ..publications import (
 from ..scene_media_candidates import (
     continuation_source_for_scene,
     default_scene_video_speed_coef,
+    find_video_candidate,
     image_candidates_for_kind,
     latest_scene_video_candidate,
+    legacy_video_candidate,
     mark_image_candidate_approved,
     mark_video_candidate_approved,
     parse_speed_coef,
     register_image_candidate,
     register_media_message_candidate,
     register_video_candidate,
+    resolve_latest_approved_scene_video_for_final_build,
     resolve_scene_image_for_video,
     resolve_scene_video_for_production,
     selected_image_bytes_for_video,
@@ -1555,10 +1558,26 @@ def _apply_video_duration_feedback(scene: dict, feedback: str, *, speechless: bo
     return duration
 
 
+def _scene_video_candidate_for_review(scene: dict, language: str) -> dict | None:
+    results = scene.get("video_results_by_lang")
+    result = results.get(language) if isinstance(results, dict) else None
+    candidate_id = str(result.get("candidate_id") or "") if isinstance(result, dict) else ""
+    if candidate_id:
+        return find_video_candidate(scene, language, candidate_id)
+    if _draft_repair_ignores_restored_video_candidate(scene, language):
+        return legacy_video_candidate(scene, language)
+    approvals = scene.get("video_approvals_by_lang")
+    if isinstance(approvals, dict) and approvals.get(language):
+        approved = resolve_latest_approved_scene_video_for_final_build(scene, language)
+        if approved is not None:
+            return approved
+    return latest_scene_video_candidate(scene, language)
+
+
 def _scene_speed_coef(scene: dict, language: str) -> float:
     if _is_speechless_video_scene(scene):
         return 1.0
-    selected = resolve_scene_video_for_production(scene, language)
+    selected = _scene_video_candidate_for_review(scene, language)
     if selected is None:
         return default_scene_video_speed_coef(scene)
     return parse_speed_coef(selected.get("speed_coef")) or default_scene_video_speed_coef(scene)
@@ -1609,7 +1628,7 @@ def _snapshot_candidate_speech_source(scene: dict, language: str, candidate: dic
 
 
 def _store_ai_video_speech_qa(scene: dict, language: str, result: AIApprovalResult) -> None:
-    candidate = resolve_scene_video_for_production(scene, language)
+    candidate = _scene_video_candidate_for_review(scene, language)
     if candidate is None:
         return
     lang = normalize_language_code(language) or "ru"
@@ -1652,39 +1671,33 @@ def _store_ai_video_speech_qa(scene: dict, language: str, result: AIApprovalResu
 
 
 def _approve_scene_video_language(scene: dict, language: str, *, speed_coef: float | None = None) -> None:
-    approvals = scene.get("video_approvals_by_lang")
-    if not isinstance(approvals, dict):
-        approvals = {}
-    approvals[language] = True
-    scene["video_approvals_by_lang"] = approvals
-    selected = resolve_scene_video_for_production(scene, language)
+    selected = _scene_video_candidate_for_review(scene, language)
     if selected is None:
         return
     _snapshot_candidate_speech_source(scene, language, selected)
-    mark_video_candidate_approved(
+    updated = mark_video_candidate_approved(
         scene,
         language,
         str(selected.get("candidate_id") or ""),
         speed_coef=speed_coef if speed_coef is not None else _scene_speed_coef(scene, language),
     )
-    _persist_video_state_best_effort(selected)
+    _persist_video_state_best_effort(updated)
+    approvals = scene.get("video_approvals_by_lang")
+    if not isinstance(approvals, dict):
+        approvals = {}
+    approvals[language] = True
+    scene["video_approvals_by_lang"] = approvals
 
 
 def _set_scene_video_speed(scene: dict, language: str, speed_coef: float) -> bool:
-    selected = resolve_scene_video_for_production(scene, language)
+    selected = _scene_video_candidate_for_review(scene, language)
     if selected is None:
         return False
     candidate_id = str(selected.get("candidate_id") or "")
-    updated = mark_video_candidate_approved(scene, language, candidate_id, speed_coef=speed_coef)
-    if updated is None:
-        latest = latest_scene_video_candidate(scene, language)
-        if latest is None:
-            return False
-        latest["speed_coef"] = float(speed_coef)
-        _persist_video_state_best_effort(latest)
-        return True
-    updated["approved_for_production"] = bool(updated.get("approved_for_production"))
-    _persist_video_state_best_effort(updated)
+    candidate = find_video_candidate(scene, language, candidate_id)
+    if candidate is not None:
+        candidate["speed_coef"] = float(speed_coef)
+        _persist_video_state_best_effort(candidate)
     return True
 
 
@@ -5343,6 +5356,7 @@ async def _deliver_scene_video_result(
         provider=provider,
         source_image_candidate_id=str((resolve_scene_image_for_video(scene, kind='start') or {}).get("candidate_id") or ""),
     )
+    candidate_id = scene["video_results_by_lang"][language]["candidate_id"]
     vb = io.BytesIO(video_bytes)
     vb.name = f"scene_{idx + 1}_{language}.mp4"
     sent_message = await _safe_reply_video(
@@ -5353,13 +5367,12 @@ async def _deliver_scene_video_result(
             f"Сцена {idx + 1}/{total}, язык {language}: видео готово{caption_suffix}",
         ),
     )
-    latest_candidate = latest_scene_video_candidate(scene, language)
     register_media_message_candidate(
         session,
         message_id=getattr(sent_message, "message_id", None),
         scene_idx=idx,
         media_type="video",
-        candidate_id=str((latest_candidate or {}).get("candidate_id") or ""),
+        candidate_id=candidate_id,
         language=language,
     )
     _persist_message_link_best_effort(
@@ -5368,7 +5381,7 @@ async def _deliver_scene_video_result(
         message_id=getattr(sent_message, "message_id", None),
         scene_idx=idx,
         media_type="video",
-        candidate_id=str((latest_candidate or {}).get("candidate_id") or ""),
+        candidate_id=candidate_id,
         language=language,
     )
     width, height = probe_video_bytes_dimensions(video_bytes)
@@ -5841,6 +5854,7 @@ def _store_scene_video_result(
         source_image_candidate_id=source_image_candidate_id,
         speed_coef=default_scene_video_speed_coef(scene),
     )
+    results[language]["candidate_id"] = candidate["candidate_id"]
     _mark_draft_repair_generated_video(scene, language)
     _clear_draft_repair_ignore_restored_video_candidate(scene, language)
     if session is not None and scene_idx is not None:
@@ -5932,6 +5946,10 @@ def _video_candidate_matches_current_start(scene: dict, candidate: dict | None) 
 
 
 def _video_result_matches_current_start(scene: dict, language: str, result: dict) -> bool:
+    candidate_id = str(result.get("candidate_id") or "")
+    if candidate_id:
+        candidate = find_video_candidate(scene, language, candidate_id)
+        return candidate is not None and _video_candidate_matches_current_start(scene, candidate)
     current_id = _current_start_image_candidate_id(scene)
     if not current_id:
         return True
@@ -5960,7 +5978,7 @@ def _all_scene_languages_have_video(scene: dict, languages: list[str]) -> bool:
             continue
         if _draft_repair_ignores_restored_video_candidate(scene, lang):
             return False
-        candidate = latest_scene_video_candidate(scene, lang)
+        candidate = _scene_video_candidate_for_review(scene, lang)
         if _video_candidate_matches_current_start(scene, candidate):
             continue
         return False
@@ -5989,16 +6007,14 @@ def _scene_video_bytes_for_language(scene: dict, language: str) -> bytes | None:
     results = scene.get("video_results_by_lang")
     if isinstance(results, dict):
         item = results.get(language)
-        if isinstance(item, dict):
+        if isinstance(item, dict) and not item.get("candidate_id"):
             payload = _decode_b64(str(item.get("video_b64") or "").strip())
             if payload and _video_result_matches_current_start(scene, language, item):
                 return payload
-    if _draft_repair_ignores_restored_video_candidate(scene, language):
-        return None
-    selected = resolve_scene_video_for_production(scene, language)
+    selected = _scene_video_candidate_for_review(scene, language)
     if not _video_candidate_matches_current_start(scene, selected):
         return None
-    return selected_video_bytes_for_production(scene, language)
+    return video_candidate_bytes(selected)
 
 
 def _scene_video_progress_signature(scene: dict, languages: list[str] | None = None) -> tuple:
@@ -6020,7 +6036,7 @@ def _scene_video_progress_signature(scene: dict, languages: list[str] | None = N
 
 
 def _remove_scene_video_for_language(scene: dict, language: str) -> None:
-    selected = resolve_scene_video_for_production(scene, language)
+    selected = _scene_video_candidate_for_review(scene, language)
     selected_candidate_id = str(selected.get("candidate_id") or "") if isinstance(selected, dict) else ""
     results = scene.get("video_results_by_lang")
     if isinstance(results, dict):

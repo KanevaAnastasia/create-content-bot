@@ -2363,8 +2363,13 @@ def _run_final_build_batch(
         def latest_variant_path(variant: str) -> Path | None:
             artifact = _latest_final_artifact(run.id, language, variant)
             title_source = requested_variants == {"titled_subtitled_music"} and variant == "subtitled_music"
-            if not title_source and reuse_scenes and not _final_artifact_matches_current_scene_videos(artifact, reuse_scenes, language):
-                return None
+            if reuse_scenes and artifact is not None:
+                payload = artifact.payload_json if isinstance(artifact.payload_json, dict) else {}
+                legacy_title_source = title_source and not payload.get("scene_video_fingerprint")
+                if not legacy_title_source and not _final_artifact_matches_current_scene_videos(
+                    artifact, reuse_scenes, language
+                ):
+                    return None
             path = _artifact_local_path(artifact) if artifact is not None else None
             return path if path is not None and path.exists() else None
 

@@ -3,6 +3,7 @@ from app.scene_media_candidates import (
     _speech_text_from_prompt,
     continuation_source_for_scene,
     default_scene_video_speed_coef,
+    mark_video_candidate_approved,
     register_image_candidate,
     register_media_message_candidate,
     register_video_candidate,
@@ -117,6 +118,21 @@ def test_resolve_latest_approved_scene_video_for_final_build_uses_newest_approve
 
     assert resolve_latest_approved_scene_video_for_final_build(scene, "ru") is third
     assert fourth["approved_for_production"] is False
+
+
+def test_final_build_uses_approval_order_after_candidate_history_is_restored(monkeypatch):
+    from app import scene_media_candidates
+
+    scene = {"generation_mode": "story"}
+    older = register_video_candidate(scene, language="ru", video_bytes=b"older")
+    newer = register_video_candidate(scene, language="ru", video_bytes=b"newer")
+    moments = iter(["2026-11-29T18:00:00+00:00", "2026-11-29T18:01:00+00:00"])
+    monkeypatch.setattr(scene_media_candidates, "_utc_now_iso", lambda: next(moments))
+    mark_video_candidate_approved(scene, "ru", newer["candidate_id"])
+    mark_video_candidate_approved(scene, "ru", older["candidate_id"])
+
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "ru") is older
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "en") is older
 
 
 def test_resolve_latest_approved_scene_video_for_final_build_skips_english_ru_snapshot():
