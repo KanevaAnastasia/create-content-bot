@@ -1,6 +1,7 @@
 """Check that draft speech is developed enough, without an upper length limit."""
 import json
 
+from .advertising_style import advice_dialogue
 from .llm_utils import TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
 
 
@@ -9,6 +10,35 @@ ADVICE_DIALOGUE_TOO_SHORT = "Диалог первой сцены слишком
 
 class SpeechLengthError(ValueError):
     """The model did not supply a sufficiently developed spoken phrase."""
+
+
+class AdviceDialogueReviewRequired(SpeechLengthError):
+    def __init__(self, scene_plan: dict):
+        super().__init__(ADVICE_DIALOGUE_TOO_SHORT)
+        self.scene_plan = scene_plan
+
+
+def regenerate_advice_dialogue(scene: dict, context: dict, minimum: int) -> list[dict] | None:
+    """Try two replacements for the dialogue without rewriting the scene."""
+    from .advertising_generation import advertising_editorial_rules
+
+    prompt = advertising_editorial_rules(context["product_brief"], context["source_text"]) + (
+        "Перепиши только вопрос взрослой дочери и ответ бабушки в первой сцене. "
+        f"Вместе реплики должны содержать не менее {minimum} символов с пробелами. "
+        "Дочь обращается «Мам» и спрашивает о конкретной проблеме, бабушка отвечает по существу и объясняет, что покажет. "
+        "Сохрани действие в кадре, смысл рекламной идеи и факты о товаре. Добавляй конкретные детали по смыслу. "
+        'Верни JSON {"dialogue":[{"speaker":"daughter","text":"вопрос"},{"speaker":"grandma","text":"ответ"}]}.\n'
+        + json.dumps({**context, "scene": scene}, ensure_ascii=False)
+    )
+    for _ in range(2):
+        raw = gemini_generate_sync(prompt, model_profile=TEXT_MODEL_PROFILE_SHORT)
+        try:
+            dialogue = advice_dialogue(extract_json_object(raw))
+        except ValueError:
+            continue
+        if len(" ".join(item["text"] for item in dialogue)) >= minimum:
+            return dialogue
+    return None
 
 
 def validate_scene_speech(scenes: list[dict], brief: dict) -> None:

@@ -522,9 +522,9 @@ def build_application(token: str) -> Application:
         .build()
     )
     app.add_handler(CommandHandler("start", start))
-    from .advertising_queue import RETRY_PREFIX, retry_callback, retry_command
+    from .advertising_queue import RETRY_CALLBACK_PATTERN, retry_callback, retry_command
     app.add_handler(CommandHandler("retry_ad", retry_command))
-    app.add_handler(CallbackQueryHandler(retry_callback, pattern=rf"^{RETRY_PREFIX}[0-9a-f]{{32}}\Z"))
+    app.add_handler(CallbackQueryHandler(retry_callback, pattern=RETRY_CALLBACK_PATTERN))
     from .discipline_queue import callback as discipline_callback, command as discipline_command
     app.add_handler(CommandHandler("discipline_queue", discipline_command))
     app.add_handler(CallbackQueryHandler(discipline_callback, pattern=r"^dq:", block=False))

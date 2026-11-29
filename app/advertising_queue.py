@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .advertising_speech import ADVICE_DIALOGUE_TOO_SHORT, SpeechLengthError
+from .advertising_speech import ADVICE_DIALOGUE_TOO_SHORT, AdviceDialogueReviewRequired, SpeechLengthError
 from .db import SessionLocal
 from .models import AdvertisingProduct, AdvertisingQueueSchedule, BotUser
 from .quiet_mode import QUIET_MODE_OWNER_USERNAME
@@ -20,6 +20,8 @@ logger = logging.getLogger("bot.advertising_queue")
 PRODUCT_KEY = "advertising_queue_product_id"
 PHOTOS_KEY = "advertising_product_paths"
 RETRY_PREFIX = "ad_retry:"
+KEEP_DIALOGUE_PREFIX = "ad_keep_dialogue:"
+RETRY_CALLBACK_PATTERN = rf"^(?:{RETRY_PREFIX}[0-9a-f]{{32}}|{KEEP_DIALOGUE_PREFIX}[0-9a-f]{{32}}:[0-9a-f]{{12}})\Z"
 PREPARATION_CLAIM_TIMEOUT = timedelta(minutes=30)
 _LOCKS: dict[int, asyncio.Lock] = {}
 
@@ -108,21 +110,31 @@ def _owner_private_chat(update):
     return None
 
 
-async def _send_preparation_failure(bot, chat_id, product_id, title, error):
+async def _send_preparation_failure(bot, chat_id, product_id, title, error, review=None):
     error_type, _, detail = error.partition(": ")
+    buttons = [[InlineKeyboardButton("Повторить подготовку", callback_data=f"{RETRY_PREFIX}{product_id.hex}")]]
+    if review:
+        daughter, grandma = review["scene_plan"]["json_plan"][0]["dialogue"]
+        buttons.insert(0, [InlineKeyboardButton("Оставить этот диалог", callback_data=(
+            f"{KEEP_DIALOGUE_PREFIX}{product_id.hex}:{review['token']}"
+        ))])
+        await bot.send_message(chat_id=chat_id, text=(
+            f'В рекламе «{title[:500]}», вариант {review["campaign_index"] + 1}, '
+            "диалог первой сцены остался коротким после двух попыток.\n\n"
+            f'Дочь: {daughter["text"]}\nБабушка: {grandma["text"]}\n\n'
+            "Можно оставить эти реплики или ещё раз попробовать подготовить сценарий."
+        ), reply_markup=InlineKeyboardMarkup(buttons))
+        return
     if detail == ADVICE_DIALOGUE_TOO_SHORT:
         reason = "Модель написала слишком короткий диалог в первой сцене. Фото и карточку менять не нужно."
     elif error_type == SpeechLengthError.__name__:
         reason = "Модель написала слишком короткие реплики. Фото и карточку менять не нужно."
     else:
         reason = "Подробности в поле «Ошибка» карточки товара."
-    markup = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Повторить подготовку", callback_data=f"{RETRY_PREFIX}{product_id.hex}"),
-    ]])
     await bot.send_message(chat_id=chat_id, text=(
         f"Не удалось подготовить рекламу «{title[:500]}».\n{reason}\n"
         "При повторе продолжу с того места, где остановилась."
-    ), reply_markup=markup)
+    ), reply_markup=InlineKeyboardMarkup(buttons))
 
 
 async def retry_command(update, context):
@@ -132,12 +144,15 @@ async def retry_command(update, context):
     with SessionLocal() as db:
         product = _active_product(db)
     if product and product.status == "failed":
-        await _send_preparation_failure(context.bot, chat_id, product.id, product.title, product.error)
+        await _send_preparation_failure(
+            context.bot, chat_id, product.id, product.title, product.error,
+            (product.prepared or {}).get("short_dialogue_review"),
+        )
     else:
         await context.bot.send_message(chat_id=chat_id, text="Сейчас в очереди нет рекламы, которую можно повторить.")
 
 
-def _queue_retry(product_id):
+def _queue_retry(product_id, *, dialogue_token=""):
     with SessionLocal() as db:
         schedule = db.get(AdvertisingQueueSchedule, 1, with_for_update=True)
         if not schedule or not schedule.enabled:
@@ -147,11 +162,23 @@ def _queue_retry(product_id):
             return "Этот товар уже в работе или убран из очереди."
         if _active_product(db) != product:
             return "Сначала нужно закончить работу с предыдущим товаром. Откройте /retry_ad."
+        prepared = dict(product.prepared or {})
+        review = prepared.pop("short_dialogue_review", None)
+        if dialogue_token:
+            if not review or review["token"] != dialogue_token:
+                return "Этот вариант уже устарел. Откройте /retry_ad."
+            campaigns = list(prepared["campaigns"])
+            index = review["campaign_index"]
+            campaigns[index] = {**campaigns[index], "prepared_scene_plan": review["scene_plan"]}
+            prepared["campaigns"] = campaigns
+        product.prepared = prepared
         product.status = "preparing"
         product.error = ""
         # The retry reuses the interrupted run's slot and checkpoints.
         product.claimed_at = datetime.now(timezone.utc) - PREPARATION_CLAIM_TIMEOUT
         db.commit()
+    if dialogue_token:
+        return "Сохранила диалог. Продолжу подготовку рекламы."
     return "Поставила рекламу на повторную подготовку."
 
 
@@ -160,8 +187,8 @@ async def retry_callback(update, context):
     if _owner_private_chat(update) is None:
         await query.answer("Доступ только владельцу.", show_alert=True)
         return
-    product_id = uuid.UUID(query.data.removeprefix(RETRY_PREFIX))
-    await query.answer(_queue_retry(product_id), show_alert=True)
+    _, raw_id, *token = query.data.split(":")
+    await query.answer(_queue_retry(uuid.UUID(raw_id), dialogue_token=token[0] if token else ""), show_alert=True)
 
 
 def _save_prepared(product_id, payload, *, status="preparing"):
@@ -184,6 +211,7 @@ def prepare_product(product_id):
         title, comment, images = product.title, product.comment, list(product.images)
         payload = copy.deepcopy(product.prepared or {})
         product_format = product.format
+    payload.pop("short_dialogue_review", None)
     if not images:
         raise ValueError("У товара нет фотографий.")
     for path in images:
@@ -358,13 +386,22 @@ async def tick(bot):
         except Exception as exc:
             logger.exception("advertising_queue.prepare_failed product=%s", product_id)
             error = f"{type(exc).__name__}: {str(exc)[:800]}"
+            review = None
             with SessionLocal() as db:
                 product = db.get(AdvertisingProduct, product_id)
                 product.status = "failed"
                 product.error = error
                 title = product.title
+                prepared = dict(product.prepared or {})
+                prepared.pop("short_dialogue_review", None)
+                if isinstance(exc, AdviceDialogueReviewRequired):
+                    index = next(i for i, campaign in enumerate(prepared["campaigns"])
+                                 if not campaign.get("prepared_scene_plan"))
+                    review = {"campaign_index": index, "scene_plan": exc.scene_plan, "token": uuid.uuid4().hex[:12]}
+                    prepared["short_dialogue_review"] = review
+                product.prepared = prepared
                 db.commit()
-            await _send_preparation_failure(bot, chat_id, product_id, title, error)
+            await _send_preparation_failure(bot, chat_id, product_id, title, error, review)
         else:
             await deliver_ready_product(bot, chat_id)
 

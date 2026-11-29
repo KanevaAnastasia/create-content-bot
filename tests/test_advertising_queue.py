@@ -187,25 +187,103 @@ def test_ad_retry_registered_in_application_and_owner_menu():
     handlers = bot_app.build_application("123456:TEST").handlers[0]
     assert any(isinstance(handler, CommandHandler) and "retry_ad" in handler.commands
                and handler.callback == queue.retry_command for handler in handlers)
-    assert any(isinstance(handler, CallbackQueryHandler) and handler.callback == queue.retry_callback
-               and handler.pattern.fullmatch("ad_retry:" + "a" * 32) for handler in handlers)
+    callback_handler = next(handler for handler in handlers if isinstance(handler, CallbackQueryHandler)
+                            and handler.callback == queue.retry_callback)
+    assert callback_handler.pattern.fullmatch("ad_retry:" + "a" * 32)
+    assert callback_handler.pattern.fullmatch("ad_keep_dialogue:" + "a" * 32 + ":" + "b" * 12)
     assert any(command.command == "retry_ad" for command in bot_commands.OWNER_COMMANDS)
 
 
-def test_advice_draft_applies_minimum_to_combined_dialogue(monkeypatch):
+def _advice_scenes():
+    speech_text = ("Я поставлю флакон на свободную полку возле двери. "
+                   "Там он хорошо виден и не мешает брать шарфы, когда мы собираемся на прогулку.")
+    return [
+        {"action": "Дочь показывает бабушке флакон", "dialogue": [
+            {"speaker": "daughter", "text": "Мам, куда поставить флакон?"},
+            {"speaker": "grandma", "text": "Давай я покажу."},
+        ]},
+        {"action": "Бабушка освобождает полку", "speech_ru": speech_text},
+        {"action": "Бабушка ставит флакон на полку", "speech_ru": speech_text},
+    ]
+
+
+def test_advice_regenerates_only_short_dialogue_and_stops_after_success(monkeypatch):
     from app import advertising_generation as generation
 
-    generate = Mock(return_value=json.dumps({"scenes": [
-        {"dialogue": [{"speaker": "daughter", "text": "Мам, куда поставить флакон?"},
-                      {"speaker": "grandma", "text": "Давай я покажу."}]},
-        {}, {},
-    ]}))
+    scenes = _advice_scenes()
+    expanded = [scenes[0]["dialogue"][0], {"speaker": "grandma", "text": scenes[1]["speech_ru"]}]
+    generate = Mock(return_value=json.dumps({"scenes": scenes}))
+    regenerate = Mock(side_effect=['{"dialogue": []}', json.dumps({"dialogue": expanded})])
     monkeypatch.setattr(generation, "gemini_generate_sync", generate)
-    with pytest.raises(speech.SpeechLengthError, match="Диалог первой сцены слишком короткий"):
-        generation.generate_advertising_scene_plan(
-            source_text="Товар", product_brief={"video_style": "advice", "speech_min_chars": 101},
-        )
+    monkeypatch.setattr(speech, "gemini_generate_sync", regenerate)
+    result = generation.generate_advertising_scene_plan(
+        source_text="Товар", product_brief={"video_style": "advice", "speech_min_chars": 101},
+    )["json_plan"]
+    generate.assert_called_once()
+    assert regenerate.call_count == 2
     assert "Вопрос дочери и ответ бабушки вместе должны содержать не менее 101 символов" in generate.call_args.args[0]
+    assert "не менее 101 символов" in regenerate.call_args.args[0]
+    assert result[0]["dialogue"] == expanded
+    assert [scene["display_action"] for scene in result] == [scene["action"] for scene in scenes]
+    assert result[1]["text"] == scenes[1]["speech_ru"]
+
+
+def test_exhausted_advice_retries_offer_exact_dialogue_and_resume_after_acceptance(db, monkeypatch, tmp_path):
+    from app import advertising_generation as generation, article_store
+    from app.state import SESSIONS
+
+    payload = prepared()
+    expected_saved = payload["campaigns"][0]
+    payload["campaigns"][1].pop("prepared_scene_plan")
+    product = add_product(db, status="preparing", format="clip_advice", prepared=payload)
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(b"photo")
+    monkeypatch.setattr(queue, "photo_path", lambda _: photo)
+    monkeypatch.setattr(article_store, "blocks_advertising", lambda _: False)
+    scenes = _advice_scenes()
+    generate = Mock(return_value=json.dumps({"scenes": scenes}))
+    regenerate = Mock(return_value=json.dumps({"dialogue": scenes[0]["dialogue"]}))
+    monkeypatch.setattr(generation, "gemini_generate_sync", generate)
+    monkeypatch.setattr(speech, "gemini_generate_sync", regenerate)
+    bot = SimpleNamespace(send_message=AsyncMock())
+
+    asyncio.run(queue.tick(bot))
+    generate.assert_called_once()
+    assert regenerate.call_count == 2
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.status == "failed"
+        assert row.prepared["campaigns"][0] == expected_saved
+        assert "prepared_scene_plan" not in row.prepared["campaigns"][1]
+    assert 123 not in SESSIONS
+
+    context = SimpleNamespace(bot=bot)
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=123),
+                             effective_chat=SimpleNamespace(id=123, type="private"))
+    asyncio.run(queue.retry_command(update, context))
+    message = bot.send_message.call_args.kwargs
+    labels = {row[0].text: row[0].callback_data for row in message["reply_markup"].inline_keyboard}
+    assert "Повторить подготовку" in labels
+    assert f'Дочь: {scenes[0]["dialogue"][0]["text"]}' in message["text"]
+    assert f'Бабушка: {scenes[0]["dialogue"][1]["text"]}' in message["text"]
+    token = labels["Оставить этот диалог"]
+    assert len(token.encode()) <= 64
+    refused = token[:-1] + ("0" if token[-1] != "0" else "1")
+    update.callback_query = SimpleNamespace(data=refused, answer=AsyncMock())
+    asyncio.run(queue.retry_callback(update, context))
+    with db() as session:
+        assert session.get(AdvertisingProduct, product).status == "failed"
+    update.callback_query.data = token
+    asyncio.run(queue.retry_callback(update, context))
+    asyncio.run(queue.tick(bot))
+    generate.assert_called_once()
+    assert regenerate.call_count == 2
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.status == "offered"
+        assert row.prepared["campaigns"][0] == expected_saved
+        assert row.prepared["campaigns"][1]["prepared_scene_plan"]["json_plan"][0]["dialogue"] == scenes[0]["dialogue"]
+        assert "short_dialogue_review" not in row.prepared
 
 
 @pytest.mark.parametrize("state,extra,busy", [

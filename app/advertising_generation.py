@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .advertising_speech import AdviceDialogueReviewRequired, regenerate_advice_dialogue, validate_scene_speech
 from .grandma_editorial import GRANDMA_STORY_RULES, GRANDMA_PRODUCTION_RULES
 from .grandma_scene_contract import lock_episode_props, append_episode_prop_locks
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
@@ -453,17 +454,22 @@ def generate_advertising_scene_plan(
     data = extract_json_object(raw)
     source_scenes = data.get("scenes") if isinstance(data.get("scenes"), list) else []
     dialogue = None
+    needs_dialogue_review = False
     if advice:
         from .advertising_style import advice_dialogue
         dialogue = advice_dialogue(source_scenes[0] if source_scenes else {})
         source_scenes[0]["speech_ru"] = " ".join(item["text"] for item in dialogue)
     if minimum:
-        from .advertising_speech import ADVICE_DIALOGUE_TOO_SHORT, SpeechLengthError, validate_scene_speech
         if not 3 <= len(source_scenes) <= 6 or not all(isinstance(scene, dict) for scene in source_scenes):
             raise ValueError("Нужен полный сценарий из 3–6 сцен.")
-        if dialogue and len(source_scenes[0]["speech_ru"]) < int(minimum):
-            raise SpeechLengthError(ADVICE_DIALOGUE_TOO_SHORT)
         validate_scene_speech(source_scenes[1:] if dialogue else source_scenes, product_brief)
+        if dialogue and len(source_scenes[0]["speech_ru"]) < int(minimum):
+            repaired_dialogue = regenerate_advice_dialogue(source_scenes[0], payload, int(minimum))
+            if repaired_dialogue:
+                dialogue = repaired_dialogue
+                source_scenes[0]["speech_ru"] = " ".join(item["text"] for item in dialogue)
+            else:
+                needs_dialogue_review = True
     product_lock_ru = advertising_product_lock_ru(product_brief)
     product_lock_en = advertising_product_lock_en(product_brief)
     normalized: list[dict[str, Any]] = []
@@ -521,13 +527,16 @@ def generate_advertising_scene_plan(
     content_type = str(data.get("content_type") or "story").strip().lower()
     if content_type not in {"recipe", "how_to", "story"}:
         content_type = "story"
-    return {
+    scene_plan = {
         "title": title,
         "content_type": content_type,
         "video_style": product_brief.get("video_style", "story"),
         "json_plan": normalized,
         "text_plan": format_advertising_scene_plan(normalized, title=title, content_type=content_type),
     }
+    if needs_dialogue_review:
+        raise AdviceDialogueReviewRequired(scene_plan)
+    return scene_plan
 
 
 def format_advertising_scene_plan(scenes: list[dict[str, Any]], *, title: str, content_type: str) -> str:
