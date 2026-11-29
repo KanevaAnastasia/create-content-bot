@@ -4,7 +4,7 @@ import json
 import zipfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -86,6 +86,126 @@ def test_interrupted_preparation_reuses_slot(db):
     assert queue.claim_due_product(START + timedelta(minutes=31)) == first
     with db() as session:
         assert queue.aware(session.get(AdvertisingQueueSchedule, 1).next_run_at) == START + timedelta(days=2)
+
+
+def test_failed_ad_can_be_retried_from_telegram_without_rebuilding_saved_scenario(db, monkeypatch, tmp_path):
+    from app import advertising_generation as generation, article_store
+
+    payload = prepared()
+    for campaign in payload["campaigns"][1:]:
+        campaign.pop("prepared_scene_plan")
+    product = add_product(db, status="failed", prepared=payload, error=(
+        "ValueError: Диалог первой сцены слишком короткий; нужны законченные вопрос и ответ."
+    ))
+    other_product = add_product(db, position=1)
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(b"photo")
+    monkeypatch.setattr(queue, "photo_path", lambda _: photo)
+    monkeypatch.setattr(article_store, "blocks_advertising", lambda _: False)
+    generate = Mock(side_effect=AssertionError("Telegram must not generate directly"))
+    monkeypatch.setattr(generation, "generate_advertising_scene_plan", generate)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    context = SimpleNamespace(bot=bot)
+    owner = SimpleNamespace(id=123)
+    update = SimpleNamespace(effective_user=owner, effective_chat=SimpleNamespace(id=123, type="private"))
+
+    asyncio.run(queue.retry_command(update, context))
+    failure = bot.send_message.call_args.kwargs
+    assert "диалог в первой сцене" in failure["text"]
+    button = failure["reply_markup"].inline_keyboard[0][0]
+    assert button.text == "Повторить подготовку"
+    update.callback_query = SimpleNamespace(data=button.callback_data, answer=AsyncMock())
+    asyncio.run(queue.retry_callback(update, context))
+    asyncio.run(queue.retry_callback(update, context))
+    assert "Поставила" in update.callback_query.answer.await_args_list[0].args[0]
+    assert "уже" in update.callback_query.answer.await_args_list[1].args[0]
+    generate.assert_not_called()
+    assert queue.claim_due_product() == product
+    assert queue.claim_due_product() is None
+
+    with db() as session:
+        assert session.get(AdvertisingProduct, product).prepared == payload
+        assert session.get(AdvertisingProduct, product).error == ""
+        assert session.get(AdvertisingProduct, other_product).status == "pending"
+        assert queue.aware(session.get(AdvertisingQueueSchedule, 1).next_run_at) == START
+
+    calls = []
+
+    def generate_scene(*, selected_campaign, **_):
+        calls.append(selected_campaign["title"])
+        return {"text_plan": "Новый сценарий"}
+
+    monkeypatch.setattr(generation, "generate_advertising_scene_plan", generate_scene)
+    queue.prepare_product(product)
+    assert calls == [campaign["title"] for campaign in payload["campaigns"][1:]]
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.status == "ready"
+        assert row.prepared["campaigns"][0] == payload["campaigns"][0]
+
+
+@pytest.mark.parametrize("user_id,chat_id,chat_type", [(456, 123, "private"), (123, -123, "group")])
+def test_ad_retry_is_for_owner_in_private_chat_only(db, user_id, chat_id, chat_type):
+    product = add_product(db, status="failed", error="failure")
+    context = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=user_id), effective_chat=SimpleNamespace(id=chat_id, type=chat_type),
+        callback_query=SimpleNamespace(data=f"ad_retry:{product.hex}", answer=AsyncMock()),
+    )
+    asyncio.run(queue.retry_command(update, context))
+    asyncio.run(queue.retry_callback(update, context))
+    context.bot.send_message.assert_not_called()
+    with db() as session:
+        assert session.get(AdvertisingProduct, product).status == "failed"
+
+
+def test_queue_failure_offers_retry_and_keeps_diagnostic_in_admin(db, monkeypatch):
+    from app import article_store
+
+    product = add_product(db)
+    monkeypatch.setattr(article_store, "blocks_advertising", lambda _: False)
+
+    def fail(_):
+        raise RuntimeError("internal provider detail")
+
+    monkeypatch.setattr(queue, "prepare_product", fail)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(queue.tick(bot))
+    message = bot.send_message.call_args.kwargs
+    assert "internal provider detail" not in message["text"]
+    assert message["reply_markup"].inline_keyboard[0][0].callback_data == f"ad_retry:{product.hex}"
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.status == "failed"
+        assert row.error == "RuntimeError: internal provider detail"
+
+
+def test_ad_retry_registered_in_application_and_owner_menu():
+    from telegram.ext import CallbackQueryHandler, CommandHandler
+    from app import bot_app, bot_commands
+
+    handlers = bot_app.build_application("123456:TEST").handlers[0]
+    assert any(isinstance(handler, CommandHandler) and "retry_ad" in handler.commands
+               and handler.callback == queue.retry_command for handler in handlers)
+    assert any(isinstance(handler, CallbackQueryHandler) and handler.callback == queue.retry_callback
+               and handler.pattern.fullmatch("ad_retry:" + "a" * 32) for handler in handlers)
+    assert any(command.command == "retry_ad" for command in bot_commands.OWNER_COMMANDS)
+
+
+def test_advice_draft_applies_minimum_to_combined_dialogue(monkeypatch):
+    from app import advertising_generation as generation
+
+    generate = Mock(return_value=json.dumps({"scenes": [
+        {"dialogue": [{"speaker": "daughter", "text": "Мам, куда поставить флакон?"},
+                      {"speaker": "grandma", "text": "Давай я покажу."}]},
+        {}, {},
+    ]}))
+    monkeypatch.setattr(generation, "gemini_generate_sync", generate)
+    with pytest.raises(speech.SpeechLengthError, match="Диалог первой сцены слишком короткий"):
+        generation.generate_advertising_scene_plan(
+            source_text="Товар", product_brief={"video_style": "advice", "speech_min_chars": 101},
+        )
+    assert "Вопрос дочери и ответ бабушки вместе должны содержать не менее 101 символов" in generate.call_args.args[0]
 
 
 @pytest.mark.parametrize("state,extra,busy", [

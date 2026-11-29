@@ -4,6 +4,9 @@ import json
 from .llm_utils import TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
 
 
+ADVICE_DIALOGUE_TOO_SHORT = "Диалог первой сцены слишком короткий; нужны законченные вопрос и ответ."
+
+
 class SpeechLengthError(ValueError):
     """The model did not supply a sufficiently developed spoken phrase."""
 

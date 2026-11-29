@@ -8,7 +8,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from .advertising_speech import ADVICE_DIALOGUE_TOO_SHORT, SpeechLengthError
 from .db import SessionLocal
 from .models import AdvertisingProduct, AdvertisingQueueSchedule, BotUser
 from .quiet_mode import QUIET_MODE_OWNER_USERNAME
@@ -17,6 +19,8 @@ from .advertising_product_files import photo_path
 logger = logging.getLogger("bot.advertising_queue")
 PRODUCT_KEY = "advertising_queue_product_id"
 PHOTOS_KEY = "advertising_product_paths"
+RETRY_PREFIX = "ad_retry:"
+PREPARATION_CLAIM_TIMEOUT = timedelta(minutes=30)
 _LOCKS: dict[int, asyncio.Lock] = {}
 
 
@@ -56,17 +60,23 @@ def session_is_busy(session: dict | None) -> bool:
     return bool(state)
 
 
+def _active_product(db):
+    return db.scalars(select(AdvertisingProduct).where(
+        AdvertisingProduct.status.in_(["preparing", "ready", "offered", "failed"])
+    ).order_by(AdvertisingProduct.position, AdvertisingProduct.created_at, AdvertisingProduct.id).limit(1)).first()
+
+
 def claim_due_product(now=None):
     now = now or datetime.now(timezone.utc)
     with SessionLocal() as db:
         schedule = db.get(AdvertisingQueueSchedule, 1, with_for_update=True)
         if not schedule or not schedule.enabled:
             return None
-        active = db.scalars(select(AdvertisingProduct).where(
-            AdvertisingProduct.status.in_(["preparing", "ready", "offered", "failed"])
-        ).order_by(AdvertisingProduct.position, AdvertisingProduct.created_at, AdvertisingProduct.id)).first()
+        active = _active_product(db)
         if active:
-            if active.status != "preparing" or (active.claimed_at and now - aware(active.claimed_at) < timedelta(minutes=30)):
+            if active.status != "preparing" or (
+                active.claimed_at and now - aware(active.claimed_at) < PREPARATION_CLAIM_TIMEOUT
+            ):
                 return None
             active.claimed_at = now
             db.commit()
@@ -89,6 +99,69 @@ def claim_due_product(now=None):
         product.claimed_at = now
         db.commit()
         return product.id
+
+
+def _owner_private_chat(update):
+    user, chat = update.effective_user, update.effective_chat
+    if user and chat and chat.type == "private" and user.id == chat.id == owner_chat_id():
+        return chat.id
+    return None
+
+
+async def _send_preparation_failure(bot, chat_id, product_id, title, error):
+    error_type, _, detail = error.partition(": ")
+    if detail == ADVICE_DIALOGUE_TOO_SHORT:
+        reason = "Модель написала слишком короткий диалог в первой сцене. Фото и карточку менять не нужно."
+    elif error_type == SpeechLengthError.__name__:
+        reason = "Модель написала слишком короткие реплики. Фото и карточку менять не нужно."
+    else:
+        reason = "Подробности в поле «Ошибка» карточки товара."
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Повторить подготовку", callback_data=f"{RETRY_PREFIX}{product_id.hex}"),
+    ]])
+    await bot.send_message(chat_id=chat_id, text=(
+        f"Не удалось подготовить рекламу «{title[:500]}».\n{reason}\n"
+        "При повторе продолжу с того места, где остановилась."
+    ), reply_markup=markup)
+
+
+async def retry_command(update, context):
+    chat_id = _owner_private_chat(update)
+    if chat_id is None:
+        return
+    with SessionLocal() as db:
+        product = _active_product(db)
+    if product and product.status == "failed":
+        await _send_preparation_failure(context.bot, chat_id, product.id, product.title, product.error)
+    else:
+        await context.bot.send_message(chat_id=chat_id, text="Сейчас в очереди нет рекламы, которую можно повторить.")
+
+
+def _queue_retry(product_id):
+    with SessionLocal() as db:
+        schedule = db.get(AdvertisingQueueSchedule, 1, with_for_update=True)
+        if not schedule or not schedule.enabled:
+            return "Расписание рекламы на паузе. Включите его в админке и повторите."
+        product = db.get(AdvertisingProduct, product_id, with_for_update=True)
+        if not product or product.status != "failed":
+            return "Этот товар уже в работе или убран из очереди."
+        if _active_product(db) != product:
+            return "Сначала нужно закончить работу с предыдущим товаром. Откройте /retry_ad."
+        product.status = "preparing"
+        product.error = ""
+        # The retry reuses the interrupted run's slot and checkpoints.
+        product.claimed_at = datetime.now(timezone.utc) - PREPARATION_CLAIM_TIMEOUT
+        db.commit()
+    return "Поставила рекламу на повторную подготовку."
+
+
+async def retry_callback(update, context):
+    query = update.callback_query
+    if _owner_private_chat(update) is None:
+        await query.answer("Доступ только владельцу.", show_alert=True)
+        return
+    product_id = uuid.UUID(query.data.removeprefix(RETRY_PREFIX))
+    await query.answer(_queue_retry(product_id), show_alert=True)
 
 
 def _save_prepared(product_id, payload, *, status="preparing"):
@@ -284,18 +357,14 @@ async def tick(bot):
             await asyncio.to_thread(prepare_product, product_id)
         except Exception as exc:
             logger.exception("advertising_queue.prepare_failed product=%s", product_id)
+            error = f"{type(exc).__name__}: {str(exc)[:800]}"
             with SessionLocal() as db:
                 product = db.get(AdvertisingProduct, product_id)
                 product.status = "failed"
-                product.error = f"{type(exc).__name__}: {str(exc)[:800]}"
+                product.error = error
                 title = product.title
                 db.commit()
-            from .advertising_speech import SpeechLengthError
-            reason = ("Нейросеть вернула слишком короткие реплики. Фото и карточку менять не нужно. "
-                      if isinstance(exc, SpeechLengthError) else
-                      "Подготовка остановилась; подробности сохранены в поле «Ошибка» карточки товара. ")
-            await bot.send_message(chat_id=chat_id, text=f"Не удалось подготовить рекламу «{title}». "
-                                   + reason + "Товар и готовые варианты сохранены. В админке доступно действие «Повторить подготовку товаров с ошибкой».")
+            await _send_preparation_failure(bot, chat_id, product_id, title, error)
         else:
             await deliver_ready_product(bot, chat_id)
 

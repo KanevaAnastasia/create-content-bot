@@ -408,6 +408,20 @@ def generate_advertising_scene_plan(
     user_feedback: str | None = None,
     previous_scenes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    advice = product_brief.get("video_style") == "advice"
+    minimum = product_brief.get("speech_min_chars")
+    length_rule = (
+        f"не менее {minimum} символов с пробелами. На этапе сценария верхнего лимита нет. "
+        "Сокращение под видео будет позже."
+        if minimum else "до 105 знаков."
+    )
+    speech_rule = f"speech_ru содержит одну естественную русскую реплику {length_rule}\n"
+    if advice:
+        speech_rule = (
+            "В первой сцене speech_ru объединяет две реплики. "
+            f"Вопрос дочери и ответ бабушки вместе должны содержать {length_rule}\n"
+            f"Добавляй только детали по смыслу сцены. В остальных сценах {speech_rule}"
+        )
     payload = {
         "source_text": _clean_text(source_text, 12000),
         "product_brief": product_brief,
@@ -421,7 +435,8 @@ def generate_advertising_scene_plan(
         "(например, чистка мебели или кроссовок) или небольшой историей. Верни только строгий JSON-объект с ключами title, "
         "content_type и scenes. content_type: recipe, how_to или story. scenes: от 3 до 6 последовательных сцен по 8 секунд для Veo 3 Fast.\n"
         "Выбирай количество сцен по сюжету: достаточно 3 — не растягивай до 6. Каждая сцена обязана иметь: scene, speech_ru, action, visual_description, shot_type, characters, product_use, "
-        "continuity_anchors, retention_function, micro_events. speech_ru — одна естественная русская фраза до 105 знаков.\n"
+        "continuity_anchors, retention_function, micro_events. "
+        f"{speech_rule}"
         "Если это рецепт: хук/результат, ключевые шаги, финальная подача. Если how_to: проблема, подготовка, 2–3 понятных действия, "
         "видимый результат до/после. Если story: хук, завязка, развитие, поворот и финальный вывод. Не превращай нерецептурный источник в готовку.\n"
         "ОБЯЗАТЕЛЬНО: один и тот же товар с product_brief хорошо виден ЦЕЛИКОМ в стартовом кадре и остаётся видимым всю сцену. "
@@ -432,24 +447,22 @@ def generate_advertising_scene_plan(
         "Если есть feedback, отредактируй previous_scenes, сохраняя от 3 до 6 сцен и товар в каждой.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
-    if product_brief.get("speech_min_chars"):
-        prompt = prompt.replace("до 105 знаков", f"не менее {product_brief['speech_min_chars']} символов с пробелами, без верхнего ограничения на этапе сценария; сокращение под видео будет позже")
     from .directorial_notes import RULE
     prompt = RULE + advertising_editorial_rules(product_brief, source_text) + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     source_scenes = data.get("scenes") if isinstance(data.get("scenes"), list) else []
     dialogue = None
-    if product_brief.get("video_style") == "advice":
+    if advice:
         from .advertising_style import advice_dialogue
         dialogue = advice_dialogue(source_scenes[0] if source_scenes else {})
         source_scenes[0]["speech_ru"] = " ".join(item["text"] for item in dialogue)
-    if product_brief.get("speech_min_chars"):
-        from .advertising_speech import validate_scene_speech
+    if minimum:
+        from .advertising_speech import ADVICE_DIALOGUE_TOO_SHORT, SpeechLengthError, validate_scene_speech
         if not 3 <= len(source_scenes) <= 6 or not all(isinstance(scene, dict) for scene in source_scenes):
             raise ValueError("Нужен полный сценарий из 3–6 сцен.")
-        if dialogue and len(source_scenes[0]["speech_ru"]) < int(product_brief["speech_min_chars"]):
-            raise ValueError("Диалог первой сцены слишком короткий; нужны законченные вопрос и ответ.")
+        if dialogue and len(source_scenes[0]["speech_ru"]) < int(minimum):
+            raise SpeechLengthError(ADVICE_DIALOGUE_TOO_SHORT)
         validate_scene_speech(source_scenes[1:] if dialogue else source_scenes, product_brief)
     product_lock_ru = advertising_product_lock_ru(product_brief)
     product_lock_en = advertising_product_lock_en(product_brief)
@@ -461,7 +474,7 @@ def generate_advertising_scene_plan(
         if not action:
             action = f"Бабушка показывает применение товара, этап {index + 1}; товар полностью виден рядом с действием."
         speech = (" ".join(str(candidate.get("speech_ru") or "").split())
-                  if product_brief.get("speech_min_chars") else _clean_text(candidate.get("speech_ru"), 105))
+                  if minimum else _clean_text(candidate.get("speech_ru"), 105))
         if not speech:
             speech = "Показываю следующий шаг, а товар всё время остаётся у нас перед глазами."
         anchors = [_clean_text(item, 180) for item in candidate.get("continuity_anchors") or [] if _clean_text(item, 180)]

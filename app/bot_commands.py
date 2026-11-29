@@ -17,6 +17,7 @@ OWNER_COMMANDS = (
     BotCommand("stats", "Статистика — аналог /stat"),
     BotCommand("text_model", "Выбрать модель ChatGPT для текстов"),
     BotCommand("articles", "Статьи для канала У бабушки дома"),
+    BotCommand("retry_ad", "Повторить подготовку рекламы"),
     BotCommand("generate", "Запустить генерацию"),
     BotCommand("quick", "Быстрая генерация"),
     BotCommand("image", "Сгенерировать изображение"),
