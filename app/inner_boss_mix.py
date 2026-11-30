@@ -251,6 +251,18 @@ def score(path, scenes, *, duration, intro_duration, silence, include_music=True
                 add(at + offset, 0.13, step)
         elif cue == "paper":
             add(at, length, lambda ts: 0.09 * noise(ts) * np.sin(2 * np.pi * 12 * ts) ** 2 * np.exp(-6 * ts))
+        elif cue == "clock":
+            for offset in np.arange(0, length, 1.0):
+                add(at + offset, min(0.035, length - offset), lambda ts: 0.25 * click(ts))
+        elif cue == "buzz":
+            def vibration(ts):
+                pulse = (np.sin(2 * np.pi * 13 * ts) + 1) / 2
+                fades = np.clip(np.minimum(ts, length - ts) / 0.025, 0, 1)
+                return 0.15 * np.sin(2 * np.pi * 146 * ts) * pulse * fades
+
+            add(at, length, vibration)
+        elif cue == "close":
+            add(at, length, lambda ts: 0.85 * step(ts))
         elif cue in {"rain", "wind", "breathing"}:
             gain = {"rain": 0.055, "wind": 0.10, "breathing": 0.13}[cue]
 

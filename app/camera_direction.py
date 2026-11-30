@@ -152,6 +152,10 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
         motion = normalize_camera_design(design).get("foreground_motion")
         if motion:
             lines.append(f"Движение перед камерой. {motion}")
+        if scene.get("day_story_foley"):
+            sound = _scene_note(scene, "sound_design")
+            if sound:
+                lines.append(f"Звук на монтаже. {sound}")
     if index == 0:
         lines.append("Вход. Открытие ролика.")
     else:

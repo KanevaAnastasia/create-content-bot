@@ -50,7 +50,7 @@ from .llm_utils import (
 from .advice_generation import ADVICE_SCENE_RULE
 from .generation_modes import (
     GENERATION_MODE_ADVICE, GENERATION_MODE_LONG, GENERATION_MODE_NORMAL, GENERATION_MODE_SILENCE,
-    normalize_generation_mode, uses_project_cast_for_reference,
+    normalize_generation_mode, strip_legacy_kling_audio_request, uses_project_cast_for_reference,
 )
 from .multilingual import language_name, target_languages_from_env
 from . import pipeline_llm_steps as llm_steps
@@ -2272,7 +2272,7 @@ def _apply_long_scene_constraints(scenes: list[dict[str, Any]]) -> list[dict[str
             item["speech_cues_by_lang"] = {"ru": []}
             item["tts"] = {
                 "provider": "none",
-                "note": "long mode Kling insert: close-up natural cooking sounds only",
+                "note": "long mode Kling insert: silent close-up",
             }
         else:
             item["model"] = "veo3_fast"
@@ -2415,7 +2415,7 @@ def _build_long_scenes_plan_prompt(
         "grated, minced, chunks, etc. Do not skip washing, peeling, mixing, boiling, frying, baking, cooling, resting, "
         "sauce, filling, assembly, garnish or plating if they are in the recipe.\n"
         "Veo scenes are spoken Russian grandma explanations with lip sync; keep each text short enough for 8 seconds. "
-        "Kling insert scenes are silent/speechless with natural cooking sounds only. "
+        "Kling insert scenes have no generated audio. Plan natural cooking sounds separately for editing. "
         "Grandmother and exactly one orange cartoon cat are present in every ordinary scene unless the scene is a tight "
         "food-only macro insert; no extra people or duplicate animals. Never use low angle/from-below camera.\n"
         "If previous_scenes are present, edit them according to user_feedback while preserving the long-mode contract.\n\n"
@@ -2918,7 +2918,7 @@ def _fallback_production_prompts(
 
 
 def _ensure_silence_video_prompt_requirements(video_prompt: str, scene: dict[str, Any]) -> str:
-    base = re.sub(r"\s+", " ", str(video_prompt or "").strip())
+    base = re.sub(r"\s+", " ", strip_legacy_kling_audio_request(str(video_prompt or "")).strip())
     base = re.sub(r"\bCHARACTERS?\s+SPEAKS?\s*:[^.]+\.?", "", base, flags=re.IGNORECASE).strip()
     base = re.sub(r"\bvoice_lock(?:_full)?(?:_[a-z]+)?\s*:[^.]+\.?", "", base, flags=re.IGNORECASE).strip()
     base = re.sub(r"\b(?:accurate\s+)?lip[-\s]?sync\b", "", base, flags=re.IGNORECASE).strip()
@@ -2936,13 +2936,9 @@ def _ensure_silence_video_prompt_requirements(video_prompt: str, scene: dict[str
         additions.append("No dialogue, no voiceover, no subtitles, no on-screen text.")
     elif "no subtitles" not in low and "no on-screen text" not in low:
         additions.append("No subtitles, no on-screen text.")
-    if "audio enabled" not in low and "natural cooking sounds" not in low and "зву" not in low:
-        sound_design = str(scene.get("sound_design") or "").strip()
-        if sound_design:
-            additions.append(f"Audio enabled; natural cooking sounds only: {sound_design}. No background music.")
-        else:
-            additions.append("Audio enabled; natural cooking sounds only. No background music.")
-    elif "no background music" not in low:
+    if "no audio" not in low:
+        additions.append("No audio.")
+    if "no background music" not in low:
         additions.append("No background music.")
     if "extreme close" not in low and "экстрем" not in low:
         additions.append("Extreme close-up, food-first framing; dish and grandma's hands close to camera.")
@@ -3074,8 +3070,8 @@ async def _generate_silence_full_production(
         "START FRAME: Russian, static pre-action frame, nostalgic rustic grandma kitchen, Pixar-like non-realistic cartoon style, "
         "extreme close-up food-first composition, dish very large, grandma hands close to camera; include the orange cat in every ordinary scene.\n"
         "VIDEO PROMPT: English, 3-4 second dynamic action description for Kling image-to-video. "
-        "Describe juicy visible cooking actions and natural sound design: sauce pouring, bubbling cream, sizzling food, spoon on ceramic, "
-        "cloth movement, cat purrs or tiny paw taps when visible. Use 'Audio enabled; natural cooking sounds only'. "
+        "Describe visible cooking actions such as sauce pouring, bubbling cream, and spoon movement. "
+        "Use 'No audio' in video prompts. Leave sound cues in the scene's separate sound_design field for editing. "
         "No background music. Several compatible actions may happen in one shot.\n"
         "END FRAME: return 'пусто' unless the scene explicitly requires a separate ending image; prefer 'пусто'.\n"
         "Use dish_visual_brief to keep the food accurate and appetizing.\n\n"
@@ -3130,7 +3126,7 @@ async def _generate_silence_full_production(
         scene_out["video_prompt"] = prompt_ru
         scene_out["tts"] = {
             "provider": "none",
-            "note": "silence mode: Kling prompt audio/cooking sounds only",
+            "note": "silence mode: Kling video without native audio",
         }
         _apply_targeted_final_scene_feedback(
             scene_out,
@@ -3327,8 +3323,7 @@ async def generate_full_production(
             "Every scene is a 3-4 second image-to-video shot. Use extreme close-up food-first framing, "
             "nostalgic rustic grandma kitchen atmosphere, Pixar-like non-realistic cartoon style. "
             "Video prompt must explicitly include: "
-            "Audio enabled; natural cooking sounds only: sauce pouring, bubbling cream sauce, sizzling chicken, spoon against ceramic, "
-            "soft kitchen cloth movement, cat purrs or tiny paw taps when visible. No background music. "
+            "No audio. Keep sound cues in sound_design for editing only. "
             "No other cats, animals, or people except grandmother and exactly one orange cat."
         ) + GRANDMA_CAT_PRODUCTION_RULES
         comment = (comment + "\n\n" if comment else "") + silence_prompt_rule
@@ -3346,7 +3341,7 @@ async def generate_full_production(
         ) + (
             "LONG HORIZONTAL PRODUCTION: every prompt must be landscape 16:9. Preserve per-scene model. "
             "Veo scenes are 8-second Russian spoken/lipsync recipe explanations. Kling scenes are optional "
-            "3-4 second silent close-up inserts with natural cooking sounds only, no dialogue, no voiceover, "
+            "3-4 second close-up inserts with no audio, no dialogue, no voiceover, "
             "no subtitles, no text overlays, no background music. The whole plan must remain a detailed "
             "step-by-step recipe video, not a short compressed montage."
         )
@@ -3598,7 +3593,7 @@ async def generate_full_production(
                 scene_out["text"] = ""
                 scene_out["tts"] = {
                     "provider": "none",
-                    "note": "speechless prompt: Kling prompt audio/cooking sounds only",
+                    "note": "speechless prompt: Kling video without native audio",
                 }
                 scene_out["start_frame_prompt"] = append_episode_prop_locks(str(scene_out.get("start_frame_prompt") or ""), scene_out)
                 enriched.append(scene_out)
@@ -3868,7 +3863,7 @@ async def generate_full_production(
             scene_out["text"] = ""
             scene_out["tts"] = {
                 "provider": "none",
-                "note": "speechless prompt: Kling prompt audio/cooking sounds only",
+                "note": "speechless prompt: Kling video without native audio",
             }
             scene_out["start_frame_prompt"] = append_episode_prop_locks(str(scene_out.get("start_frame_prompt") or ""), scene_out)
             enriched.append(scene_out)

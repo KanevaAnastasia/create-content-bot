@@ -15,7 +15,7 @@ from ..character_catalog import sanitize_character_names_and_keys
 from ..camera_direction import stage_start_frame_prompt
 from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
-    MUSIC_KEY, NATURAL_SOUND, SILENT_KEY, end_title_scene,
+    MUSIC_KEY, SILENT_KEY, end_title_scene,
 )
 from ..advertising_generation import (
     advertising_product_reference_bytes,
@@ -30,6 +30,7 @@ from ..dish_visuals import (
 from ..generation_modes import (
     SYNTAX_PROVIDER_VEO,
     SYNTAX_PROVIDER_KLING,
+    strip_legacy_kling_audio_request,
     aspect_ratio_for_generation_mode,
     is_long_generation,
     is_silence_generation,
@@ -4007,6 +4008,7 @@ async def handle_day_story_end_title_state(update: Update, session: dict, text: 
     elif choice == "утвердить титр":
         scene = session["production"]["json_plan"][-1]
         scene.update(end_title_scene(session.get(END_TITLE_LAYOUT_KEY, "center")))
+        scene[MUSIC_KEY] = bool(session.get(MUSIC_KEY))
         session[END_TITLE_APPROVED_KEY] = True
         await _finish_scene_media_production(update, session, message="Титр утверждён. Все сцены готовы.")
     else:
@@ -5205,8 +5207,9 @@ def _scene_video_runtime_policy(scene: dict, session: dict) -> tuple[str, str, b
         scene["model"] = "kling_3_0"
         scene["voice_needed"] = False
         scene["has_lipsync"] = False
-        return "kling_3_0", SYNTAX_PROVIDER_KLING, bool(scene.get(SILENT_KEY) or session.get(SILENT_KEY))
-    return model, syntax_provider_for_scene_generation(scene, session), True
+        return "kling_3_0", SYNTAX_PROVIDER_KLING, False
+    provider = syntax_provider_for_scene_generation(scene, session)
+    return model, provider, provider != SYNTAX_PROVIDER_KLING
 
 
 def _normalize_scene_aspect_ratio_value(value: object) -> str:
@@ -5316,18 +5319,20 @@ def _strip_story_speechless_boilerplate(prompt: str) -> str:
 
 
 def _compose_speechless_video_prompt(scene: dict, language: str, prompt: str) -> str:
-    cleaned_prompt = _strip_story_speechless_boilerplate(sanitize_character_names_and_keys(prompt))
+    cleaned_prompt = _strip_story_speechless_boilerplate(
+        strip_legacy_kling_audio_request(sanitize_character_names_and_keys(prompt)),
+    )
     base = _strip_speechless_video_prompt_metadata(cleaned_prompt)
     if not base:
         return ""
     if scene.get(SILENT_KEY):
         base = re.sub(r"^\d+-second Kling 3\.0 (?:image-to-video shot|Keyframes)\.\s*",
                       "", base, flags=re.IGNORECASE)
-        base = base.removeprefix(NATURAL_SOUND).removeprefix("No audio.").strip(" .")
+        base = base.removeprefix("No audio.").strip(" .")
         mode = "Keyframes" if scene.get("end_frame_requested") else "image-to-video shot"
         duration = int(scene["duration_sec"])
         return _prefix_video_prompt_with_language(
-            f"{duration}-second Kling 3.0 {mode}. {NATURAL_SOUND} "
+            f"{duration}-second Kling 3.0 {mode}. No audio. "
             f"{base}. No dialogue, speech, lip sync, music, captions, titles, logos or watermark.",
             language,
         )
@@ -5349,10 +5354,8 @@ def _compose_speechless_video_prompt(scene: dict, language: str, prompt: str) ->
         text = " ".join(part for part in (prefix, base, suffix) if part).strip()
         return _prefix_video_prompt_with_language(text, language)
     required = (
-        f"{duration}-second Kling 3.0 image-to-video shot. "
+        f"{duration}-second Kling 3.0 image-to-video shot. No audio. "
         "No dialogue, no voiceover, no subtitles, no on-screen text. "
-        "Audio enabled; natural cooking sounds only: sauce pouring, bubbling cream sauce, sizzling food, "
-        "spoon against ceramic, soft cloth movement, cat purrs or tiny paw taps when visible. "
         "No background music. Pixar-like non-realistic cartoon style. "
         "Extreme close-up, food-first framing; the dish and the orange cartoon cat face are very large in frame. "
         "Nostalgic rustic grandma kitchen atmosphere. "

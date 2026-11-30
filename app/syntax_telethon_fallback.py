@@ -22,7 +22,9 @@ from uuid import uuid4
 from .syntax_getvideo_download import fetch_mp4_bytes_from_getvideo_page
 from .syntax_image_prepare import prepare_syntax_frame_bytes
 from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, extract_json_object, gemini_generate_sync
-from .generation_modes import SYNTAX_PROVIDER_COMMANDS, SYNTAX_PROVIDER_KLING, SYNTAX_PROVIDER_VEO
+from .generation_modes import (
+    SYNTAX_PROVIDER_COMMANDS, SYNTAX_PROVIDER_KLING, SYNTAX_PROVIDER_VEO, strip_legacy_kling_audio_request,
+)
 from .pipeline_llm_steps import RUSSIAN_YO_RULE
 
 logger = logging.getLogger(__name__)
@@ -793,26 +795,6 @@ def _sanitize_syntax_webview_error(error: Exception) -> str:
     return text
 
 
-def _enable_syntax_audio_sync(page: Any, *, timeout_ms: int = 5000) -> None:
-    audio_re = re.compile("Аудио|Audio|Звуки|Sounds", re.IGNORECASE)
-    for role in ("switch", "checkbox"):
-        with contextlib.suppress(Exception):
-            control = page.get_by_role(role, name=audio_re).last
-            checked = control.get_attribute("aria-checked", timeout=1000)
-            if str(checked or "").lower() not in {"true", "1"}:
-                control.click(timeout=timeout_ms)
-            return
-    with contextlib.suppress(Exception):
-        control = page.locator(
-            "xpath=//*[contains(normalize-space(.), 'Аудио') or contains(normalize-space(.), 'Audio')]/following::*[@role='switch' or @role='checkbox' or self::input[@type='checkbox']][1]"
-        ).first
-        checked = control.get_attribute("aria-checked", timeout=1000) or control.get_attribute("checked", timeout=1000)
-        if str(checked or "").lower() not in {"true", "1", "checked"}:
-            control.click(timeout=timeout_ms)
-        return
-    page.get_by_text(audio_re).last.click(timeout=timeout_ms)
-
-
 def _syntax_audio_checked_state_sync(control: Any) -> bool | None:
     for attr in ("aria-checked", "checked", "data-state"):
         with contextlib.suppress(Exception):
@@ -1310,6 +1292,7 @@ def _fill_syntax_kling_webapp_sync(
     timeout_sec: int,
     keyframe_end_image: bytes | None = None,
 ) -> None:
+    # Older saved jobs can still pass audio_enabled=True. Kling always renders mute.
     try:
         from playwright.sync_api import sync_playwright
     except Exception as exc:
@@ -1375,7 +1358,7 @@ def _fill_syntax_kling_webapp_sync(
                             _upload_syntax_kling_frames_sync(page, [("start", start_image)], capacity=None)
                     else:
                         _upload_syntax_kling_start_frame_sync(page, start_image)
-                    _fill_and_commit_syntax_kling_prompt_sync(page, prompt)
+                    _fill_and_commit_syntax_kling_prompt_sync(page, strip_legacy_kling_audio_request(prompt))
                 except Exception as exc:
                     controls = _syntax_visible_controls_snapshot_sync(page)
                     suffix = f" Visible controls: {controls}" if controls else ""
@@ -1388,23 +1371,19 @@ def _fill_syntax_kling_webapp_sync(
                 _click_syntax_option_sync(page, "Качество", quality)
                 _set_syntax_kling_duration_sync(page, duration_sec)
 
-                if audio_enabled:
-                    _enable_syntax_audio_sync(page)
-                else:
-                    _disable_syntax_audio_sync(page)
-
-                def verify_frames_and_mode() -> None:
+                def verify_frames_mode_and_audio() -> None:
                     if not mode:
                         _verify_legacy_kling_image_sync(page)
-                        return
-                    _wait_for_syntax_kling_mode_sync(page, mode)
-                    if keyframe_end_image:
-                        _wait_for_syntax_kling_keyframes_sync(page)
                     else:
-                        _wait_for_syntax_keyframes_count_sync(page, 1, timeout=30_000, capacity=None)
+                        _wait_for_syntax_kling_mode_sync(page, mode)
+                        if keyframe_end_image:
+                            _wait_for_syntax_kling_keyframes_sync(page)
+                        else:
+                            _wait_for_syntax_keyframes_count_sync(page, 1, timeout=30_000, capacity=None)
+                    _disable_syntax_audio_sync(page)
 
                 try:
-                    _click_syntax_kling_generate_sync(page, verify_before_click=verify_frames_and_mode)
+                    _click_syntax_kling_generate_sync(page, verify_before_click=verify_frames_mode_and_audio)
                 except Exception as exc:
                     if keyframe_end_image and "ERR_SOCKET_NOT_CONNECTED" in str(exc):
                         raise SyntaxSubmissionUnconfirmedError(

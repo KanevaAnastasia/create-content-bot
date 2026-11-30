@@ -4,12 +4,37 @@ import re
 
 SILENT_KEY = 'day_story_silent'
 MUSIC_KEY = 'day_story_music'
+FOLEY_KEY = 'day_story_foley'
 END_TITLE_STATE = 'waiting_day_story_end_title'
 END_TITLE_LAYOUT_KEY = 'day_story_end_title_layout'
 END_TITLE_APPROVED_KEY = 'day_story_end_title_approved'
 END_TITLE = 'Уже не сегодня'
 END_TITLE_ANCHORS = {'center': 0.48, 'lower': 0.74}
-NATURAL_SOUND = 'Audio enabled. Use only audible room ambience and the small sounds of visible actions.'
+
+
+def write_foley_stem(path, timeline, intro_duration):
+    """Place post-production cues on the measured, conformed scene timeline."""
+    from . import inner_boss_mix
+
+    events = []
+    cursor = intro_duration
+    music = False
+    for scene, length in timeline:
+        if scene.get(SILENT_KEY):
+            music = music or bool(scene.get(MUSIC_KEY))
+            for cue, fraction, seconds in scene.get(FOLEY_KEY) or ():
+                offset = fraction * length
+                duration = min(seconds, length - offset)
+                if duration > 0:
+                    events.append((cue, cursor + offset, duration))
+        cursor += length
+    if not events and not music:
+        return False
+    inner_boss_mix.score(
+        path, (), duration=cursor, intro_duration=intro_duration,
+        silence=(cursor, cursor), include_music=music, events=events,
+    )
+    return True
 
 
 def visual_beats(source):

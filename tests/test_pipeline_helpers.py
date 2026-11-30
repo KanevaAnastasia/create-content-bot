@@ -1640,7 +1640,9 @@ def test_silence_video_prompt_requirements_do_not_duplicate_existing_rules():
 
     assert out.count("4-second Kling 3.0 image-to-video shot") == 1
     assert out.count("No dialogue") == 1
-    assert out.count("Audio enabled") == 1
+    assert out.count("No audio.") == 1
+    assert "Audio enabled" not in out
+    assert "crisp knife chopping sounds" not in out
     assert "Only grandmother and exactly one orange cartoon cat are always present" in out
 
 

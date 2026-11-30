@@ -32,6 +32,8 @@ SCENE_META_SNAPSHOT_KEYS = (
     "camera_direction",
     "start_frame_state",
     "day_story_silent",
+    "day_story_foley",
+    "day_story_music",
     "single_take",
     "preparation_offscreen",
     "prop_descriptions",

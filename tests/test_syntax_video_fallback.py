@@ -1200,7 +1200,6 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
         "_set_syntax_aspect_ratio_sync",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("Kling must not set aspect ratio")),
     )
-    monkeypatch.setattr(telethon_fallback, "_enable_syntax_audio_sync", lambda *_args, **_kwargs: calls.append(("audio", "on")))
     monkeypatch.setattr(telethon_fallback, "_disable_syntax_audio_sync", lambda *_args: calls.append(("audio", "off")))
     monkeypatch.setattr(telethon_fallback, "_syntax_kling_has_mode_selector_sync", lambda _page: mode != "legacy")
     def verify_mode(_page, name):
@@ -1251,20 +1250,20 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
     if keyframes:
         expected = [("Модель", "Kling 3.0"), ("Режим", "Keyframes"), ("verify", "Keyframes"), ("pair", "13, 12")]
         assert calls[calls.index(expected[0]):][:len(expected)] == expected
-        assert calls[calls.index(("audio", "off")):][:4] == [
-            ("audio", "off"), ("verify", "Keyframes"), ("verify", "frames"), ("generate", ""),
+        assert calls[calls.index(("generate", "")) - 3:][:4] == [
+            ("verify", "Keyframes"), ("verify", "frames"), ("audio", "off"), ("generate", ""),
         ]
         assert ("Версия", "3.0") not in calls
     elif mode == "Image to video":
         assert ("Режим", "Image to video") in calls
         assert ("upload", "modern") in calls
-        assert calls[calls.index(("generate", "")) - 2:][:3] == [
-            ("verify", mode), ("verify", "1"), ("generate", ""),
+        assert calls[calls.index(("generate", "")) - 3:][:4] == [
+            ("verify", mode), ("verify", "1"), ("audio", "off"), ("generate", ""),
         ]
     else:
         assert ("Версия", "3.0") in calls
         assert ("upload", "13") in calls
-        assert ("audio", "on") in calls
+        assert calls[calls.index(("generate", "")) - 1] == ("audio", "off")
     assert ("fill", "prompt") in calls
     assert ("commit", "blur") in calls
     assert ("Качество", "720") in calls
@@ -1330,7 +1329,7 @@ def test_fill_syntax_kling_webapp_retries_navigation_in_fresh_page(monkeypatch):
     monkeypatch.setattr(telethon_fallback, "_fill_and_commit_syntax_kling_prompt_sync", lambda page, _prompt: calls.append("prompt"))
     monkeypatch.setattr(telethon_fallback, "_click_syntax_option_sync", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(telethon_fallback, "_set_syntax_kling_duration_sync", lambda *_args, **_kwargs: 3)
-    monkeypatch.setattr(telethon_fallback, "_enable_syntax_audio_sync", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(telethon_fallback, "_disable_syntax_audio_sync", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(telethon_fallback, "_click_syntax_kling_generate_sync", lambda *_args, **_kwargs: calls.append("generate"))
 
     telethon_fallback._fill_syntax_kling_webapp_sync(

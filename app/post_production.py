@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select
 
 from . import inner_boss_mix
+from .day_story_silent import write_foley_stem
 from .discipline_modes import FLOW, MODE_KEY
 from .ai_approval_service import _resolve_ffmpeg
 from .db import SessionLocal
@@ -3397,7 +3398,7 @@ def _replace_master_audio_with_narration(
     dest_path: Path,
     narration_volume: float = 1.0,
 ) -> None:
-    """Replace generated clip audio with one approved, seamless narration track."""
+    """Replace generated clip audio with a single edit-length audio track."""
     duration = max(0.0, float(_media_duration(video_path) or 0.0))
     if duration <= 0:
         raise RuntimeError("Cannot determine story master duration before narration mux.")
@@ -4153,7 +4154,18 @@ def build_post_production(
                         "style": end_style,
                     }
                     emit_progress(language, "end_title_ready", "Localized final title ready")
-            if narration_path is not None:
+            foley_path = tmp_path / f"scene_foley_{language}.wav"
+            foley_timeline = [
+                (item["scene"], float(item["actual_duration"])) for item in selected_segments
+            ]
+            if write_foley_stem(foley_path, foley_timeline, intro_duration):
+                foley_master = tmp_path / f"final_clean_master_{language}_foley.mp4"
+                emit_progress(language, "foley_building", "Adding sound effects on the editing timeline")
+                _replace_master_audio_with_narration(
+                    ffmpeg=ffmpeg, video_path=clean_path, narration_path=foley_path, dest_path=foley_master,
+                )
+                clean_path = foley_master
+            elif narration_path is not None:
                 narrated_path = tmp_path / f"final_clean_master_{language}_narrated.mp4"
                 emit_progress(language, "narration_building", "Adding approved ElevenLabs narration")
                 if normalized_intro_path is not None:

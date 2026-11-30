@@ -70,17 +70,48 @@ def test_approved_clips_wait_for_end_title_before_final_queue(monkeypatch):
     assert shots[-1]['end_title_style']['vertical_anchor_ratio'] > 0.5
 
 
-def test_silent_day_story_requests_native_audio_and_preserves_planned_duration():
+def test_silent_day_story_disables_kling_audio_and_preserves_planned_duration():
     from app.handlers import handlers_state_media as media
     from app.story_generation import _fallback_video_prompt
 
     shot = {'day_story_silent': True, 'generation_mode': 'story', 'discipline_narrative_mode': 'day_story',
             'model': 'kling_3_0', 'duration_sec': 7, 'action': 'He closes the laptop.'}
-    assert media._scene_video_runtime_policy(shot, {'generation_mode': 'story'})[2] is True
+    assert media._scene_video_runtime_policy(shot, {'generation_mode': 'story'})[2] is False
     prompt = media._compose_speechless_video_prompt(shot, 'ru', _fallback_video_prompt(shot))
     assert '7-second Kling' in prompt
-    assert prompt.count('Audio enabled') == 1
-    assert 'No audio.' not in prompt
+    assert prompt.count('No audio.') == 1
+    assert 'Audio enabled' not in prompt
     assert 'No dialogue, speech' in prompt
     assert 'He closes the laptop.' in prompt
     assert shot['duration_sec'] == 7
+
+
+def test_kling_is_muted_for_other_project_modes_too():
+    from app.handlers.handlers_state_media import _scene_video_runtime_policy
+
+    assert _scene_video_runtime_policy({"model": "kling_3_0"}, {"generation_mode": "long"}) == (
+        "kling_3_0", "kling", False,
+    )
+    assert _scene_video_runtime_policy({"model": "veo3_fast"}, {"generation_mode": "long"}) == (
+        "veo3_fast", "veo", True,
+    )
+
+
+def test_render_foley_from_final_scene_lengths_without_music(tmp_path):
+    import wave
+    from app.day_story_silent import write_foley_stem
+
+    path = tmp_path / "foley.wav"
+    timeline = [
+        ({"day_story_silent": True, "day_story_foley": [["buzz", 0.5, 0.2]]}, 2.0),
+        ({"day_story_silent": True, "day_story_foley": [["close", 0.75, 0.15]]}, 4.0),
+    ]
+    assert write_foley_stem(path, timeline, 0.25)
+    with wave.open(str(path), "rb") as reader:
+        rate = reader.getframerate()
+        assert reader.getnframes() == int(6.25 * rate)
+        assert not any(reader.readframes(int(1.2 * rate)))
+        assert any(reader.readframes(int(0.25 * rate)))
+        reader.setpos(int(5.1 * rate))
+        assert not any(reader.readframes(int(0.1 * rate)))
+        assert any(reader.readframes(int(0.25 * rate)))

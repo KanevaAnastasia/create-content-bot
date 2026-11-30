@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 GENERATION_MODE_SESSION_KEY = "generation_mode"
@@ -22,6 +23,17 @@ SYNTAX_PROVIDER_COMMANDS = {
     SYNTAX_PROVIDER_VEO: "Veo",
     SYNTAX_PROVIDER_KLING: "Kling",
 }
+
+
+def strip_legacy_kling_audio_request(prompt: str) -> str:
+    """Remove old native-audio instructions while preserving the visual prompt."""
+    return re.sub(
+        r"\bAudio enabled(?:\.\s*Use only audible room ambience and the small sounds of visible actions\."
+        r"|[;:]\s*natural cooking sounds only[^.\n]*\.?|\.?)\s*",
+        "",
+        prompt,
+        flags=re.IGNORECASE,
+    )
 
 
 def normalize_generation_mode(value: Any) -> str:
