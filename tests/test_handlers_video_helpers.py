@@ -1228,7 +1228,7 @@ def test_video_approval_text_shows_prompts_for_all_languages():
     assert "[en]" in text
 
 
-def test_story_video_approval_explains_camera_action_and_both_cut_boundaries():
+def test_story_video_review_caption_explains_camera_action_and_both_cut_boundaries():
     scene = {
         "generation_mode": "story",
         "shot_type": "close-up",
@@ -1241,19 +1241,13 @@ def test_story_video_approval_explains_camera_action_and_both_cut_boundaries():
         "video_prompt": "The exact Kling prompt.",
     }
 
-    text = handlers_media_scene._video_approval_text(scene, scene_index=2, total=5)
-
-    heading = "Операторская задумка"
-    assert text.index(heading) < text.index("The exact Kling prompt.")
-    assert "Крупный план" in text
-    assert "Камера неподвижна" in text
-    assert scene["opening_match_pose"] in text
-    assert scene["performance_direction"] in text
-    assert f"Склейка по взгляду. {scene['cut_to_next']}" in text
-
     caption = handlers_state_media._scene_video_review_caption(scene, "Сцена 2 готова.")
     assert caption.startswith("Сцена 2 готова.\n\nОператорская задумка")
+    assert "Крупный план" in caption
+    assert "Камера неподвижна" in caption
     assert scene["opening_match_pose"] in caption
+    assert scene["performance_direction"] in caption
+    assert f"Склейка по взгляду. {scene['cut_to_next']}" in caption
     assert "The exact Kling prompt." not in caption
     assert handlers_state_media._scene_video_review_caption({}, "Сцена 2 готова.") == "Сцена 2 готова."
 
@@ -7276,7 +7270,8 @@ def test_speechless_video_feedback_changes_duration_and_strips_voice_lock(monkey
     assert "voice_lock_full" not in prompt
     assert "CHARACTERS SPEAKS" not in prompt
     assert "No dialogue" in prompt
-    assert "Audio enabled" in prompt
+    assert "No audio." in prompt
+    assert "Audio enabled" not in prompt
     assert any("Длительность обновлена: 3 сек" in message for message in messages)
 
 
