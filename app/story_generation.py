@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from . import inner_boss_mix
+from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, apply_camera_design, normalize_camera_design
 from .discipline_modes import (
-    ARCHIVE, BOSS, FLEXIBLE_SHOT_MODES, FLOW, LABELS, LITERARY, MODE_KEY, REFRAME,
+    ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
     SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
     script_direction, visual_direction,
 )
@@ -336,7 +337,9 @@ STORY_VISUAL_STYLES: dict[str, dict[str, str]] = {
 
 
 from .history_visual_styles import HISTORY_STYLES
+from .storybook_visual_styles import STORYBOOK_STYLES
 STORY_VISUAL_STYLES.update(HISTORY_STYLES)
+STORY_VISUAL_STYLES.update(STORYBOOK_STYLES)
 STORY_VISUAL_STYLES["inner_boss_2d"] = {
     "label": "Геометрический 2D",
     "prompt": SHORT_FORMATS[BOSS].frame,
@@ -1250,14 +1253,19 @@ def enforce_discipline_narrative_cast(scenes, project_characters):
             scene["story_character_descriptions"] = {key: named_cast[key]["description"] for key in ids}
             scene["story_character_labels"] = {key: named_cast[key]["display_name"] for key in ids}
         return
-    if scenes and scenes[0].get(MODE_KEY) == BOSS:
+    if scenes and scenes[0].get(MODE_KEY) in {BOSS, DAY_STORY}:
         hero = next((c for c in project_characters if _is_vasily_identity(c)), None)
         if not hero:
             raise ValueError("Для режима нужен утверждённый Василий в проекте.")
+        cat_id = _discipline_knopka_character_id(project_characters)
+        cast = {c['id']: c for c in project_characters}
         for scene in scenes:
-            scene["characters"] = [hero["id"]]
-            scene["story_character_descriptions"] = {hero["id"]: hero["description"]}
-            scene["story_character_labels"] = {hero["id"]: hero["display_name"]}
+            ids = [hero['id']]
+            if scene.get(MODE_KEY) == DAY_STORY and cat_id and cat_id in (scene.get('characters') or []):
+                ids.append(cat_id)
+            scene['characters'] = ids
+            scene['story_character_descriptions'] = {key: cast[key]['description'] for key in ids}
+            scene['story_character_labels'] = {key: cast[key]['display_name'] for key in ids}
         return
     anastasia = _discipline_anastasia_character_id(project_characters)
     vasily = next((_story_character_id(c.get("id")) for c in project_characters
@@ -1668,7 +1676,11 @@ def generate_story_scene_plan(
     narrative_format = discipline_mode if discipline_project and discipline_mode in LABELS else ""
     short_format = SHORT_FORMATS.get(narrative_format)
     continuous = narrative_format == FLOW
-    style_key = normalize_story_visual_style(short_format.style_key if short_format and narrative_format != ARCHIVE else story_visual_style)
+    if short_format and narrative_format not in SELECTABLE_STYLE_MODES:
+        story_visual_style = short_format.style_key
+    elif narrative_format == DAY_STORY and not story_visual_style:
+        story_visual_style = short_format.style_key
+    style_key = normalize_story_visual_style(story_visual_style)
     style_config = story_visual_style_config(style_key)
     selected_visual_style = style_config["prompt"]
     reference_style_only = story_style_uses_character_references_only(style_key)
@@ -1695,6 +1707,9 @@ def generate_story_scene_plan(
     fixed_project_characters = _normalize_story_character_bible(
         [] if narrative_format in STORY_CAST_MODES else (project_characters or [])
     )
+    if narrative_format == DAY_STORY:
+        cat_id = _discipline_knopka_character_id(fixed_project_characters)
+        fixed_project_characters = [c for c in fixed_project_characters if _is_vasily_identity(c) or c['id'] == cat_id]
     if narrative_format == BOSS:
         fixed_project_characters = [c for c in fixed_project_characters if _is_vasily_identity(c)]
         for character in fixed_project_characters:
@@ -1818,7 +1833,7 @@ def generate_story_scene_plan(
             "Выбери крупность по действию и ремаркам, внутри клипа camera_direction=locked-off camera. "
             "Не чередуй случайные движения камеры. Смена плана между клипами только по смыслу. "
         )
-    if narrative_format in STORY_CAST_MODES:
+    if narrative_format in {*STORY_CAST_MODES, DAY_STORY}:
         camera_instruction = (
             "Крупный план реакции и предметная деталь приветствуются. Выбирай крупность по смыслу. "
             "Внутри клипа максимум одно мотивированное движение камеры, допустима неподвижная камера. "
@@ -1848,6 +1863,12 @@ def generate_story_scene_plan(
             "Фиксированные панели. Локации менять только по явно заданным действиям сценария; при таком переходе location_transition=true и transition_note объясняет причину смены места. "
             "Время в панелях может расходиться. Смену дней, сезонов и лет показывай только согласно "
             "ремаркам, сохраняя стороны панелей и модели героев. "
+        )
+    if narrative_format == DAY_STORY:
+        location_instruction = (
+            "Сохраняй геометрию комнаты, узнаваемые предметы и палитру между ракурсами. "
+            "При скачке времени оставь location_transition=false и меняй освещение в соответствии с часами. "
+            "Укажи конкретный свет в каждом плане и сохраняй его внутри клипа. "
         )
     sound_instruction = ""
     if narrative_format == BOSS:
@@ -1914,7 +1935,10 @@ def generate_story_scene_plan(
     )
     from .directorial_notes import RULE
     from .discipline_craft import SHOT_DIRECTION_RULES
-    prompt = RULE + SHOT_DIRECTION_RULES + prompt
+    prompt = RULE + CAMERA_STAGING_RULES + SHOT_DIRECTION_RULES + (
+        "Для каждого clip_visual верни camera_design с полями framing (статика на 0:00) и "
+        "foreground_motion (что, куда и когда движется перед героем; пусто, если движения нет).\n"
+    ) + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     generated_character_bible = _normalize_story_character_bible(data.get("characters"))
@@ -2023,12 +2047,16 @@ def generate_story_scene_plan(
             locked_environment=environment_locks.get(time_period),
             allow_transition=location_transition,
         )
+        if narrative_format == DAY_STORY:
+            lighting = str(candidate.get('lighting') or '').strip() or lighting
         environment_locks[time_period] = (location, lighting, color_palette)
-        camera_direction = "locked-off camera" if short_format and narrative_format not in STORY_CAST_MODES else _story_camera_direction(
+        camera_design = normalize_camera_design(candidate.get('camera_design'))
+        preserve_shot = narrative_format in {*STORY_CAST_MODES, DAY_STORY}
+        camera_direction = "locked-off camera" if short_format and not preserve_shot else _story_camera_direction(
             index,
             candidate.get("camera_direction") or candidate.get("camera_movement"),
             previous=previous_camera_direction,
-            preserve_requested=narrative_format in STORY_CAST_MODES,
+            preserve_requested=preserve_shot or bool(camera_design.get('framing')),
         )
         previous_camera_direction = camera_direction
         if reference_style_only:
@@ -2075,6 +2103,7 @@ def generate_story_scene_plan(
                 "display_action": visual,
                 "shot_type": normalized[0]["shot_type"] if continuous and normalized else str(candidate.get("shot_type") or "medium").strip(),
                 "camera_direction": camera_direction,
+                "camera_design": camera_design,
                 "performance_direction": str(candidate.get("performance_direction") or "").strip()[:800],
                 "cut_to_next": str(candidate.get("cut_to_next") or "").strip()[:800],
                 "match_cut": str(candidate.get("match_cut") or "").strip().lower()[:20],
@@ -2285,7 +2314,7 @@ def generate_story_scene_plan(
     for prop in props:
         prop["entity_type"] = "prop"
         name = f"{prop['id']} {prop['display_name']}".replace("_", " ")
-        important = narrative_format in STORY_CAST_MODES and raw_props.get(prop["id"], {}).get("is_key_story_prop") is True and not minor_prop.search(name)
+        important = narrative_format in {*STORY_CAST_MODES, DAY_STORY} and raw_props.get(prop["id"], {}).get("is_key_story_prop") is True and not minor_prop.search(name)
         prop["requires_reference"] = bool(important and sum(prop["id"] in scene["story_prop_ids"] for scene in normalized) >= 2)
         prop["asset_uri"] = ""
     character_bible.extend(props)
@@ -2439,11 +2468,12 @@ def generate_story_production(
         scene = dict(source_scene)
         match = next_shot_match(scenes_plan[index - 1]) if index > 0 else None
         scene["opening_match_pose"] = match[1] if match else ""
-        scene["camera_direction"] = "locked-off camera" if scene.get(MODE_KEY) in SHORT_FORMATS and scene.get(MODE_KEY) not in STORY_CAST_MODES else _story_camera_direction(
+        preserve_shot = scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY}
+        scene["camera_direction"] = "locked-off camera" if scene.get(MODE_KEY) in SHORT_FORMATS and not preserve_shot else _story_camera_direction(
             index,
             scene.get("camera_direction"),
             previous=previous_camera_direction,
-            preserve_requested=scene.get(MODE_KEY) in STORY_CAST_MODES,
+            preserve_requested=preserve_shot or bool(normalize_camera_design(scene.get('camera_design')).get('framing')),
         )
         previous_camera_direction = str(scene["camera_direction"])
         safe_scenes_plan.append(scene)
@@ -2477,13 +2507,13 @@ def generate_story_production(
         "carry the prop's movement across the boundary and preserve its direction, pace and screen position. "
         "No reframing, cuts or dissolves. Both project characters stay on model. "
         if continuous else
-        f"Use each scene's camera_direction literally in its video prompt: the first clip is {STORY_SAFE_ZOOM_IN_DIRECTION}. "
+        "Use each scene's camera_direction literally in its video prompt. "
         "Never use tilt up, pan up or any bottom-to-top camera travel. Replace it with a slow optical zoom-in that remains strictly "
         "inside the existing source-image boundaries and never reveals or generates space outside the frame, especially the ceiling. "
         "Later clips may use the approved varied tracking shot, POV shot, optical zoom-in, over-the-shoulder shot, gentle orbit shot "
         "or another planned camera technique that stays within the source frame. "
     )
-    if any(scene.get(MODE_KEY) in STORY_CAST_MODES for scene in safe_scenes_plan):
+    if any(scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} for scene in safe_scenes_plan):
         camera_instruction = "Use each approved camera_direction literally, including a locked-off first shot. Do not add an unplanned zoom or camera move. Stay inside the source-image boundaries. "
     prompt = (
         "Create production prompts for an approved narrated story timeline. Return only a JSON object with key prompts, "
@@ -2516,7 +2546,7 @@ def generate_story_production(
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
     from .directorial_notes import RULE
-    prompt = RULE + prompt
+    prompt = RULE + CAMERA_PROMPT_RULES + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     prompts = data.get("prompts") if isinstance(data.get("prompts"), list) else []
@@ -2553,7 +2583,7 @@ def generate_story_production(
                 end_prompt = f"В том же ракурсе после описанного появления в кадре видны: {arriving_names}. {scene.get('action') or ''}"
         # Motion in cast-led stories uses the accepted action and camera; a second
         # free-form camera interpretation can contradict the approved blocking.
-        video_prompt = (_fallback_video_prompt(scene) if scene.get(MODE_KEY) in STORY_CAST_MODES else
+        video_prompt = (_fallback_video_prompt(scene) if scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} else
                         str(candidate.get("video_prompt_en") or "").strip() or _fallback_video_prompt(scene))
         if not video_prompt.lower().startswith(required_prefix.lower()):
             video_prompt = _fallback_video_prompt(scene)
@@ -2569,6 +2599,8 @@ def generate_story_production(
         shot_direction = shot_direction_text(scene)
         if shot_direction:
             video_prompt += " " + shot_direction + " Execute only this clip's action; the boundary describes an edit, not a location morph inside this clip."
+        if not user_feedback:
+            start_prompt, video_prompt = apply_camera_design(scene, start_prompt, video_prompt)
         video_prompt = _ensure_story_camera_direction(
             video_prompt,
             scene.get("camera_direction"),

@@ -60,7 +60,7 @@ from .handlers_generation_utils import (
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, reply_text_without_keyboard, safe_reply_text
 from .handlers_state_media import send_social_descriptions_for_recipe
 from ..project_modes import PENDING_MODE_KEY, project_mode_rows, project_mode_labels
-from ..discipline_modes import BOSS, LABELS, MODE_KEY, SHORT_FORMATS, active_mode, mode_from_label
+from ..discipline_modes import BOSS, LABELS, MODE_KEY, SELECTABLE_STYLE_MODES, SHORT_FORMATS, active_mode, mode_from_label
 from ..directorial_notes import direction_for_session
 from ..dish_visuals import build_dish_visual_brief
 from ..llm_utils import TEXT_MODEL_PROFILE_SHORT
@@ -1351,8 +1351,9 @@ async def _handle_waiting_story_english_choice_state(
             reply_markup=_story_english_choice_markup(),
         )
         return True
-    short_format = SHORT_FORMATS.get(active_mode(session))
-    if short_format and active_mode(session) != ARCHIVE:
+    narrative_mode = active_mode(session)
+    short_format = SHORT_FORMATS.get(narrative_mode)
+    if short_format and narrative_mode not in SELECTABLE_STYLE_MODES:
         session[STORY_VISUAL_STYLE_SESSION_KEY] = short_format.style_key
         return await _start_initial_story_voiceover(update, context, chat_id=chat_id, session=session)
     session["state"] = STATE_WAITING_STORY_STYLE_CHOICE

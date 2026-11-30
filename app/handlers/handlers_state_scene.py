@@ -2140,9 +2140,13 @@ def _story_character_reference_prompt(
     from ..story_visual_text import STORY_VISUAL_TEXT_RULES
     if character.get("entity_type") == "prop":
         style = story_visual_style_config(story_visual_style)
+        style_direction = style.get('prop_prompt') or style['prompt']
+        if not style_direction and has_project_style_reference:
+            style_direction = 'Сохрани технику изображения и материалы приложенного стилевого референса.'
+        style_clause = f"Стиль {style['label']}. {style_direction} " if style_direction else ''
         return (
             f"Создай референс одного сюжетного предмета: {character.get('display_name')}. "
-            f"Стиль {style['label']}: {style.get('prop_prompt', style['prompt'])}. "
+            f"{style_clause}"
             "На нейтральном фоне покажи предмет целиком и один дополнительный ракурс. "
             "Без людей, лиц, рук, окружения и добавленных логотипов. Форма и масштаб предмета едины. "
             f"Описание: {character.get('description')}. {character.get('reference_prompt')}. "
@@ -2169,7 +2173,7 @@ def _story_character_reference_prompt(
     literary = normalize_story_visual_style(story_visual_style) == SHORT_FORMATS[LITERARY].style_key
     reference_subject = (
         "Создай чистый character reference sheet для повторяющегося персонажа художественной книги. "
-        if literary else "Создай чистый character reference sheet для повторяющегося героя короткого исторического ролика. "
+        if literary else "Создай чистый character reference sheet для повторяющегося героя истории. "
     )
     return (
         reference_subject
@@ -2178,7 +2182,7 @@ def _story_character_reference_prompt(
         + style_clause
         +
         f"Изображаемый человек: {character.get('display_name')}. Сохрани его индивидуальные черты лица и возраст из описания, не заменяй типовым красивым лицом. "
-        "Исторически точная одежда и причёска; лицо чёткое и пригодно как референс для следующих кадров. "
+        "Одежда и причёска соответствуют времени действия. Лицо чёткое и пригодно как референс для следующих кадров. "
         "Не добавляй других людей, животных, предметы в руках или сюжетное действие. "
         "Если приложен референс другой возрастной версии, это строго тот же человек: сохрани геометрию лица, глаза, "
         "нос и отличительные признаки, меняя только возраст, волосы и возрастно уместную одежду.\n"
@@ -6601,7 +6605,8 @@ def _copy_mode_analysis_prompt(caption: str = "") -> str:
         "- Cover the whole source continuously without gaps or overlaps. Do not round boundaries to whole seconds unless the change actually occurs there.\n"
         "- Be specific about ingredients and cookware/props visible at each second.\n"
         "- Preserve and describe visible weather, season, time of day, window/rain/snow/sun/fog cues, and indoor lighting mood.\n"
-        "- Mention exact cooking actions and camera movement.\n"
+        "- Describe exact cooking actions, camera movement and the layers of the frame. Note only observed doorway or shoulder framing, "
+        "wind moving fabric, or leaves and snow passing in front of the subject. Record the visible timing and direction.\n"
         "- If details are uncertain, write \"uncertain\" rather than inventing.\n"
         "- character_roles lists ONLY people actually visible in each interval: girl -> granddaughter, boy -> grandson, elderly man -> grandfather, younger adult woman -> daughter, elderly woman -> grandma. Do not invent family relationships; these are visual casting roles.\n"
         "- Replace each recognized family role with the matching project character, including that person's hands. Other people or unidentified hands become grandma. Every scene includes an orange cat.\n"

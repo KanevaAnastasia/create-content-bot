@@ -13,6 +13,12 @@ def prop_patterns(prop_id, entry):
         patterns.append(r'\b(?:рукопис\w*|manuscript)\b')
     if 'typewriter' in tokens:
         patterns.append(r'\b(?:машинк\w*|typewriter)\b')
+    if 'clock' in tokens:
+        patterns.append(r'\b(?:час(?:ы|ов|ам|ами|ах)|будильник\w*|(?:alarm )?clock)\b')
+    if 'laptop' in tokens:
+        patterns.append(r'\b(?:ноутбук\w*|laptop)\b')
+    if 'phone' in tokens:
+        patterns.append(r'\b(?:телефон\w*|смартфон\w*|(?:smart)?phone)\b')
     return patterns
 
 

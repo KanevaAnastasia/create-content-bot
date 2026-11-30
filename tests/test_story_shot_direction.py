@@ -27,7 +27,7 @@ def test_shot_direction_survives_plan_restore_and_historical_prompt_compilation(
     restored.pop('performance_direction'); restored.pop('cut_to_next')
     merge_scene_prompt_payload(restored, _scene_prompt_payload(scene))
     production = g.generate_story_production([restored])['json_plan'][0]
-    assert acting in production['start_frame_prompt']
+    assert acting not in production['start_frame_prompt']  # Time-zero still; the reaction belongs in motion.
     assert acting in production['video_prompt'] and cut in production['video_prompt']
     assert production['generation_duration_sec'] == scene['generation_duration_sec']
     assert production['narration_excerpt'] == scene['narration_excerpt']

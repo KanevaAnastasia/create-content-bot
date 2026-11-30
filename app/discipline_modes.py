@@ -14,7 +14,9 @@ ARCHIVE = 'lives_archive'
 LITERARY = 'literary_story'
 STORY_CAST_MODES = {ARCHIVE, LITERARY}
 BOSS = 'inner_boss'
-FLEXIBLE_SHOT_MODES = {*STORY_CAST_MODES, BOSS}
+DAY_STORY = 'day_story'
+FLEXIBLE_SHOT_MODES = {*STORY_CAST_MODES, BOSS, DAY_STORY}
+SELECTABLE_STYLE_MODES = {ARCHIVE, DAY_STORY}
 BOSS_VOICE_ID = 'vfaqCOvlrKi4Zp7C2IAm'
 LEARNING = 'learning_lab'
 MALE_VOICE_ID = '6Pm064JKx8KhPSIAdbHd'
@@ -154,6 +156,20 @@ SHORT_FORMATS[LEARNING] = ShortFormat(
     'Плоская книжная гуашь в 2D. Вася и Кнопка по референсам, ясный учебный предмет и свободный фон.',
     'Hand-painted 2D gouache. Locked-off camera within each shot. One readable learning experiment, '
     'controlled hand movement and visible verification. Preserve the exact diagram and character models.',
+)
+SHORT_FORMATS[DAY_STORY] = ShortFormat(
+    'История одного дня', 'primary',
+    'Один день Васи. Время и повторяющиеся предметы связывают сцены. Стилистика на выбор.',
+    'Сохрани последовательность действий, часы, все заданные реплики и точный финал. '
+    'Вася может закончить день без решения. Оставь зрителю время увидеть результат выбора.',
+    'Вася по референсу проекта. Кнопка появляется только там, где участвует в действии. '
+    'Удерживай геометрию комнаты и повторяющийся реквизит. Дневной свет меняется от кадра к кадру '
+    'с течением времени. Разные часы показывай с помощью видимых показаний одних и тех же часов. '
+    'Ключевые предметы согласуются вместе с героем. Разделяй скачки времени склейками между сценами.',
+    'Следуй выбранной стилистике и утверждённым образам героя и предметов. '
+    'Точное указанное время допустимо на корпусном дисплее часов. Текст письма остаётся неразборчивым.',
+    'Preserve the approved style, identities and props. Keep the planned time on the clock display readable and fixed during the shot. '
+    'Elapsed hours are separate shots. No time morph inside a clip.',
 )
 SHORT_FORMATS[BOSS] = ShortFormat(
     'Внутренний босс', 'inner_boss_2d',

@@ -57,7 +57,7 @@ def test_vasya_visual_direction_is_schematic_2d():
     assert 'фотореализм' in direction
 
 
-@pytest.mark.parametrize('mode', [m for m in modes.SHORT_FORMATS if m != modes.ARCHIVE])
+@pytest.mark.parametrize('mode', [m for m in modes.SHORT_FORMATS if m not in modes.SELECTABLE_STYLE_MODES])
 def test_short_format_selects_its_illustration_and_script(monkeypatch, mode):
     session = {'selected_project_key': 'discipline', modes.MODE_KEY: mode}
     run = AsyncMock(return_value=True)
@@ -296,7 +296,7 @@ def test_narrative_cast_requires_approved_reference(tmp_path):
         handler._attach_story_character_references(session)
 
 
-@pytest.mark.parametrize('mode', [m for m in modes.SHORT_FORMATS if m not in modes.STORY_CAST_MODES])
+@pytest.mark.parametrize('mode', [m for m in modes.SHORT_FORMATS if m not in {*modes.STORY_CAST_MODES, modes.DAY_STORY}])
 def test_short_plans_preserve_four_second_clips_and_no_forced_camera(monkeypatch,mode):
     from app.discipline_craft import MOTION_RULES
     captured=[]

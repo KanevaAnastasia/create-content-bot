@@ -30,6 +30,7 @@ from .cache import (
     set_scenes_plan,
     set_viral_concept_brief,
 )
+from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, apply_camera_design
 from .assets import ASSETS
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from .constants import ELEVENLABS_VOICE_ID_ENV_NAME
@@ -2584,6 +2585,7 @@ async def generate_scenes_plan(
         payload["latest_feedback"] = latest_feedback if latest_feedback is not None else fb
         payload["editable_scene_number"] = editable_scene_number
         prompt = llm_steps.build_scenes_plan_prompt(payload)
+    prompt = CAMERA_STAGING_RULES + prompt
 
     async def _emit_failure(payload_cb: dict[str, Any]) -> None:
         if on_attempt_failure is None:
@@ -3110,8 +3112,15 @@ async def _generate_silence_full_production(
         scene_out["start_frame_characters"] = list(scene_out.get("characters") or [])
         scene_out["end_frame_prompt"] = "пусто"
         scene_out["end_frame_requested"] = False
+        raw_video = str(p.get("video_prompt_en") or "")
+        if not feedback:
+            still, raw_video = apply_camera_design(
+                scene_out, None if approved_frame_prompts is not None else scene_out['start_frame_prompt'], raw_video,
+            )
+            if still:
+                scene_out['start_frame_prompt'] = still
         prompt_ru = append_prompt_timing_hints(
-            _ensure_silence_video_prompt_requirements(str(p.get("video_prompt_en") or ""), scene_out),
+            _ensure_silence_video_prompt_requirements(raw_video, scene_out),
             None,
             duration_sec=float(scene_out.get("duration_sec") or 0.0),
         )
@@ -3212,7 +3221,7 @@ async def generate_frame_prompts_for_approval(
         },
     }
     prompt = (
-        "Return ONLY JSON array. One item per scene, same order.\n"
+        CAMERA_PROMPT_RULES + "Return ONLY JSON array. One item per scene, same order.\n"
         "Each item must have keys: start_frame_prompt_ru, end_frame_prompt_ru.\n"
         "START FRAME: detailed static pre-action frame in Russian.\n"
         "START FRAME must explicitly include camera angle/viewpoint in words (required).\n"
@@ -3252,6 +3261,10 @@ async def generate_frame_prompts_for_approval(
         if str(value).isdigit() and 1 <= int(value) <= len(normalized)
     }
     for scene_index, item in enumerate(normalized, start=1):
+        if not user_feedback and item.get('start_frame_prompt_ru') not in {None, 'пусто'}:
+            item['start_frame_prompt_ru'], _ = apply_camera_design(
+                scenes_plan[scene_index - 1], item['start_frame_prompt_ru'], None,
+            )
         if scene_index not in requested_end_frames:
             item["end_frame_prompt_ru"] = "пусто"
     return {"text_plan": format_frame_prompts_for_approval(normalized), "json_plan": normalized}
@@ -3291,7 +3304,7 @@ async def generate_full_production(
     viral_brief = viral_concept_brief if isinstance(viral_concept_brief, dict) else {}
     from .directorial_notes import RULE
     from .grandma_editorial import GRANDMA_CAT_PRODUCTION_RULES, GRANDMA_PRODUCTION_RULES
-    comment = RULE + (generation_comment or "").strip()
+    comment = RULE + CAMERA_PROMPT_RULES + (generation_comment or "").strip()
     dish_brief = str(dish_visual_brief or "").strip()
     mode = normalize_generation_mode(generation_mode)
     if mode in {GENERATION_MODE_NORMAL, GENERATION_MODE_ADVICE}:
@@ -3565,6 +3578,8 @@ async def generate_full_production(
                 str(p.get("video_prompt_en", "")),
                 scene_index=scene_index,
             )
+            if not user_feedback:
+                _, raw_video_prompt = apply_camera_design(scene_out, None, raw_video_prompt)
             if _production_scene_is_speechless(scene_out, mode):
                 prompt_ru = append_prompt_timing_hints(
                     _ensure_silence_video_prompt_requirements(raw_video_prompt, scene_out),
@@ -3831,6 +3846,10 @@ async def generate_full_production(
             str(p.get("video_prompt_en", "")),
             scene_index=scene_index,
         )
+        if not user_feedback:
+            scene_out['start_frame_prompt'], raw_video_prompt = apply_camera_design(
+                scene_out, scene_out['start_frame_prompt'], raw_video_prompt,
+            )
         if _production_scene_is_speechless(scene_out, mode):
             prompt_ru = append_prompt_timing_hints(
                 _ensure_silence_video_prompt_requirements(raw_video_prompt, scene_out),

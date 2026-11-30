@@ -128,12 +128,13 @@ async def announce(message, session):
 
 
 def draft_script(idea: str) -> str:
+    from ..camera_direction import CAMERA_STAGING_RULES
     from ..llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
     from ..writing_style import with_writing_style
 
     return str(extract_json_object(gemini_generate_sync(
         with_writing_style(
-            "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
+            CAMERA_STAGING_RULES + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
             "Все заголовки строго «Сцена N. Название · 7 секунд», подставь длительность от 3 до 15 секунд. "
             "Внутри сцены чередуй описания действия и отдельные реплики в порядке монтажа. "
             "Речь оформляй только Босс: «реплика» или Герой: «реплика». Не используй имена в диалоге. "
@@ -328,6 +329,7 @@ async def _audio(update, session, scene):
 
 
 async def _image(data, scene):
+    from ..camera_direction import STILL_CAMERA_GUIDANCE
     from ..vertex_images import generate_image_vertex
 
     references = [REFERENCE.read_bytes(), VISUAL_REFERENCE.read_bytes()]
@@ -352,7 +354,7 @@ async def _image(data, scene):
         "in the same location, and preserve the character model across a location change. "
         "Depict the initial pose and positions before the scene's action advances. "
         + ("Show only the Hero. The wall must be completely empty where Boss will appear later. " if appearance else "")
-        + NO_TEXT + "\n" + opening
+        + NO_TEXT + "\n" + STILL_CAMERA_GUIDANCE + "\n" + opening
     )
     result = await asyncio.to_thread(generate_image_vertex, prompt, reference_images=references, aspect_ratio="9:16")
     path = _target(data, ".png")
@@ -696,6 +698,8 @@ def _strip_video_prompt_boilerplate(text):
 
 
 def _video_prompt(scene, duration, opening, appearance):
+    from ..camera_direction import MOTION_CAMERA_GUIDANCE
+
     override = _strip_video_prompt_boilerplate(str(scene.get("video_prompt_override") or ""))
     performance_cue = _video_dialogue_direction(scene)
     if override:
@@ -714,6 +718,7 @@ def _video_prompt(scene, duration, opening, appearance):
     entrance = "Boss enters at the scripted moment and is visible before his first line." if appearance else ""
     return "\n".join(filter(None, (
         "Keep the framing and characters consistent with the supplied artwork.",
+        MOTION_CAMERA_GUIDANCE,
         " ".join(filter(None, (opening, appearance))), entrance, performance_cue, cue_notes,
     )))
 

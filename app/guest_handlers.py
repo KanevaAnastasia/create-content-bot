@@ -1732,6 +1732,8 @@ def _requirements_prompt(base: str, feedback: list[str], *, prefix: str = "") ->
 
 def _user_prompt_from_stored_video_prompt(value: str) -> str:
     """Recover the guest's text from candidates saved before user_prompt was stored separately."""
+    from .camera_direction import MOTION_CAMERA_GUIDANCE
+
     text = str(value or "").strip()
     legacy_prefix = "Вертикальное видео 9:16, длительность 8 секунд."
     if text.startswith(legacy_prefix):
@@ -1739,6 +1741,7 @@ def _user_prompt_from_stored_video_prompt(value: str) -> str:
     voice_marker = "\n\nКраткие описания выбранных персонажей и их голоса:\n"
     if voice_marker in text:
         text = text.split(voice_marker, 1)[0]
+    text = text.removesuffix('\n\n' + MOTION_CAMERA_GUIDANCE)
     legacy_suffix = (
         "Вертикальный формат, композиция для смартфона. Динамичная, понятная подача урока, "
         "естественная мимика, синхронная русская речь, без субтитров, без надписей. "
@@ -1807,6 +1810,8 @@ def _voice_profiles(session: dict[str, Any]) -> str:
 
 
 async def _generate_image(update: Update, session: dict[str, Any], *, target: str) -> None:
+    from .camera_direction import STILL_CAMERA_GUIDANCE
+
     if await _reject_generation_in_quiet_mode(update, session):
         return
     if _guest_image_limit_reached(session):
@@ -1858,6 +1863,7 @@ async def _generate_image(update: Update, session: dict[str, Any], *, target: st
             for item in (
                 f"Создай {_guest_aspect_label(aspect_ratio)}.",
                 _character_reference_instructions(character_references),
+                STILL_CAMERA_GUIDANCE,
             )
             if item
         )
@@ -1924,13 +1930,15 @@ async def _generate_video_now(
     quiet_checked: bool = False,
     announce: bool = True,
 ) -> None:
+    from .camera_direction import MOTION_CAMERA_GUIDANCE
+
     if not quiet_checked and await _reject_generation_in_quiet_mode(update, session):
         return
     data = _guest_data(session)
     job_context = _guest_video_job_context(session)
     aspect_ratio = _guest_aspect_ratio(session)
     base = str(data.get("video_description") or data.get("scene_description") or "").strip()
-    prompt = base
+    prompt = f'{base}\n\n{MOTION_CAMERA_GUIDANCE}'
     voices = _voice_profiles(session)
     if voices:
         prompt = f"{prompt}\n\nКраткие описания выбранных персонажей и их голоса:\n{voices}"

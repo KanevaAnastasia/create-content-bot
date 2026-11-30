@@ -187,6 +187,8 @@ async def deliver(bot, chat_id, *, force=False, locked=False):
     if status in {'in_progress', 'paused'}:
         if force:
             if status == 'in_progress' and session.get(KEY) == idea_id:
+                if await _show_story_start_menu(bot, chat_id, session):
+                    return
                 from .handlers.handlers_state_scene import keyboard_for_session_state
                 await bot.send_message(chat_id, 'Продолжаем сохранённый этап.\n\n' + str(session.get('story_voiceover_text') or ''),
                                        reply_markup=keyboard_for_session_state(session))
@@ -232,8 +234,34 @@ async def deliver(bot, chat_id, *, force=False, locked=False):
         db.commit()
 
 
+async def _show_story_start_menu(bot, chat_id, session):
+    from types import SimpleNamespace
+    from .handlers.handlers_state_start import (
+        STATE_WAITING_GENERATION_MODE, STATE_WAITING_STORY_STYLE_CHOICE,
+        _ask_generation_mode, _show_story_style_page,
+    )
+
+    state = session.get('state')
+    if state not in {STATE_WAITING_GENERATION_MODE, STATE_WAITING_STORY_STYLE_CHOICE}:
+        return False
+
+    class MessageAdapter:
+        async def reply_text(self, text, **kwargs):
+            return await bot.send_message(chat_id, text, **kwargs)
+
+        async def reply_photo(self, **kwargs):
+            return await bot.send_photo(chat_id, **kwargs)
+
+    update = SimpleNamespace(message=MessageAdapter())
+    if state == STATE_WAITING_STORY_STYLE_CHOICE:
+        await _show_story_style_page(update, session)
+    else:
+        await _ask_generation_mode(update, session)
+    return True
+
+
 def build_story_session(row, *, english=True):
-    from .discipline_modes import ARCHIVE, BOSS, LITERARY, MODE_KEY, SHORT_FORMATS
+    from .discipline_modes import ARCHIVE, BOSS, DAY_STORY, LITERARY, MODE_KEY, SHORT_FORMATS
     from .directorial_notes import remember_notes
     from .handlers.handlers_state_start import STATE_WAITING_STORY_SCRIPT_APPROVAL
     creative_headings = ('Ведущий приём внимания\n', 'Операторское решение\n', 'Анимационное решение\n')
@@ -256,6 +284,10 @@ def build_story_session(row, *, english=True):
         session['state'] = STATE_WAITING_GENERATION_MODE
         session['series_title_by_lang'] = {'ru': row.series, 'en': 'Stories of Imperfect Mistakes'}
         session['series_counter_by_lang'] = {'ru': f'История {row.episode}', 'en': f'Story {row.episode}'}
+    if row.mode == DAY_STORY:
+        from .story_generation import STATE_WAITING_STORY_STYLE_CHOICE
+        session.pop('story_visual_style', None)
+        session['state'] = STATE_WAITING_STORY_STYLE_CHOICE
     if row.mode == LITERARY:
         session['series_title_by_lang'] = {'ru': row.series, 'en': 'How the Character Acted'}
         session['series_counter_by_lang'] = {'ru': f'История {row.episode}', 'en': f'Story {row.episode}'}
@@ -369,15 +401,7 @@ async def callback(update, context):
 
                 await announce(SimpleNamespace(reply_text=reply_text), story)
                 return
-            from .handlers.handlers_state_start import STATE_WAITING_GENERATION_MODE, _ask_generation_mode
-            if story['state'] == STATE_WAITING_GENERATION_MODE:
-                from types import SimpleNamespace
-                class MessageAdapter:
-                    async def reply_text(self, text, **kwargs):
-                        return await context.bot.send_message(chat_id, text, **kwargs)
-                    async def reply_photo(self, **kwargs):
-                        return await context.bot.send_photo(chat_id, **kwargs)
-                await _ask_generation_mode(SimpleNamespace(message=MessageAdapter()), story)
+            if await _show_story_start_menu(context.bot, chat_id, story):
                 return
             from .handlers.handlers_state_start import _story_script_approval_markup
             await context.bot.send_message(chat_id, 'Текст RU-озвучки\n\n' + story['story_voiceover_text'])

@@ -7,17 +7,17 @@ from app import story_style_previews as previews
 from app.handlers import handlers_state_start as start
 
 
-def test_catalog_contains_all_fourteen_valid_references():
-    styles=[s for s in previews.STORY_VISUAL_STYLES.values() if s['reference_path']]
-    assert len(styles)==14
+def test_catalog_contains_all_seventeen_valid_references():
+    styles = [style for _, style in previews.catalog()]
+    assert len(styles) == 17
     for style in styles:
-        with Image.open(previews.ROOT / style['reference_path']) as image:
+        with Image.open(previews.ROOT / (style.get('preview_path') or style['reference_path'])) as image:
             image.verify()
 
 
 def test_pages_have_matching_photos_descriptions_and_buttons():
     all_labels=[]
-    for page, count in [(0,14),(1,14),(2,14)]:
+    for page, count in [(0,17),(1,17),(2,17)]:
         session={previews.PAGE_KEY:page}
         message=SimpleNamespace(reply_photo=AsyncMock())
         assert asyncio.run(previews.send_story_style_previews(message,session))
@@ -26,12 +26,12 @@ def test_pages_have_matching_photos_descriptions_and_buttons():
         for call, (number, key, style) in zip(calls,previews.page_items(session)):
             label=previews.choice_label(number,style)
             caption=call.kwargs['caption']
-            assert caption==label+'\n'+previews.DESCRIPTIONS[style['label']]
+            assert caption == label + '\n' + (style.get('description') or previews.DESCRIPTIONS[style['label']])
             assert [label] in previews.page_rows(session)
             assert label in previews.page_description(session)
             assert previews.resolve_choice(label)==style['label']
             all_labels.append(label)
-    assert len(set(all_labels))==14
+    assert len(set(all_labels))==17
 
 
 def test_delivery_failure_keeps_style_choice_available(monkeypatch):
@@ -50,7 +50,7 @@ def test_english_choice_shows_previews_before_style_menu(monkeypatch):
     session={}
     asyncio.run(start._handle_waiting_story_english_choice_state(
         SimpleNamespace(message=message),None,chat_id=1,session=session,text='Нет'))
-    assert message.reply_photo.await_count==14
+    assert message.reply_photo.await_count==17
     assert session['state']==start.STATE_WAITING_STORY_STYLE_CHOICE
 
 
@@ -60,7 +60,7 @@ def test_show_all_preserves_story_and_ignores_saved_page():
     session={'state':start.STATE_WAITING_STORY_STYLE_CHOICE,'user_input':'Моя история',previews.PAGE_KEY:2}
     asyncio.run(start._handle_waiting_story_style_choice_state(
         update,None,chat_id=1,session=session,text=previews.PREVIEW_BUTTON))
-    assert message.reply_photo.await_count==14
+    assert message.reply_photo.await_count==17
     assert session['state']==start.STATE_WAITING_STORY_STYLE_CHOICE
     assert session['user_input']=='Моя история'
     assert previews.NEXT_BUTTON not in sum(previews.page_rows(session),[])

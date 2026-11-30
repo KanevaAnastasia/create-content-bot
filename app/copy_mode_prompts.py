@@ -44,6 +44,8 @@ COPY_MODE_PROMPT_RULES = (
     "Do not shorten, summarize, or merge distinct cooking actions; preserve the chunk's meaningful source timing ranges. "
     "Collapse only consecutive source text/logo/watermark/end-screen replacement moments into one clean continuation range. "
     "Each timing line must describe the visible action, ingredients, cookware/props, camera movement, grandmother replacement, and cat placement. "
+    "Reproduce observed depth cues, doorway or shoulder framing, and the timing and path of wind-driven or falling foreground elements. "
+    "Preserve the source viewpoint and visible layers; use user corrections when they explicitly change them. "
     "Preserve visible weather, season, time of day, and indoor lighting atmosphere. "
     "Every scene must include the orange cat. " + COPY_CHARACTER_RULE + " "
     "Never recreate Instagram marks, readable text, captions, usernames, watermarks, logos, social media end screens, or black logo screens. "

@@ -236,8 +236,14 @@ def _build_detailed_scene_plan(scenes: list[dict[str, Any]]) -> str:
         preparation_block = f"До начала кадра уже подготовлено:\n{preparation}\n\n" if preparation else ""
         camera = scene.get("camera_design")
         camera_block = ""
-        if isinstance(camera, dict) and camera.get("technique"):
-            camera_block = f"Операторский приём: {_display_text(camera['technique'])}\nЗачем: {_display_text(camera.get('purpose'))}\n\n"
+        if isinstance(camera, dict):
+            camera_lines = [(label, _display_text(camera.get(key))) for key, label in (
+                ('technique', 'Операторский приём'), ('purpose', 'Зачем'), ('framing', 'Композиция'),
+                ('foreground_motion', 'Движение перед объективом'),
+            ) if camera.get(key)]
+            camera_block = ''.join(f'{label}. {value}\n' for label, value in camera_lines)
+            if camera_block:
+                camera_block += '\n'
         blocks.append(
             f"СЦЕНА {scene_no} [{audience_type}]\n"
             f"Вид/ракурс: {shot}\n"

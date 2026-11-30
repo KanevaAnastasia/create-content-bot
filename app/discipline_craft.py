@@ -1,5 +1,6 @@
 """Editorial vocabulary and generation constraints; not a virality scoring model."""
 from textwrap import shorten
+from .camera_direction import normalize_camera_design
 
 TECHNIQUES = {
     'attention': (
@@ -155,7 +156,10 @@ def format_story_camera_plan(scene: dict) -> str:
     )
     lines = [framing] if framing else []
     match = next_shot_match(scene)
+    design = normalize_camera_design(scene.get('camera_design'))
     details = (
+        ('Композиция', design.get('framing')),
+        ('Движение перед объективом', design.get('foreground_motion')),
         ('В начале', scene.get('opening_match_pose')),
         ('В кадре', scene.get('performance_direction') or scene.get('display_action') or scene.get('action')),
         (MATCH_CUT_LABELS[match[0]] if match else 'Финал плана', scene.get('cut_to_next')),

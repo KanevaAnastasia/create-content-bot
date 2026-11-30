@@ -1,6 +1,8 @@
 """Style references with matching captions and choice labels."""
 import logging
 from pathlib import Path
+from .discipline_modes import ARCHIVE, MODE_KEY
+from .storybook_visual_styles import STORYBOOK_STYLES
 from .story_generation import STORY_VISUAL_STYLES
 
 logger = logging.getLogger(__name__)
@@ -27,9 +29,9 @@ DESCRIPTIONS = {'Сухая акварель': 'мягкая рисованна�
 
 
 def catalog(session=None):
-    history = (session or {}).get("discipline_narrative_mode") == "lives_archive"
+    history = (session or {}).get(MODE_KEY) == ARCHIVE
     return [(key, style) for key, style in STORY_VISUAL_STYLES.items()
-            if (style.get("preview_path") if history else style.get("reference_path"))]
+            if key in STORYBOOK_STYLES or (style.get("preview_path") if history else style.get("reference_path"))]
 
 
 def page_items(session=None):
