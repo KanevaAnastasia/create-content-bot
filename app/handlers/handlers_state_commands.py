@@ -136,7 +136,6 @@ def project_choice_markup():
             [PROJECT_LABEL_GRANDMA_CAT_COOKING],
             [PROJECT_LABEL_DISCIPLINE],
             [PROJECT_BUTTON_BACK],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,

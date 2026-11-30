@@ -11,7 +11,6 @@ from .quiet_mode import QUIET_MODE_OWNER_USERNAME
 
 
 OWNER_COMMANDS = (
-    BotCommand("start", "Открыть главное меню"),
     BotCommand("inst", "Статистика Instagram русской Бабушки"),
     BotCommand("stat", "Статистика генераций и субтитров"),
     BotCommand("stats", "Статистика — аналог /stat"),

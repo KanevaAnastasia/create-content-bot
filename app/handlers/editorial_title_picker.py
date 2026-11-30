@@ -28,7 +28,7 @@ from .handlers_generation_utils import OVERLAY_TITLE_BY_LANG_SESSION_KEY, OVERLA
 
 def picker_markup(speaker=False):
     return ReplyKeyboardMarkup([
-        ['Стиль 1', 'Стиль 2', 'Стиль 3'], ['Стиль 5', 'Стиль 9'], ['Все стили', 'ОК'], ['В начало'],
+        ['Стиль 1', 'Стиль 2', 'Стиль 3'], ['Стиль 5', 'Стиль 9'], ['Все стили', 'ОК'],
     ] + ([['Говорит верхний', 'Говорит нижний']] if speaker else []), resize_keyboard=True)
 
 

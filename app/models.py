@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
-from sqlalchemy import BigInteger, Boolean, Date, Enum, Float, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, Date, Enum, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql.sqltypes import DateTime, Uuid
 
@@ -236,6 +236,26 @@ class ProjectCharacter(Base):
 
     project: Mapped["Project"] = relationship(back_populates="characters")
     character: Mapped["Character"] = relationship(back_populates="projects")
+
+
+class CharacterStyleReference(Base):
+    """The approved reusable look of a project character in one visual style."""
+
+    __tablename__ = "character_style_references"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "character_id"], ["project_characters.project_id", "project_characters.character_id"],
+            ondelete="CASCADE",
+        ),
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    character_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    style_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    source_asset_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    reference_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(),
+    )
 
 
 class ProjectLocation(Base):

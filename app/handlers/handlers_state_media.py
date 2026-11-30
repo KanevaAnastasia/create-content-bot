@@ -422,20 +422,18 @@ def _syntax_recovery_markup(languages: list[str] | None = None, *, session: dict
         rows.append(["ПРОМПТ:"])
         rows.append(["ФРАЗА:"])
     rows.append([NAV_BUTTON_PREVIOUS_STEP])
-    rows.append([NAV_BUTTON_START_OVER])
     _append_stop_if_needed(rows, session)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False)
 
 
-def _stop_or_start_over_markup(session: dict | None = None) -> ReplyKeyboardMarkup:
-    rows = [[NAV_BUTTON_START_OVER]]
+def _scene_media_stop_markup(session: dict | None = None) -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
     if _scene_media_stop_visible(session):
-        rows.insert(0, [SCENE_MEDIA_STOP_BUTTON])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False)
+        return ReplyKeyboardMarkup([[SCENE_MEDIA_STOP_BUTTON]], resize_keyboard=True)
+    return ReplyKeyboardRemove()
 
 
 def _syntax_confirmation_markup(*, session: dict | None = None) -> ReplyKeyboardMarkup:
-    rows = [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]]
+    rows = [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP]]
     _append_stop_if_needed(rows, session)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False)
 
@@ -491,7 +489,7 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
         if stage == "approval":
             markup = _scene_speech_approval_markup(session=session)
         elif stage == "approval_manual_phrase":
-            markup = _stop_or_start_over_markup(session)
+            markup = _scene_media_stop_markup(session)
         elif stage == "user_long_phrase_choice":
             markup = _scene_speech_user_long_phrase_markup(session=session)
         else:
@@ -503,13 +501,13 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
         stage = str(translation_pending.get("stage") or "confirm")
         if stage == "revision":
             markup = ReplyKeyboardMarkup(
-                [["ФИДБЕК:"], ["ФРАЗА:"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                [["ФИДБЕК:"], ["ФРАЗА:"], [NAV_BUTTON_PREVIOUS_STEP]],
                 resize_keyboard=True,
                 one_time_keyboard=False,
             )
         else:
             markup = ReplyKeyboardMarkup(
-                [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP]],
                 resize_keyboard=True,
                 one_time_keyboard=False,
         )
@@ -534,7 +532,7 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
         if isinstance(pending, dict) and int(pending.get("scene_idx", -1)) == idx:
             return _keyboard_snapshot(
                 f"scene_media.input.{state_suffix}",
-                _stop_or_start_over_markup(session),
+                _scene_media_stop_markup(session),
             )
 
     substep = str(session.get("scene_media_substep") or SCENE_MEDIA_SUBSTEP_START)
@@ -1054,7 +1052,6 @@ def _scene_image_model_retry_markup(*, lower_model: str | None, session: dict | 
     if lower_model:
         rows.append([SCENE_IMAGE_MODEL_DOWNGRADE_BUTTON])
     rows.append([NAV_BUTTON_PREVIOUS_STEP])
-    rows.append([NAV_BUTTON_START_OVER])
     _append_stop_if_needed(rows, session)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False)
 
@@ -1780,7 +1777,6 @@ def _scene_speech_options_markup(*, session: dict | None = None) -> ReplyKeyboar
             [SCENE_SPEECH_OPTION_RETRY],
             [SCENE_SPEECH_OPTION_WAIT],
             [NAV_BUTTON_PREVIOUS_STEP],
-            [NAV_BUTTON_START_OVER],
             *_scene_media_mode_rows_for_tail(session),
         ],
         resize_keyboard=True,
@@ -1795,7 +1791,6 @@ def _scene_speech_approval_markup(*, session: dict | None = None) -> ReplyKeyboa
             [SCENE_SPEECH_OPTION_APPROVE],
             [SCENE_SPEECH_OPTION_EDIT],
             [NAV_BUTTON_PREVIOUS_STEP],
-            [NAV_BUTTON_START_OVER],
             *_scene_media_mode_rows_for_tail(session),
         ],
         resize_keyboard=True,
@@ -1811,7 +1806,6 @@ def _scene_speech_user_long_phrase_markup(*, session: dict | None = None) -> Rep
             [SCENE_SPEECH_OPTION_SHORTEN_AI],
             [SCENE_SPEECH_OPTION_EDIT],
             [NAV_BUTTON_PREVIOUS_STEP],
-            [NAV_BUTTON_START_OVER],
             *_scene_media_mode_rows_for_tail(session),
         ],
         resize_keyboard=True,
@@ -3226,7 +3220,6 @@ def _social_descriptions_approval_markup(pending: dict | None = None) -> ReplyKe
         for variant in PUBLICATION_VIDEO_VARIANT_LABELS:
             keyboard.append([_social_video_variant_button_label(variant, selected_variant)])
         keyboard.append(["Время: сейчас"])
-    keyboard.append([NAV_BUTTON_START_OVER])
     return ReplyKeyboardMarkup(
         keyboard=keyboard,
         resize_keyboard=True,
@@ -3673,7 +3666,6 @@ def _reference_music_choice_markup() -> ReplyKeyboardMarkup:
         [
             [REFERENCE_MUSIC_NONE, REFERENCE_MUSIC_DEFAULT],
             [REFERENCE_MUSIC_HOLIDAY, REFERENCE_MUSIC_CUSTOM],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -3685,7 +3677,6 @@ def _reference_original_audio_choice_markup() -> ReplyKeyboardMarkup:
         [
             [REFERENCE_ORIGINAL_AUDIO_KEEP],
             [REFERENCE_ORIGINAL_AUDIO_REMOVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -3705,7 +3696,7 @@ async def _start_reference_description_approval(update: Update, session: dict) -
         "Проверьте описания для платформ. «ОК» утвердит тексты без публикации. "
         "Через «ФИДБЕК» можно задать мысль или правку для всех вариантов.",
         reply_markup=ReplyKeyboardMarkup(
-            [["ОК"], ["ФИДБЕК"], ["ПЕРЕГЕНЕРИРОВАТЬ"], [NAV_BUTTON_START_OVER]],
+            [["ОК"], ["ФИДБЕК"], ["ПЕРЕГЕНЕРИРОВАТЬ"]],
             resize_keyboard=True, one_time_keyboard=False,
         ),
     )
@@ -3786,7 +3777,7 @@ async def _complete_reference_music_choice(
                 await _reply_text_with_optional_markup(
                     update,
                     "Пришлите аудиофайл своей музыки. Подойдут MP3, M4A, WAV, OGG или FLAC.",
-                    reply_markup=ReplyKeyboardMarkup([[NAV_BUTTON_START_OVER]], resize_keyboard=True),
+                    reply_markup=ReplyKeyboardRemove(),
                 )
                 return True
             music_path = await asyncio.to_thread(
@@ -5877,7 +5868,7 @@ async def _apply_scene_phrase_update(
                 update,
                 "Перевести адаптивно на английский и заменить фразу в английском видео?",
                 reply_markup=ReplyKeyboardMarkup(
-                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP]],
                     resize_keyboard=True,
                     one_time_keyboard=False,
                 ),
@@ -6510,7 +6501,7 @@ async def _handle_scene_media_common_restarts(update: Update, session: dict, sce
         if current_substep == SCENE_MEDIA_SUBSTEP_START:
             await _reply_text_with_optional_markup(
                 update,
-                "Это первый медиа-шаг текущей сцены. Для выхода используйте «В начало».",
+                "Это первый медиа-шаг текущей сцены. Для главного меню введите /start.",
                 reply_markup=scene_image_approval_markup(session=session),
             )
             return True
@@ -10228,7 +10219,7 @@ async def _handle_waiting_scene_media_state(
                 f"{translated}\n\n"
                 "Применить этот перевод?",
                 reply_markup=ReplyKeyboardMarkup(
-                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP]],
                     resize_keyboard=True,
                     one_time_keyboard=False,
                 ),
@@ -10240,7 +10231,7 @@ async def _handle_waiting_scene_media_state(
                 update,
                 "Нажмите «да» или «нет»: переводить адаптивно фразу на английский?",
                 reply_markup=ReplyKeyboardMarkup(
-                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP]],
                     resize_keyboard=True,
                     one_time_keyboard=False,
                 ),
@@ -10281,7 +10272,7 @@ async def _handle_waiting_scene_media_state(
                 f"{translated}\n\n"
                 "Применить этот перевод?",
                 reply_markup=ReplyKeyboardMarkup(
-                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                    [["да"], ["нет"], [NAV_BUTTON_PREVIOUS_STEP]],
                     resize_keyboard=True,
                     one_time_keyboard=False,
                 ),
@@ -10296,7 +10287,7 @@ async def _handle_waiting_scene_media_state(
                 "Пришлите фидбэк к переводу или новую исходную фразу в формате `ФРАЗА: ...` — "
                 "после этого снова запущу адаптивный перевод.",
                 reply_markup=ReplyKeyboardMarkup(
-                    [["ФИДБЕК:"], ["ФРАЗА:"], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+                    [["ФИДБЕК:"], ["ФРАЗА:"], [NAV_BUTTON_PREVIOUS_STEP]],
                     resize_keyboard=True,
                     one_time_keyboard=False,
                 ),

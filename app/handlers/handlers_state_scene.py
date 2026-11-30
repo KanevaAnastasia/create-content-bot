@@ -8,6 +8,9 @@ import uuid
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from ..character_style_references import approved_character_style_references, save_character_style_reference
 
 from .handlers_state_deps import (
     Any,
@@ -1283,7 +1286,6 @@ def _advertising_post_approval_markup():
             [_ADVERTISING_POST_APPROVE_BUTTON],
             [_ADVERTISING_POST_REGENERATE_BUTTON],
             [_ADVERTISING_POST_FEEDBACK_BUTTON],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -1517,7 +1519,6 @@ def _story_audio_approval_markup():
             ["Добавь"],
             ["Исправь"],
             [DRAFT_BUTTON_SAVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -1539,7 +1540,6 @@ def _story_script_approval_markup():
             ["Добавь"],
             ["Исправь"],
             [DRAFT_BUTTON_SAVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -1559,7 +1559,6 @@ def _discipline_intro_image_approval_markup():
             ["Добавь"],
             ["Исправь"],
             [DRAFT_BUTTON_SAVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -1578,7 +1577,6 @@ def _discipline_intro_video_approval_markup():
             ["ПЕРЕГЕНЕРИРОВАТЬ VEO"],
             ["ПЕРЕГЕНЕРИРОВАТЬ KLING"],
             [DRAFT_BUTTON_SAVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -1595,7 +1593,6 @@ def _discipline_intro_choice_markup():
             ["Сделать интро"],
             ["Без интро"],
             [DRAFT_BUTTON_SAVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -2041,7 +2038,6 @@ def _story_character_approval_markup(*, allow_approve=True):
             ["Не подходит", "ФИДБЕК:"],
             [DRAFT_BUTTON_SAVE],
             [NAV_BUTTON_PREVIOUS_STEP],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -2064,6 +2060,40 @@ def _required_story_characters(session: dict) -> list[dict[str, Any]]:
 def _story_character_reference_map(session: dict) -> dict[str, dict[str, Any]]:
     raw = session.get(STORY_CHARACTER_REFERENCES_SESSION_KEY)
     return raw if isinstance(raw, dict) else {}
+
+
+def _reuse_approved_story_character_references(session: dict) -> None:
+    project = str(session.get("selected_project_key") or "")
+    characters = [
+        item for item in (session.get(STORY_CHARACTER_BIBLE_SESSION_KEY) or [])
+        if isinstance(item, dict) and item.get("id") and item.get("asset_uri")
+        and str(item.get("age_stage") or "adult") in {"adult", "current", "none"}
+    ]
+    if not project or not characters:
+        return
+    style = normalize_story_visual_style(session.get(STORY_VISUAL_STYLE_SESSION_KEY))
+    try:
+        approved = approved_character_style_references(project, style)
+    except SQLAlchemyError:
+        logger.exception("Could not load approved character styles")
+        return
+    refs = _story_character_reference_map(session)
+    for character in characters:
+        character_id = character["id"]
+        path = approved.get((character_id, character["asset_uri"]))
+        current = refs.get(character_id) or {}
+        if not path or (current.get("selected_path") and current.get("story_visual_style_key") == style):
+            continue
+        refs[character_id] = {
+            "selected_path": path,
+            "approved": True,
+            "description": str(character.get("description") or ""),
+            "reference_prompt": str(character.get("reference_prompt") or ""),
+            "story_visual_style_key": style,
+            "scope_run_id": session.get("generation_run_id"),
+            "versions": [{"path": path, "source": "character_style_library"}],
+        }
+    session[STORY_CHARACTER_REFERENCES_SESSION_KEY] = refs
 
 
 def _story_current_reference_rejected(session: dict) -> bool:
@@ -2362,14 +2392,17 @@ async def _send_saved_story_reference(update, *, chat_id, session, character, re
         SESSIONS[chat_id] = session
     await _reply_text_with_optional_markup(
         update,
-        "«ОК» — закрепить этот референс во всех соответствующих кадрах. "
-        "«ПЕРЕГЕНЕРИРОВАТЬ» — создать и тоже сохранить ещё один вариант. Можно прислать конкретный фидбэк.",
+        ("«ОК» закрепит образ в этой стилистике и для следующих роликов проекта. "
+         if character.get("asset_uri") and character.get("entity_type") != "prop" else
+         "«ОК» закрепит этот референс во всех соответствующих кадрах. ")
+        + "«ПЕРЕГЕНЕРИРОВАТЬ» — создать и тоже сохранить ещё один вариант. Можно прислать конкретный фидбэк.",
         reply_markup=_story_character_approval_markup(),
     )
     return True
 
 
 def _attach_story_character_references(session: dict) -> None:
+    _reuse_approved_story_character_references(session)
     refs = _story_character_reference_map(session)
     raw_bible = session.get(STORY_CHARACTER_BIBLE_SESSION_KEY)
     bible = {
@@ -3697,7 +3730,7 @@ def _custom_reference_markup():
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[_CUSTOM_REFERENCE_DONE_BUTTON], [NAV_BUTTON_START_OVER]],
+        [[_CUSTOM_REFERENCE_DONE_BUTTON]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -3709,7 +3742,7 @@ def _frame_prompt_reference_markup():
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[_CUSTOM_REFERENCE_DONE_BUTTON], [NAV_BUTTON_PREVIOUS_STEP], [NAV_BUTTON_START_OVER]],
+        [[_CUSTOM_REFERENCE_DONE_BUTTON], [NAV_BUTTON_PREVIOUS_STEP]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -3721,7 +3754,7 @@ def _copy_mode_plan_markup():
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[_COPY_MODE_START_BUTTON], [_COPY_MODE_FEEDBACK_BUTTON], [NAV_BUTTON_START_OVER]],
+        [[_COPY_MODE_START_BUTTON], [_COPY_MODE_FEEDBACK_BUTTON]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -3733,7 +3766,7 @@ def _copy_mode_chunk_approval_markup():
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [["ОК"], [_COPY_MODE_RETRY_BUTTON], ["ФИДБЭК"], [NAV_BUTTON_START_OVER]],
+        [["ОК"], [_COPY_MODE_RETRY_BUTTON], ["ФИДБЭК"]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -3751,7 +3784,6 @@ def _frame_prompts_approval_markup():
             ["Добавь"],
             ["Исправь"],
             [NAV_BUTTON_PREVIOUS_STEP],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -3769,7 +3801,6 @@ def _first_step_image_approval_markup():
             ["Добавь", "Изменить"],
             ["ФИДБЕК:"],
             [_CUSTOM_REFERENCE_ADD_BUTTON],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -3782,7 +3813,7 @@ def image_text_markup():
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[_CUSTOM_REFERENCE_ADD_BUTTON], [NAV_BUTTON_START_OVER]],
+        [[_CUSTOM_REFERENCE_ADD_BUTTON]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -3846,7 +3877,6 @@ def project_image_character_markup(selected: list[str]):
         rows.append(buttons[i : i + 2])
     rows.append([_CUSTOM_REFERENCE_ADD_BUTTON])
     rows.append([_PROJECT_IMAGE_DONE_BUTTON])
-    rows.append([NAV_BUTTON_START_OVER])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False)
 
 
@@ -4171,7 +4201,6 @@ def _drafts_page_markup(*, page: int, has_next: bool, count: int):
         nav.append("Дальше")
     if nav:
         rows.append(nav)
-    rows.append([NAV_BUTTON_START_OVER])
     return _simple_keyboard(rows)
 
 
@@ -4187,20 +4216,19 @@ def _draft_scene_markup(total: int, *, has_plan: bool, selected: list[int] | Non
         rows.append([_DRAFT_REPAIR_NEXT_BUTTON])
     if has_plan:
         rows.append([_DRAFT_REPAIR_ADD_SCENE_BUTTON, _DRAFT_REPAIR_START_BUTTON])
-    rows.append([NAV_BUTTON_START_OVER])
     return _simple_keyboard(rows)
 
 
 def _draft_language_markup():
-    return _simple_keyboard([["RU", "EN", "RU+EN"], [NAV_BUTTON_START_OVER]])
+    return _simple_keyboard([["RU", "EN", "RU+EN"]])
 
 
 def _draft_stage_markup():
-    return _simple_keyboard([["Промпт", "Изображение", "Видео"], [NAV_BUTTON_START_OVER]])
+    return _simple_keyboard([["Промпт", "Изображение", "Видео"]])
 
 
 def _draft_after_scene_markup():
-    return _simple_keyboard([[_DRAFT_REPAIR_ADD_SCENE_BUTTON, _DRAFT_REPAIR_START_BUTTON], [NAV_BUTTON_START_OVER]])
+    return _simple_keyboard([[_DRAFT_REPAIR_ADD_SCENE_BUTTON, _DRAFT_REPAIR_START_BUTTON]])
 
 
 def _disable_scene_media_ai_auto(session: dict) -> None:
@@ -4859,7 +4887,7 @@ async def _handle_navigation_buttons(
     if state in {"", _STATE_WAITING_FIRST_STEP_PROJECT_SELECTION}:
         await _reply_text_with_optional_markup(
             update,
-            "Это первый шаг. Доступна кнопка «В начало».",
+            "Это первый шаг. Выберите действие в меню.",
             reply_markup=first_step_menu_markup(),
         )
         return True
@@ -4878,7 +4906,7 @@ async def _handle_navigation_buttons(
         )
         return True
     if state in {STATE_WAITING_CONCEPT, STATE_REFINING_CONCEPT}:
-        await update.message.reply_text("Это первый шаг сценарного пайплайна. Выберите «В начало» для полного сброса.")
+        await update.message.reply_text("Это первый шаг сценарного пайплайна. Для главного меню введите /start.")
         return True
     if state == STATE_WAITING_INNER_BOSS_IDEA:
         session["state"] = STATE_WAITING_GENERATION_MODE
@@ -4890,10 +4918,10 @@ async def _handle_navigation_buttons(
         STATE_WAITING_STORY_SCRIPT_APPROVAL,
         STATE_REFINING_STORY_SCRIPT,
     }:
-        await update.message.reply_text("Это первый шаг режима «История». Выберите «В начало» для полного сброса.")
+        await update.message.reply_text("Это первый шаг режима «История». Для главного меню введите /start.")
         return True
     if state == STATE_WAITING_ADVERTISING_PRODUCT_IMAGE:
-        await update.message.reply_text("Это обязательный шаг режима «Реклама». Пришлите фото товара или выберите «В начало».")
+        await update.message.reply_text("Это обязательный шаг режима «Реклама». Пришлите фото товара. Для главного меню введите /start.")
         return True
     if state == STATE_WAITING_STORY_AUDIO_APPROVAL:
         session["state"] = STATE_WAITING_STORY_SCRIPT_APPROVAL
@@ -5096,7 +5124,6 @@ def _production_bundle_approval_markup():
             ["ФИДБЕК:"],
             ["ПРОМПТ:"],
             [NAV_BUTTON_PREVIOUS_STEP],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -5296,6 +5323,7 @@ async def _begin_story_character_approval(
     chat_id: int,
     session: dict,
 ) -> bool:
+    await asyncio.to_thread(_reuse_approved_story_character_references, session)
     next_index = _next_story_character_index(session, start=0)
     if next_index is None:
         _attach_story_character_references(session)
@@ -5387,6 +5415,21 @@ async def _handle_waiting_story_character_approval_state(
                 session=session,
                 index=index,
             )
+        if not record.get("approved") and character.get("asset_uri"):
+            style = normalize_story_visual_style(session.get(STORY_VISUAL_STYLE_SESSION_KEY))
+            try:
+                saved = await asyncio.to_thread(
+                    save_character_style_reference,
+                    session.get("selected_project_key"), character, style, record["selected_path"],
+                )
+            except (SQLAlchemyError, OSError, ValueError):
+                logger.exception("Could not save approved character style")
+                await update.message.reply_text("Не удалось закрепить образ в библиотеке. Нажмите «ОК», чтобы повторить.")
+                return True
+            if saved:
+                await update.message.reply_text(
+                    f"Образ «{character['display_name']}» сохранён для стиля «{story_visual_style_config(style)['label']}»."
+                )
         record["approved"] = True
         refs[character_id] = record
         session[STORY_CHARACTER_REFERENCES_SESSION_KEY] = refs
@@ -6354,7 +6397,7 @@ def _reference_characters_markup() -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[REFERENCE_NO_EXTRA_CHARACTERS], [NAV_BUTTON_START_OVER]],
+        [[REFERENCE_NO_EXTRA_CHARACTERS]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -6366,7 +6409,7 @@ def _reference_comment_markup() -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[REFERENCE_NO_COMMENT], [NAV_BUTTON_START_OVER]],
+        [[REFERENCE_NO_COMMENT]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -6378,7 +6421,7 @@ def _reference_description_markup() -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [["ОК"], ["ФИДБЕК"], ["ПЕРЕГЕНЕРИРОВАТЬ"], [NAV_BUTTON_START_OVER]],
+        [["ОК"], ["ФИДБЕК"], ["ПЕРЕГЕНЕРИРОВАТЬ"]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )

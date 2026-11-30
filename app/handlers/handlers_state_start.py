@@ -43,7 +43,6 @@ from .handlers_state_deps import (
     ServiceUnavailableRetriesExhaustedError,
 )
 from .handlers_state_commands import _reply_text_chunked
-from .handlers_state_commands import NAV_BUTTON_START_OVER
 from .handlers_generation_utils import (
     OVERLAY_SUBTITLE_BY_LANG_SESSION_KEY,
     OVERLAY_SUBTITLE_DECIDED_SESSION_KEY,
@@ -298,7 +297,7 @@ def _concept_choice_markup(concepts: list[dict]) -> object | None:
     rows: list[list[str]] = []
     for i in range(0, len(buttons), 2):
         rows.append(buttons[i : i + 2])
-    rows.extend([["Добавь"], ["Исправь"], [NAV_BUTTON_START_OVER]])
+    rows.extend([["Добавь"], ["Исправь"]])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False)
 
 
@@ -321,7 +320,6 @@ def _advertising_campaign_choice_markup() -> object | None:
             ["4", "5"],
             [_ADVERTISING_CAMPAIGN_OTHER_BUTTON, _ADVERTISING_CAMPAIGN_STRENGTHEN_BUTTON],
             [_ADVERTISING_CAMPAIGN_CUSTOM_BUTTON],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -335,7 +333,7 @@ def _advertising_format_choice_markup() -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[_ADVERTISING_FORMAT_CLIP_BUTTON, ADVICE_BUTTON], [_ADVERTISING_FORMAT_POST_BUTTON], [NAV_BUTTON_START_OVER]],
+        [[_ADVERTISING_FORMAT_CLIP_BUTTON, ADVICE_BUTTON], [_ADVERTISING_FORMAT_POST_BUTTON]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -359,7 +357,7 @@ def _story_voiceover_retry_markup() -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [[_STORY_REGENERATE_BUTTON], [NAV_BUTTON_START_OVER]],
+        [[_STORY_REGENERATE_BUTTON]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -371,7 +369,7 @@ def _story_english_choice_markup() -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        [["Да, нужна EN"], ["Нет, только RU"], [NAV_BUTTON_START_OVER]],
+        [["Да, нужна EN"], ["Нет, только RU"]],
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -383,7 +381,7 @@ def _story_style_choice_markup(session: dict | None = None) -> object | None:
     except Exception:
         return None
     return ReplyKeyboardMarkup(
-        page_rows(session) + [[NAV_BUTTON_START_OVER]],
+        page_rows(session),
         resize_keyboard=True,
         one_time_keyboard=False,
     )
@@ -414,7 +412,6 @@ def _story_script_approval_markup() -> object | None:
             [_STORY_REGENERATE_BUTTON],
             ["Добавь"],
             ["Исправь"],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -434,7 +431,6 @@ def _discipline_intro_dialogue_approval_markup() -> object | None:
             ["Добавь"],
             ["Исправь"],
             [DRAFT_BUTTON_SAVE],
-            [NAV_BUTTON_START_OVER],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,

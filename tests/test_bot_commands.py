@@ -28,7 +28,7 @@ def test_no_menu_without_linked_active_owner(monkeypatch):
     bot.set_chat_menu_button.assert_not_awaited()
 
 
-def test_menu_covers_all_registered_commands():
+def test_start_remains_registered_but_is_hidden_from_menu():
     application = bot_app.build_application("123456:TEST")
     commands = {
         command
@@ -36,4 +36,7 @@ def test_menu_covers_all_registered_commands():
         for handler in handlers if isinstance(handler, CommandHandler)
         for command in handler.commands
     }
-    assert {item.command for item in bot_commands.OWNER_COMMANDS} == commands
+    menu = {item.command for item in bot_commands.OWNER_COMMANDS}
+    assert "start" in commands
+    assert "start" not in menu
+    assert menu <= commands

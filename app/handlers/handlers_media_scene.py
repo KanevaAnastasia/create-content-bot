@@ -52,7 +52,6 @@ SCENE_MEDIA_APPROVE_MODE_AUTO = "auto"
 SCENE_MEDIA_APPROVE_MODE_AI = "ai"
 SCENE_MEDIA_CHANGE_SPEED_BUTTON = "ИЗМЕНИТЬ СКОРОСТЬ"
 NAV_BUTTON_PREVIOUS_STEP = "Предыдущий шаг"
-NAV_BUTTON_START_OVER = "В начало"
 PIXAR_REFERENCE_STYLE_PHRASE = "Пиксаровский стиль референса"
 SCENE_MEDIA_UPGRADE_IMAGE_MODEL_BUTTON = "ПОВЫСИТЬ МОДЕЛЬ"
 SCENE_MEDIA_CONTINUE_PREVIOUS_VIDEO_BUTTON = "Продолжи предыдущее видео"
@@ -74,7 +73,6 @@ def _reply_markup_with_rows(*rows: list[str]) -> ReplyKeyboardMarkup:
     keyboard = [[item] for row in rows for item in row if item and item not in mode_buttons]
     keyboard.append([DRAFT_BUTTON_SAVE])
     keyboard.append([NAV_BUTTON_PREVIOUS_STEP])
-    keyboard.append([NAV_BUTTON_START_OVER])
     for row in rows:
         for item in row:
             if item in mode_buttons:
