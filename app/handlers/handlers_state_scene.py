@@ -246,6 +246,8 @@ from .handlers_state_media import (
     handle_reference_custom_music_upload,
     handle_reference_music_choice_state,
     handle_reference_original_audio_choice_state,
+    handle_day_story_end_title_state,
+    day_story_end_title_markup,
     scene_media_keyboard_snapshot,
     scene_media_reference_images_pending,
 )
@@ -1180,6 +1182,8 @@ async def _generate_production_after_overlay_title(
     chat_id: int,
     session: dict,
 ) -> bool:
+    from ..day_story_silent import SILENT_KEY
+
     if is_story_generation(session):
         if _next_story_character_index(session) is not None:
             return await _begin_story_character_approval(update, context, chat_id=chat_id, session=session)
@@ -1249,7 +1253,8 @@ async def _generate_production_after_overlay_title(
     session["frame_prompts"] = _frame_prompts_slice_from_production(plan)
     session["frame_prompts_text"] = format_frame_prompts_for_approval(session["frame_prompts"])
     await update.message.reply_text(
-        "Заголовок утверждён. Ниже — все промпты по сценам: START / END кадры и video. "
+        ("Финальный титр согласуем после клипов. " if session.get(SILENT_KEY) else "Заголовок утверждён. ")
+        + "Ниже все промпты по сценам: START / END кадры и video. "
         "После «ОК» пойдём по сценам: старт → картинка → при необходимости конец → video → ролик."
     )
     await _reply_text_chunked(update, format_production_bundle_for_approval(plan))
@@ -1291,6 +1296,9 @@ def keyboard_for_session_state(session: dict):
     if (session or {}).get("state") == DISCIPLINE_OFFER:
         return discipline_offer_markup(session.get("discipline_queue_idea_id"))
     state = str((session or {}).get("state") or "")
+    from ..day_story_silent import END_TITLE_STATE
+    if state == END_TITLE_STATE:
+        return day_story_end_title_markup()
     from .inner_boss_workflow import STATE as BOSS_SCENE_STATE, keyboard as boss_keyboard
     if state == BOSS_SCENE_STATE:
         return boss_keyboard(session)
@@ -3153,6 +3161,7 @@ async def _approve_story_audio_and_build_scenes(
     chat_id: int,
     session: dict,
 ) -> bool:
+    from ..day_story_silent import SILENT_KEY, visual_beats
     from ..discipline_modes import FORK, LITERARY, REFRAME, TWO_LIVES, active_mode, opening_sentence, title_word_timing
 
     narrative_mode = active_mode(session)
@@ -3161,6 +3170,14 @@ async def _approve_story_audio_and_build_scenes(
     alignment = session.get(STORY_AUDIO_ALIGNMENT_SESSION_KEY)
     source = str(session.get(STORY_SOURCE_SESSION_KEY) or "").strip()
     voiceover = str(session.get(STORY_VOICEOVER_SESSION_KEY) or "").strip()
+    silent_day = bool(session.get(SILENT_KEY))
+    if silent_day:
+        try:
+            planned_beats = visual_beats(source)
+        except ValueError as exc:
+            await update.message.reply_text(str(exc))
+            return True
+        duration = planned_beats[-1]['end_sec']
     if is_visualization_generation(session):
         from ..project_profiles import resolve_project_title_preset
         from ..visualization_generation import resolve_visualization_trim_end, trim_visualization_audio
@@ -3214,7 +3231,7 @@ async def _approve_story_audio_and_build_scenes(
                         "source_kind": session.get(VISUALIZATION_INPUT_KIND_SESSION_KEY) or "video",
                     }
                 ]
-    if not audio_path or not Path(audio_path).is_file() or not source or not voiceover or duration <= 0:
+    if not silent_day and (not audio_path or not Path(audio_path).is_file() or not source or not voiceover or duration <= 0):
         await update.message.reply_text(
             "Не вижу сохранённой дорожки или расшифровки. Пришлите исходное медиа ещё раз."
             if is_visualization_generation(session)
@@ -3226,7 +3243,7 @@ async def _approve_story_audio_and_build_scenes(
             else STATE_WAITING_STORY_SCRIPT_APPROVAL
         )
         return True
-    english_requested = bool(session.get(STORY_ENGLISH_REQUESTED_SESSION_KEY))
+    english_requested = not silent_day and bool(session.get(STORY_ENGLISH_REQUESTED_SESSION_KEY))
     english_audio_path = str(session.get(STORY_AUDIO_PATH_EN_SESSION_KEY) or "").strip()
     english_duration = float(session.get(STORY_AUDIO_DURATION_EN_SESSION_KEY) or 0.0)
     english_voiceover = str(session.get(STORY_VOICEOVER_EN_SESSION_KEY) or "").strip()
@@ -3251,7 +3268,8 @@ async def _approve_story_audio_and_build_scenes(
         await reply_text_without_keyboard(
             update.message,
             (
-                "Обе озвучки утверждены. Строю один общий видеоряд по более длинному таймингу RU/EN, ждите."
+                "Готовлю раскадровку без озвучки. Финальный титр согласуем после клипов."
+                if silent_day else "Обе озвучки утверждены. Строю один общий видеоряд по более длинному таймингу RU/EN, ждите."
                 if english_requested
                 else (
                     "Дорожка и расшифровка готовы. Строю визуализацию по реальным таймингам, ждите."
@@ -3276,6 +3294,7 @@ async def _approve_story_audio_and_build_scenes(
                 primary_character_id=primary_character_id,
                 project_slug=str(session.get(PROJECT_KEY_SESSION) or ""),
                 generation_mode=str(session.get(GENERATION_MODE_SESSION_KEY) or ""),
+                **({'visual_beats': planned_beats} if silent_day else {}),
                 **({"discipline_mode": session["discipline_narrative_mode"]} if session.get("discipline_narrative_mode") else {}),
             ),
         )
@@ -3370,7 +3389,7 @@ async def _approve_story_audio_and_build_scenes(
     session["state"] = STATE_WAITING_SCENE_APPROVAL
     SESSIONS[chat_id] = session
     run_id, _scene_map = ensure_generation_run_for_session(session)
-    if run_id:
+    if run_id and not silent_day:
         persist_generation_artifact(
             session,
             artifact_type=("visualization_source_audio" if is_visualization_generation(session) else "story_narration_audio"),
@@ -3404,7 +3423,11 @@ async def _approve_story_audio_and_build_scenes(
                     "alignment": english_alignment if isinstance(english_alignment, dict) else {},
                 },
             )
-    if str(session.get(PROJECT_KEY_SESSION) or "") == "discipline":
+    if silent_day:
+        session.pop(OVERLAY_TITLE_BY_LANG_SESSION_KEY, None)
+        session.pop(OVERLAY_TITLE_STYLE_SESSION_KEY, None)
+        SESSIONS[chat_id] = session
+    elif str(session.get(PROJECT_KEY_SESSION) or "") == "discipline":
         session["state"] = STATE_WAITING_OVERLAY_TITLE_STYLE_APPROVAL
         session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] = "editorial_scene_approval"
         return await _ask_overlay_title_style_approval(update, session, context)
@@ -5237,8 +5260,12 @@ async def _continue_after_scene_approval(
     chat_id: int,
     session: dict,
 ) -> bool:
+    from ..day_story_silent import SILENT_KEY
+
     if is_story_generation(session) and _next_story_character_index(session) is not None:
         return await _begin_story_character_approval(update, context, chat_id=chat_id, session=session)
+    if session.get(SILENT_KEY):
+        return await _generate_production_after_overlay_title(update, context, chat_id=chat_id, session=session)
     if not session.get(SERIES_CHOICE_CONFIRMED_SESSION_KEY) and not session.get(SERIES_SESSION_KEY):
         session[SERIES_PENDING_NEXT_SESSION_KEY] = SERIES_NEXT_OVERLAY_TITLE
         SESSIONS[chat_id] = session
@@ -6067,12 +6094,19 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
     )
     _update_end_frame_scene_requests(session, text)
     if is_story_generation(session):
+        from ..day_story_silent import SILENT_KEY, visual_beats
         from ..project_profiles import project_story_characters
 
         project_slug = str(session.get(PROJECT_KEY_SESSION) or "")
         project_characters, primary_character_id = project_story_characters(project_slug)
         try:
-            await reply_text_without_keyboard(update.message, "Дорабатываю видеоряд истории, не меняя озвучку и тайминг.")
+            source = str(session.get(STORY_SOURCE_SESSION_KEY) or "")
+            planned_beats = visual_beats(source) if session.get(SILENT_KEY) else None
+            await reply_text_without_keyboard(
+                update.message,
+                "Дорабатываю видеоряд и сохраняю тайминг." if planned_beats else
+                "Дорабатываю видеоряд истории, не меняя озвучку и тайминг.",
+            )
             scenes = await _call_with_503_retries(
                 update,
                 context,
@@ -6100,6 +6134,7 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
                     primary_character_id=primary_character_id,
                     project_slug=project_slug,
                     generation_mode=str(session.get(GENERATION_MODE_SESSION_KEY) or ""),
+                    **({'visual_beats': planned_beats} if planned_beats else {}),
                     **({"discipline_mode": session["discipline_narrative_mode"]} if session.get("discipline_narrative_mode") else {}),
                 ),
             )
@@ -8819,6 +8854,12 @@ async def _on_text_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             session=session,
             text=text,
         )
+        return
+    from ..day_story_silent import END_TITLE_STATE
+    if state == END_TITLE_STATE:
+        await handle_day_story_end_title_state(update, session, text)
+        SESSIONS[chat_id] = session
+        save_session_if_possible(chat_id, session)
         return
     if state == STATE_WAITING_REFERENCE_MUSIC_CHOICE:
         await handle_reference_music_choice_state(update, session, text)

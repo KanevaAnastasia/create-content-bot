@@ -69,11 +69,16 @@ def claim_due(now=None, *, force=False):
 
 
 def card_messages(row):
-    from .discipline_modes import LABELS
+    from .discipline_modes import DAY_STORY, LABELS
+    from .day_story_silent import END_TITLE
+
+    narration_block = (f'Звук и титр\nБез озвучки и субтитров. Звуки действий по сценам, музыка по выбору. '
+                       f'В финале титр «{END_TITLE}». Его оформление согласуем после клипов.'
+                       if row.mode == DAY_STORY and not row.script.strip() else f'Текст озвучки\n{row.script}')
     blocks = [
         f'Дисциплина · {row.series} · {row.episode}\n{row.title}\n\n'
         f'Знакомая проблема\n{row.problem}\n\nПервые секунды\n{row.hook}\n\n'
-        f'Режим: {LABELS.get(row.mode, row.mode)}\n\nТекст озвучки\n{row.script}',
+        f'Режим: {LABELS.get(row.mode, row.mode)}\n\n{narration_block}',
         f'Видеоряд\n{row.direction}\n\nРазвязка\n{row.payoff}',
     ]
     if row.sources:
@@ -285,9 +290,13 @@ def build_story_session(row, *, english=True):
         session['series_title_by_lang'] = {'ru': row.series, 'en': 'Stories of Imperfect Mistakes'}
         session['series_counter_by_lang'] = {'ru': f'История {row.episode}', 'en': f'Story {row.episode}'}
     if row.mode == DAY_STORY:
+        from .day_story_silent import SILENT_KEY
         from .story_generation import STATE_WAITING_STORY_STYLE_CHOICE
         session.pop('story_visual_style', None)
         session['state'] = STATE_WAITING_STORY_STYLE_CHOICE
+        if not row.script.strip():
+            session[SILENT_KEY] = True
+            session['story_english_requested'] = False
     if row.mode == LITERARY:
         session['series_title_by_lang'] = {'ru': row.series, 'en': 'How the Character Acted'}
         session['series_counter_by_lang'] = {'ru': f'История {row.episode}', 'en': f'Story {row.episode}'}

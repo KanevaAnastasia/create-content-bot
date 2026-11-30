@@ -12,6 +12,10 @@ from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from ..character_catalog import sanitize_character_names_and_keys
+from ..day_story_silent import (
+    END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
+    MUSIC_KEY, NATURAL_SOUND, SILENT_KEY, end_title_scene,
+)
 from ..advertising_generation import (
     advertising_product_reference_bytes,
     advertising_video_continuity_en,
@@ -1562,7 +1566,7 @@ def _apply_video_duration_feedback(scene: dict, feedback: str, *, speechless: bo
     duration = _parse_video_duration_feedback(feedback)
     if duration is None:
         return None
-    if speechless:
+    if speechless and not scene.get(SILENT_KEY):
         duration = max(3, min(4, duration))
     scene["duration_sec"] = duration
     return duration
@@ -3963,8 +3967,65 @@ async def handle_reference_custom_music_upload(
     )
 
 
+def day_story_end_title_markup() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        [["По центру", "Ниже"], ["Без музыки", "С музыкой"], ["Утвердить титр"]],
+        resize_keyboard=True,
+    )
+
+
+async def _show_day_story_end_title(update: Update, session: dict) -> None:
+    from PIL import Image
+    from ..post_production import render_title_overlay_preview
+
+    layout = session.get(END_TITLE_LAYOUT_KEY, "center")
+    scene = session["production"]["json_plan"][-1]
+    try:
+        video = await asyncio.to_thread(_scene_video_bytes_for_language, scene, "ru")
+        frame = await asyncio.to_thread(extract_last_video_frame, video_bytes=video)
+        with Image.open(io.BytesIO(frame)) as background:
+            preview = await asyncio.to_thread(
+                render_title_overlay_preview, background, language="ru", title="",
+                end_title_scene=end_title_scene(layout),
+            )
+        await update.message.reply_photo(io.BytesIO(preview), caption="Последний кадр с титром")
+    except Exception:
+        logger.exception("Unable to preview Day Story end title")
+        await update.message.reply_text("Не удалось показать превью. Нажмите «По центру» или «Ниже», чтобы повторить.")
+    position = "по центру" if layout == "center" else "в нижней части кадра"
+    music = "со звуками сцен и музыкой" if session.get(MUSIC_KEY) else "только со звуками сцен"
+    await update.message.reply_text(
+        f"«{END_TITLE}» {position} на последние две секунды. Собираем {music}.",
+        reply_markup=day_story_end_title_markup(),
+    )
+
+
+async def handle_day_story_end_title_state(update: Update, session: dict, text: str) -> None:
+    choice = text.strip().casefold()
+    if choice in {"по центру", "ниже"}:
+        session[END_TITLE_LAYOUT_KEY] = "center" if choice == "по центру" else "lower"
+        await _show_day_story_end_title(update, session)
+    elif choice in {"без музыки", "с музыкой"}:
+        session[MUSIC_KEY] = choice == "с музыкой"
+        await update.message.reply_text(
+            "Музыка добавится на монтаже." if session[MUSIC_KEY] else "Оставляем звуки сцен.",
+            reply_markup=day_story_end_title_markup(),
+        )
+    elif choice == "утвердить титр":
+        scene = session["production"]["json_plan"][-1]
+        scene.update(end_title_scene(session.get(END_TITLE_LAYOUT_KEY, "center")))
+        session[END_TITLE_APPROVED_KEY] = True
+        await _finish_scene_media_production(update, session, message="Титр утверждён. Все сцены готовы.")
+    else:
+        await _show_day_story_end_title(update, session)
+
+
 async def _finish_scene_media_production(update: Update, session: dict, *, message: str = "Все сцены обработаны. Production завершён.") -> bool:
     session.pop(SCENE_MEDIA_AUTO_APPROVE_SESSION_KEY, None)
+    if session.get(SILENT_KEY) and not session.get(END_TITLE_APPROVED_KEY):
+        session["state"] = END_TITLE_STATE
+        await _show_day_story_end_title(update, session)
+        return True
     if is_reference_generation(session):
         session.pop(REFERENCE_ORIGINAL_AUDIO_CHOICE_SESSION_KEY, None)
         session.pop(REFERENCE_MUSIC_CHOICE_SESSION_KEY, None)
@@ -4024,6 +4085,12 @@ async def _finish_scene_media_production(update: Update, session: dict, *, messa
             await update.message.reply_text(
                 f"Финальную сборку ролика пока не удалось поставить в очередь: {_user_error_message(e, domain='video')}"
             )
+            if session.get(SILENT_KEY):
+                session.pop(END_TITLE_APPROVED_KEY, None)
+                session["state"] = END_TITLE_STATE
+                await update.message.reply_text("Нажмите «Утвердить титр», чтобы повторить сборку.",
+                                                reply_markup=day_story_end_title_markup())
+                return True
     session["state"] = STATE_READY_FOR_PRODUCTION
     await update.message.reply_text(
         "Production-сцены завершены. Жду финальный рендер и доставку Telegram-мини-копий; публикацию предложу после доставки файлов.",
@@ -5145,7 +5212,7 @@ def _scene_video_runtime_policy(scene: dict, session: dict) -> tuple[str, str, b
         scene["model"] = "kling_3_0"
         scene["voice_needed"] = False
         scene["has_lipsync"] = False
-        return "kling_3_0", SYNTAX_PROVIDER_KLING, False
+        return "kling_3_0", SYNTAX_PROVIDER_KLING, bool(scene.get(SILENT_KEY) or session.get(SILENT_KEY))
     return model, syntax_provider_for_scene_generation(scene, session), True
 
 
@@ -5260,6 +5327,17 @@ def _compose_speechless_video_prompt(scene: dict, language: str, prompt: str) ->
     base = _strip_speechless_video_prompt_metadata(cleaned_prompt)
     if not base:
         return ""
+    if scene.get(SILENT_KEY):
+        base = re.sub(r"^\d+-second Kling 3\.0 (?:image-to-video shot|Keyframes)\.\s*",
+                      "", base, flags=re.IGNORECASE)
+        base = base.removeprefix(NATURAL_SOUND).removeprefix("No audio.").strip(" .")
+        mode = "Keyframes" if scene.get("end_frame_requested") else "image-to-video shot"
+        duration = int(scene["duration_sec"])
+        return _prefix_video_prompt_with_language(
+            f"{duration}-second Kling 3.0 {mode}. {NATURAL_SOUND} "
+            f"{base}. No dialogue, speech, lip sync, music, captions, titles, logos or watermark.",
+            language,
+        )
     try:
         duration = int(scene.get("duration_sec") or 4)
     except Exception:
@@ -8233,7 +8311,7 @@ async def _scene_media_video_ok(
     if syntax_provider == SYNTAX_PROVIDER_VEO:
         duration_sec = 8
         scene["duration_sec"] = duration_sec
-    if speechless_video and syntax_provider != SYNTAX_PROVIDER_VEO:
+    if speechless_video and syntax_provider != SYNTAX_PROVIDER_VEO and not scene.get(SILENT_KEY):
         duration_sec = max(3, min(4, duration_sec))
         scene["duration_sec"] = duration_sec
     if not speechless_video and "ru" in pending_languages and not _scene_video_prompt_raw(scene, "ru") and await _maybe_shorten_scene_speech_for_video_budget(
@@ -8255,7 +8333,7 @@ async def _scene_media_video_ok(
     if syntax_provider == SYNTAX_PROVIDER_VEO:
         duration_sec = 8
         scene["duration_sec"] = duration_sec
-    if speechless_video and syntax_provider != SYNTAX_PROVIDER_VEO:
+    if speechless_video and syntax_provider != SYNTAX_PROVIDER_VEO and not scene.get(SILENT_KEY):
         duration_sec = max(3, min(4, duration_sec))
         scene["duration_sec"] = duration_sec
     if not speechless_video and "en" in pending_languages and not _scene_video_prompt_raw(scene, "en"):

@@ -1,0 +1,86 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from app.discipline_queue import build_story_session
+from app.handlers import handlers_state_scene as scene, handlers_state_start as start
+
+
+def test_silent_letter_story_selects_style_and_builds_pictures_without_narration(monkeypatch):
+    row = SimpleNamespace(id='letter', title='Уже не сегодня', mode='day_story', script='', review_plan='',
+                          direction='1. 13:00. Вася открывает форму письма.\n2. 20:00. Вася закрывает ноутбук.')
+    session = build_story_session(row)
+    assert session['state'] == start.STATE_WAITING_STORY_STYLE_CHOICE
+    assert session['day_story_silent'] is True
+    assert session['story_english_requested'] is False
+    write_narration = AsyncMock()
+    prepare_plan = AsyncMock(return_value=True)
+    monkeypatch.setattr(start, '_start_initial_story_voiceover', write_narration)
+    monkeypatch.setattr(start, 'SESSIONS', {})
+    monkeypatch.setattr(scene, '_approve_story_audio_and_build_scenes', prepare_plan)
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    assert asyncio.run(start._handle_waiting_story_style_choice_state(
+        update, None, chat_id=7, session=session, text='Живописная сказка'))
+    prepare_plan.assert_awaited_once()
+    write_narration.assert_not_awaited()
+
+
+def test_silent_visual_beats_and_end_title_only_cover_the_intended_time():
+    from app.day_story_silent import visual_beats, end_title_scene
+    from app.post_production import _build_end_title_cue
+
+    beats = visual_beats('1. 13:00. Открытое письмо.\n2. 20:00. Закрывает ноутбук.')
+    assert len(beats) == 2 and beats[0]['start_sec'] == 0 and beats[1]['start_sec'] == beats[0]['end_sec']
+    cue, _ = _build_end_title_cue(end_title_scene('lower'), language='ru', start_sec=27, end_sec=34)
+    assert cue['text'] == 'Уже не сегодня'
+    assert (cue['start_sec'], cue['end_sec']) == (32, 34)
+    assert cue['vertical_anchor_ratio'] > 0.5
+
+
+def test_approved_clips_wait_for_end_title_before_final_queue(monkeypatch):
+    from unittest.mock import Mock
+    from app.day_story_silent import END_TITLE_STATE
+    from app.handlers import handlers_state_media as media
+
+    show_title = AsyncMock()
+    queue = Mock(return_value={'run_id': 'test', 'languages': ['ru'], 'variants': ['clean']})
+    monkeypatch.setattr(media, '_show_day_story_end_title', show_title)
+    monkeypatch.setattr(media, 'queue_final_builds_for_session', queue)
+    monkeypatch.setattr(media, 'estimated_session_total_media_cost', lambda _session: 0)
+    monkeypatch.setattr(media, '_mirror_story_visual_track_for_english', lambda *_args: 0)
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()), effective_chat=SimpleNamespace(id=7))
+    shots = [{'scene': 1}, {'scene': 2}]
+    session = {'day_story_silent': True, 'production': {'json_plan': shots}}
+
+    asyncio.run(media._finish_scene_media_production(update, session))
+    assert session['state'] == END_TITLE_STATE
+    show_title.assert_awaited_once()
+    queue.assert_not_called()
+    asyncio.run(media.handle_day_story_end_title_state(update, session, 'Ниже'))
+    asyncio.run(media.handle_day_story_end_title_state(update, session, 'С музыкой'))
+    assert 'end_title_by_lang' not in shots[-1]
+    queue.assert_not_called()
+
+    asyncio.run(media.handle_day_story_end_title_state(update, session, 'Утвердить титр'))
+    queue.assert_called_once()
+    assert session['day_story_music'] is True
+    assert session['day_story_end_title_approved'] is True
+    assert shots[0] == {'scene': 1}
+    assert shots[-1]['end_title_by_lang'] == {'ru': 'Уже не сегодня'}
+    assert shots[-1]['end_title_style']['vertical_anchor_ratio'] > 0.5
+
+
+def test_silent_day_story_requests_native_audio_and_preserves_planned_duration():
+    from app.handlers import handlers_state_media as media
+    from app.story_generation import _fallback_video_prompt
+
+    shot = {'day_story_silent': True, 'generation_mode': 'story', 'discipline_narrative_mode': 'day_story',
+            'model': 'kling_3_0', 'duration_sec': 7, 'action': 'He closes the laptop.'}
+    assert media._scene_video_runtime_policy(shot, {'generation_mode': 'story'})[2] is True
+    prompt = media._compose_speechless_video_prompt(shot, 'ru', _fallback_video_prompt(shot))
+    assert '7-second Kling' in prompt
+    assert prompt.count('Audio enabled') == 1
+    assert 'No audio.' not in prompt
+    assert 'No dialogue, speech' in prompt
+    assert 'He closes the laptop.' in prompt
+    assert shot['duration_sec'] == 7

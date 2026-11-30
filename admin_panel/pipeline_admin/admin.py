@@ -34,6 +34,7 @@ from django.utils.html import escape, format_html
 from django.utils.safestring import mark_safe
 
 from app.artifact_store import file_uri, persist_post_production_artifacts
+from app.day_story_silent import MUSIC_KEY, SILENT_KEY
 from app.db import SessionLocal
 from app.instagram_recovery import instagram_recovery_available, instagram_recovery_request
 from app.final_video_delivery import (
@@ -1764,6 +1765,7 @@ def _build_final_videos_for_run(
     if not isinstance(scenes, list) or not scenes:
         raise RuntimeError("No production scenes are available for this run.")
     scenes = _admin_final_build_scenes_from_page(run, scenes)
+    silent_day = bool(session.get(SILENT_KEY))
     if expected_scene_fingerprint:
         _require_current_scene_fingerprint(scenes, target_language or run.language, expected_scene_fingerprint)
 
@@ -1791,7 +1793,11 @@ def _build_final_videos_for_run(
     needs_subtitle_timings = requested_variants is None or bool(
         set(requested_variants) & {"subtitled_music", "titled_subtitled_music"}
     )
-    if not reuse_subtitled_master and needs_subtitle_timings:
+    if silent_day:
+        narration_audio_path_by_lang = {}
+        for scene in scenes:
+            scene.update(text="", speech_by_lang={}, speech_plan_by_lang={}, speech_cues_by_lang={})
+    elif not reuse_subtitled_master and needs_subtitle_timings:
         apply_story_word_synced_subtitles(
             scenes,
             project_slug=project_slug,
@@ -1805,28 +1811,28 @@ def _build_final_videos_for_run(
             duration_by_lang=duration_by_lang,
         )
 
-    overlay_title_by_lang = _overlay_title_for_admin_render(run, session, production)
-    if not overlay_title_by_lang:
+    overlay_title_by_lang = {} if silent_day else _overlay_title_for_admin_render(run, session, production)
+    if not overlay_title_by_lang and not silent_day:
         raise RuntimeError("Set human_title or overlay_title_by_lang before rendering the titled final master.")
-    applies_title_overlay = requested_variants is None or "titled_subtitled_music" in requested_variants
+    applies_title_overlay = not silent_day and (requested_variants is None or "titled_subtitled_music" in requested_variants)
     if applies_title_overlay:
         target_languages = [target_language] if target_language else production_languages_for_scenes(scenes)
         if "en" in {str(item or "").strip().lower() for item in target_languages} and not str(
             overlay_title_by_lang.get("en") or ""
         ).strip():
             raise RuntimeError("Set an explicit Title EN before rendering the English titled final master.")
-    overlay_title_style = (
+    overlay_title_style = {} if silent_day else (
         _apply_pending_overlay_title_style_for_build(session, production, run=run)
         if applies_title_overlay
         else _overlay_title_style_for_admin_render(session, production, run=run)
     )
-    overlay_subtitle_by_lang = _overlay_subtitle_for_admin_render(run, session, production)
-    overlay_series_title_by_lang = _overlay_series_title_for_admin_render(run, session, production)
-    overlay_series_counter_by_lang = _overlay_series_counter_for_admin_render(run, session, production)
+    overlay_subtitle_by_lang = {} if silent_day else _overlay_subtitle_for_admin_render(run, session, production)
+    overlay_series_title_by_lang = {} if silent_day else _overlay_series_title_for_admin_render(run, session, production)
+    overlay_series_counter_by_lang = {} if silent_day else _overlay_series_counter_for_admin_render(run, session, production)
 
     intro_video_path_by_lang: dict[str, str] = {}
     discipline_intro_path = Path(str(session.get("discipline_intro_approved_video_path") or ""))
-    if project_slug == "discipline" and discipline_intro_path.is_file():
+    if not silent_day and project_slug == "discipline" and discipline_intro_path.is_file():
         intro_video_path_by_lang["ru"] = str(discipline_intro_path)
     is_story_workflow = (
         str(getattr(run, "workflow_type", "") or "").strip().lower() == "story"
@@ -1840,7 +1846,7 @@ def _build_final_videos_for_run(
     # is being created. A title-only rebuild must always reuse saved subtitle
     # timings and must never consume recognition quota.
     builds_subtitle_master = requested_variants is None or "subtitled_music" in requested_variants
-    if synchronize_subtitles and builds_subtitle_master and not is_story_workflow:
+    if synchronize_subtitles and builds_subtitle_master and not is_story_workflow and not silent_day:
         subtitle_languages = [target_language] if target_language else production_languages_for_scenes(scenes)
         for subtitle_language in subtitle_languages:
             normalized_subtitle_language = str(subtitle_language or "").strip().lower()
@@ -1849,6 +1855,7 @@ def _build_final_videos_for_run(
                 normalized_subtitle_language,
                 run=run,
             )
+    include_music = bool(session.get(MUSIC_KEY)) if silent_day else not is_story_workflow
     if (
         source_clean_video_path
         and target_language
@@ -1873,11 +1880,11 @@ def _build_final_videos_for_run(
             project_slug=project_slug,
             overlay_title_style=overlay_title_style,
             progress_callback=progress_callback,
-            use_candidate_subtitle_snapshot=True,
-            include_background_music=not is_story_workflow,
+            use_candidate_subtitle_snapshot=not silent_day,
+            include_background_music=include_music,
         )
     elif (
-        target_language
+        not silent_day and target_language
         and requested_variants == ["titled_subtitled_music"]
     ):
         replaces_captions = bool((overlay_title_style or {}).get("replace_subtitle_phrases"))
@@ -1911,10 +1918,10 @@ def _build_final_videos_for_run(
             target_languages=[target_language] if target_language else None,
             target_variants=requested_variants,
             progress_callback=progress_callback,
-            use_candidate_subtitle_snapshot=True,
+            use_candidate_subtitle_snapshot=not silent_day,
             narration_audio_path_by_lang=narration_audio_path_by_lang or None,
             intro_video_path_by_lang=intro_video_path_by_lang or None,
-            include_background_music=not is_story_workflow,
+            include_background_music=include_music,
         )
     if expected_scene_fingerprint:
         _session, _production, current_scenes = _load_final_build_scenes(run)

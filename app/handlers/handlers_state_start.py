@@ -1443,6 +1443,12 @@ async def _handle_waiting_story_style_choice_state(
         )
     else:
         await update.message.reply_text(f"Стиль истории: «{label}». Применю его ко всем персонажам и всем кадрам.")
+    from ..day_story_silent import SILENT_KEY
+
+    if session.get(SILENT_KEY):
+        from .handlers_state_scene import _approve_story_audio_and_build_scenes
+
+        return await _approve_story_audio_and_build_scenes(update, context, chat_id=chat_id, session=session)
     if session.get("discipline_queue_idea_id") and session.get(STORY_VOICEOVER_SESSION_KEY):
         session["state"] = STATE_WAITING_STORY_SCRIPT_APPROVAL
         SESSIONS[chat_id] = session

@@ -18,6 +18,7 @@ from typing import Any
 
 from . import inner_boss_mix
 from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, apply_camera_design, normalize_camera_design
+from .day_story_silent import NATURAL_SOUND, SILENT_KEY
 from .discipline_modes import (
     ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
     SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
@@ -1670,6 +1671,7 @@ def generate_story_scene_plan(
     project_slug: str | None = None,
     generation_mode: str | None = None,
     discipline_mode: str | None = None,
+    visual_beats: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     normalized_project_slug = str(project_slug or "").strip().lower()
     discipline_project = normalized_project_slug == "discipline"
@@ -1732,7 +1734,7 @@ def generate_story_scene_plan(
     )
     legacy_grandma_cast = not fixed_project_characters and not discipline_project and narrative_format != ARCHIVE
     grandma_story = legacy_grandma_cast or grandma_project
-    semantic_beats = build_semantic_narration_beats(voiceover_text, duration_sec, alignment)
+    semantic_beats = visual_beats or build_semantic_narration_beats(voiceover_text, duration_sec, alignment)
     windows = (_history_beat_clips(semantic_beats) if narrative_format in FLEXIBLE_SHOT_MODES else
                _expand_semantic_beats_to_clips(semantic_beats, continuous=bool(short_format)))
     if normalized_generation_mode == "visualization":
@@ -1935,6 +1937,14 @@ def generate_story_scene_plan(
     )
     from .directorial_notes import RULE
     from .discipline_craft import SHOT_DIRECTION_RULES
+    if visual_beats:
+        prompt = (
+            "История без голоса и субтитров. В semantic_beats и semantic_clips поле narration_excerpt содержит только "
+            "видимое действие, а approved_voiceover пуст. Вырази каждый такт поступком и взглядом. Сохрани все действия "
+            "из исходника, цифры на часах как часть предмета. Не добавляй устную речь или титр в кадры. "
+            "В последнем плане Вася закрывает ноутбук, последние две секунды остаются спокойными для монтажного титра.\n"
+            + prompt
+        )
     prompt = RULE + CAMERA_STAGING_RULES + SHOT_DIRECTION_RULES + (
         "Для каждого clip_visual верни camera_design с полями framing (статика на 0:00) и "
         "foreground_motion (что, куда и когда движется перед героем; пусто, если движения нет).\n"
@@ -2088,16 +2098,17 @@ def generate_story_scene_plan(
         normalized.append(
             {
                 **window,
+                **({SILENT_KEY: True, 'narration_excerpt': ''} if visual_beats else {}),
                 **({MODE_KEY: narrative_format} if short_format else {}),
                 "duration_sec": float(window.get("generation_duration_sec") or STORY_CLIP_DURATION_SEC),
                 "timeline_duration_sec": round(float(window["end_sec"]) - float(window["start_sec"]), 3),
                 "model": "kling_3_0",
                 "generation_mode": "story",
                 "aspect_ratio": "9:16",
-                "voice_provider": "elevenlabs",
+                "voice_provider": "none" if visual_beats else "elevenlabs",
                 "voice_needed": False,
                 "has_lipsync": False,
-                "text": str(window["narration_excerpt"]),
+                "text": "" if visual_beats else str(window["narration_excerpt"]),
                 "recipe_step": f"{window['start_sec']:.0f}–{window['end_sec']:.0f} сек: {window['narration_excerpt']}",
                 "action": visual,
                 "display_action": visual,
@@ -2433,6 +2444,12 @@ def _fallback_video_prompt(scene: dict[str, Any]) -> str:
     camera_direction = str(scene.get("camera_direction") or "subtle cinematic camera motion").strip()
     duration = int(round(float(scene.get("generation_duration_sec") or scene.get("duration_sec") or 3.0)))
     duration = max(3, min(15, duration)) if scene.get(MODE_KEY) in FLEXIBLE_SHOT_MODES else (4 if duration >= 4 else 3)
+    if scene.get(SILENT_KEY):
+        return (
+            f"{duration}-second Kling 3.0 image-to-video shot. {NATURAL_SOUND} "
+            f"Camera direction: {camera_direction}. Animate only this visual beat: {scene.get('action')}. "
+            "No dialogue, voiceover, lip sync, music, captions or watermark. Preserve the visible layout, actors and props."
+        )
     return (
         f"{duration}-second Kling 3.0 image-to-video shot. No audio. No dialogue, no speech, no lip sync, no music, "
         "no ambient sound, no on-screen text, no subtitles, no logos, no watermark. "
@@ -2502,6 +2519,15 @@ def generate_story_production(
         else ""
     )
     continuous = any(scene.get(MODE_KEY) == FLOW for scene in safe_scenes_plan)
+    silent_day = any(scene.get(SILENT_KEY) for scene in safe_scenes_plan)
+    audio_instruction = (
+        "Begin with the matching duration and enable audio for room ambience and sounds of visible actions. "
+        "Forbid dialogue, speech, lip sync, music, added titles, subtitles, logos and watermark.\n"
+        if silent_day else
+        "It must begin with the matching '<duration>-second Kling 3.0 image-to-video shot. No audio.' prefix "
+        "and explicitly forbid dialogue, speech, lip sync, music, ambient sound, on-screen text, subtitles, logos and watermark. "
+        "The clip itself is silent because one external ElevenLabs narration track is added after all clips are approved.\n"
+    )
     camera_instruction = (
         "One continuous locked-off cel-animation shot. Begin each clip in the exact previous ending pose, "
         "carry the prop's movement across the boundary and preserve its direction, pace and screen position. "
@@ -2536,12 +2562,10 @@ def generate_story_production(
         "No added text overlays, subtitles, logos or watermarks.\n"
         f"{STORY_VISUAL_TEXT_RULES}\n"
         "VIDEO: use each scene's generation_duration_sec exactly as planned for the Kling 3.0 image-to-video motion prompt in English. "
-        "It must begin with the matching '<duration>-second Kling 3.0 image-to-video shot. No audio.' prefix "
-        "and explicitly forbid dialogue, speech, lip sync, music, ambient sound, on-screen text, subtitles, logos and watermark. "
+        f"{audio_instruction}"
         f"{camera_instruction}"
         "Begin exactly in the supplied START composition and pose at time zero. Then animate the approved visual beat in order; "
         "preserve the start-frame character identity, age, era, objects and composition. "
-        "The clip itself is silent because one external ElevenLabs narration track is added after all clips are approved.\n"
         "If feedback is present, revise previous_prompts literally without changing scene count, order, generation_duration_sec or narration excerpts.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
@@ -2555,7 +2579,8 @@ def generate_story_production(
         generation_duration = float(scene.get("generation_duration_sec") or scene.get("duration_sec") or STORY_CLIP_DURATION_SEC)
         generation_duration = (float(max(3, min(15, math.ceil(generation_duration)))) if scene.get(MODE_KEY) in FLEXIBLE_SHOT_MODES
                                else (4.0 if int(round(generation_duration)) >= 4 else 3.0))
-        required_prefix = f"{int(generation_duration)}-second Kling 3.0 image-to-video shot. No audio."
+        required_audio = NATURAL_SOUND if scene.get(SILENT_KEY) else "No audio."
+        required_prefix = f"{int(generation_duration)}-second Kling 3.0 image-to-video shot. {required_audio}"
         candidate = prompts[index] if index < len(prompts) and isinstance(prompts[index], dict) else {}
         start_prompt = (
             _fallback_start_prompt(scene)
@@ -2634,8 +2659,9 @@ def generate_story_production(
                 "speech_budget_by_lang": {},
                 "video_results_by_lang": {},
                 "video_approvals_by_lang": {"ru": False},
-                "voice_provider": "elevenlabs",
-                "tts": {"provider": "elevenlabs", "mode": "external_story_master", "text_ru": excerpt},
+                "voice_provider": "none" if scene.get(SILENT_KEY) else "elevenlabs",
+                "tts": ({"provider": "none"} if scene.get(SILENT_KEY) else
+                        {"provider": "elevenlabs", "mode": "external_story_master", "text_ru": excerpt}),
             }
         )
         enriched.append(scene_out)

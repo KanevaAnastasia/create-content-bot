@@ -1733,6 +1733,9 @@ def _build_end_title_cue(
         title = title.upper()
     start = max(0.0, float(start_sec or 0.0))
     end = max(start, float(end_sec or 0.0))
+    duration = scene.get("end_title_duration_sec")
+    if isinstance(duration, (int, float)) and duration > 0:
+        start = max(start, end - duration)
     if end <= start:
         return None, style
     return (
@@ -3555,6 +3558,7 @@ def render_title_overlay_preview(
     series_title: str = "",
     series_counter: str = "",
     subtitle: str = "",
+    end_title_scene: dict[str, Any] | None = None,
 ) -> bytes:
     """Render a still with the exact ASS styles and layout used by final video."""
     language = str(language or "ru").strip().lower() or "ru"
@@ -3565,6 +3569,11 @@ def render_title_overlay_preview(
         ),
         _build_title_subtitle_overlay_cue({language: subtitle}, language=language, duration_sec=1),
     ]
+    if end_title_scene:
+        cue, title_style = _build_end_title_cue(
+            end_title_scene, language=language, start_sec=0, end_sec=1,
+        )
+        cues.append(cue)
     with tempfile.TemporaryDirectory(prefix="title_preview_") as tmp:
         directory = Path(tmp)
         source = directory / "background.png"
@@ -4319,7 +4328,7 @@ def build_post_production(
             titled_render_preserved_source_audio: bool | None = None
             title_cues = [cue for cue in (series_cue, title_cue, subtitle_cue) if cue]
             title_cues.extend(_extra_title_cues(overlay_title_style, language, _media_duration(render_base_path) or 0.0))
-            if "titled_subtitled_music" in requested_variants and title_cues:
+            if "titled_subtitled_music" in requested_variants and (title_cues or language in end_title_overlay_by_language):
                 if subtitled_path is None and not (overlay_title_style or {}).get("replace_subtitle_phrases"):
                     ass_path = tmp_path / f"subtitles_{language}.ass"
                     _write_burned_subtitle_ass(
@@ -4349,6 +4358,10 @@ def build_post_production(
                         "subtitles_ready",
                         "Subtitled/music master ready" if music_path else "Subtitled master without background music ready",
                     )
+            if "titled_subtitled_music" in requested_variants and not title_cues:
+                if language in end_title_overlay_by_language:
+                    titled_subtitled_path = subtitled_path
+            elif "titled_subtitled_music" in requested_variants:
                 titled_ass_path = tmp_path / f"title_overlay_{language}.ass"
                 _write_burned_subtitle_ass(
                     titled_ass_path,
