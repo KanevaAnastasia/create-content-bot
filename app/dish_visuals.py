@@ -59,8 +59,13 @@ _FRAMING_FIDELITY_RULE = (
 )
 
 
-def build_dish_visual_brief(title: str | None, recipe_text: str | None) -> str:
-    """Return a compact real-world visual target for image prompts and AI approval."""
+_DISH_VISUAL_REQUIREMENTS_HEADER = "\n\nREAL DISH VISUAL REQUIREMENTS: "
+
+
+def build_dish_visual_brief(
+    title: str | None, recipe_text: str | None, *, for_image_prompt: bool = False,
+) -> str:
+    """Use raw recipe context only for QA, where it is read rather than drawn."""
 
     title_text = str(title or "").strip()
     recipe = str(recipe_text or "").strip()
@@ -68,6 +73,13 @@ def build_dish_visual_brief(title: str | None, recipe_text: str | None) -> str:
     for pattern, brief in _KNOWN_DISH_VISUAL_BRIEFS:
         if pattern.search(haystack):
             return f"{brief} {_CANONICAL_APPEARANCE_RULE} {_INGREDIENT_FIDELITY_RULE} {_FRAMING_FIDELITY_RULE}"
+
+    if for_image_prompt:
+        return (
+            "Use the frame description to show the actual ingredients and their current preparation state, "
+            "with realistic color, shape and texture. "
+            f"{_INGREDIENT_FIDELITY_RULE} {_FRAMING_FIDELITY_RULE}"
+        )
 
     ingredients_hint = ""
     for marker in ("ингредиент", "ingredients", "состав"):
@@ -91,6 +103,11 @@ def build_dish_visual_brief(title: str | None, recipe_text: str | None) -> str:
     )
 
 
+def strip_appended_dish_visual_brief(prompt: str) -> str:
+    """Remove the generated suffix from a saved effective frame prompt."""
+    return prompt.partition(_DISH_VISUAL_REQUIREMENTS_HEADER)[0].strip()
+
+
 def append_dish_visual_brief_to_prompt(prompt: str, dish_visual_brief: str | None) -> str:
     base = str(prompt or "").strip()
     brief = str(dish_visual_brief or "").strip()
@@ -99,8 +116,7 @@ def append_dish_visual_brief_to_prompt(prompt: str, dish_visual_brief: str | Non
     if brief in base:
         return base
     return (
-        f"{base}\n\n"
-        "REAL DISH VISUAL REQUIREMENTS: "
+        f"{base}{_DISH_VISUAL_REQUIREMENTS_HEADER}"
         f"{brief}\n"
         "If this frame shows the cooked/final dish or a payoff serving, the food must match these real-world "
         "dish requirements exactly. If this frame shows an intermediate recipe step, show the correct current "

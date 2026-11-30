@@ -17,7 +17,11 @@ from ..advertising_generation import (
     advertising_video_continuity_en,
     clean_advertising_video_prompt,
 )
-from ..dish_visuals import append_dish_visual_brief_to_prompt, build_dish_visual_brief
+from ..dish_visuals import (
+    append_dish_visual_brief_to_prompt,
+    build_dish_visual_brief,
+    strip_appended_dish_visual_brief,
+)
 from ..generation_modes import (
     SYNTAX_PROVIDER_VEO,
     SYNTAX_PROVIDER_KLING,
@@ -274,6 +278,10 @@ SCENE_VIDEO_REGEN_REQUESTED_KEY = "video_regeneration_requested_by_lang"
 SCENE_PROMPT_INPUT_PENDING_KEY = "scene_prompt_input_pending"
 SCENE_IMAGE_MODEL_CHOICE_PENDING_KEY = "image_model_choice_pending"
 SCENE_IMAGE_REGEN_REFERENCE_KEY = "image_regeneration_reference"
+_SCENE_FRAME_OVERLAY_RULE = (
+    "Не рисуй титры, субтитры, подписи и облачка с репликами. "
+    "Сохраняй только те надписи на предметах, которые нужны по описанию кадра или референсу самого предмета."
+)
 SCENE_IMAGE_MODEL_RETRY_BUTTON = "ПОВТОРИТЬ СИЛЬНУЮ"
 SCENE_IMAGE_MODEL_DOWNGRADE_BUTTON = "ПОНИЗИТЬ МОДЕЛЬ"
 SCENE_MEDIA_AI_HUMAN_REVIEW_SESSION_KEY = "scene_media_ai_human_review"
@@ -2193,7 +2201,7 @@ async def _regenerate_start_prompt_from_ai_feedback(
             "AI approval rejected the start frame. Rewrite the start frame prompt so the next image fixes "
             "the visual mismatch, preserves required characters, contains no visible text, and matches the real dish."
         )
-    dish_brief = _dish_visual_brief_for_scene(session, scene, idx)
+    dish_brief = _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True)
     if dish_brief:
         feedback = (
             f"{feedback}\n\n"
@@ -2254,7 +2262,7 @@ async def _regenerate_scene_prompts_from_prompt_ai_feedback(
             "AI approval rejected the scene prompts. Rewrite the start frame prompt and video prompts so visible "
             "ingredients, garnishes, characters, kitchen physics, and dish state match the recipe and references."
         )
-    dish_brief = _dish_visual_brief_for_scene(session, scene, idx)
+    dish_brief = _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True)
     if dish_brief:
         feedback = (
             f"{feedback}\n\n"
@@ -2425,15 +2433,16 @@ def _scene_generation_phrase_notice_text(
     return "\n".join(lines)
 
 
-def _dish_visual_brief_for_session(session: dict, scene: dict | None = None) -> str:
-    existing = str(session.get("dish_visual_brief") or "").strip()
-    if existing:
-        return existing
+def _dish_visual_brief_for_session(session: dict, scene: dict | None = None, *, for_image_prompt: bool = False) -> str:
+    if not for_image_prompt:
+        existing = str(session.get("dish_visual_brief") or "").strip()
+        if existing:
+            return existing
     scene = scene or {}
     title = str(session.get("recipe_title") or session.get("selected_concept") or "").strip()
     recipe = str(session.get("recipe_full_text") or scene.get("recipe_step") or scene.get("text") or "").strip()
-    brief = build_dish_visual_brief(title, recipe)
-    if brief:
+    brief = build_dish_visual_brief(title, recipe, for_image_prompt=for_image_prompt)
+    if brief and not for_image_prompt:
         session["dish_visual_brief"] = brief
     return brief
 
@@ -2456,14 +2465,14 @@ def _should_enforce_dish_visual_for_scene(session: dict, idx: int) -> bool:
     return bool(scene_count and idx == scene_count - 1)
 
 
-def _dish_visual_brief_for_scene(session: dict, scene: dict | None, idx: int) -> str:
+def _dish_visual_brief_for_scene(session: dict, scene: dict | None, idx: int, *, for_image_prompt: bool = False) -> str:
     if (is_story_generation(session) or is_reference_generation(session)
             or is_reference_generation(scene or {})
             or session.get("selected_project_key") == "discipline"):
         return ""
     if not _should_enforce_dish_visual_for_scene(session, idx):
         return ""
-    return _dish_visual_brief_for_session(session, scene)
+    return _dish_visual_brief_for_session(session, scene, for_image_prompt=for_image_prompt)
 
 
 def _scene_description(scene: dict) -> str:
@@ -6757,7 +6766,11 @@ async def _scene_media_start_ok(
             f"Совмести только указанную опору в стартовой композиции: {scene['opening_match_pose']} "
             "Сохрани локацию, персонажей и предметы текущего кадра."
         )
-    prompt = append_dish_visual_brief_to_prompt(prompt, _dish_visual_brief_for_scene(session, scene, idx))
+    if not raw_mode:
+        prompt = f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}"
+    prompt = append_dish_visual_brief_to_prompt(
+        prompt, _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True),
+    )
     scene["start_frame_prompt_effective"] = prompt
     scene["start_frame_ref_count"] = len(scene_refs)
     logger.info("scene=%s start_image_generation prompt_len=%s refs=%s", idx + 1, len(prompt), len(scene_refs))
@@ -7061,12 +7074,14 @@ async def _scene_media_edit_generated_image(
         if is_end
         else str(scene.get("start_frame_prompt_effective") or scene.get("start_frame_prompt") or scene.get("start_frame_prompt_ru") or "").strip()
     )
+    if not is_end:
+        base_prompt = strip_appended_dish_visual_brief(base_prompt)
     edit_prompt = (
         "Измени приложенное текущее изображение, сохранив композицию, персонажей, стиль, посуду, "
         "предметы и состояние еды максимально близко к исходному кадру.\n"
         "Внеси только эту правку:\n"
         f"{instruction}\n\n"
-        "Не добавляй текст, логотипы, подписи и новые лишние объекты.\n\n"
+        f"{_SCENE_FRAME_OVERLAY_RULE} Не добавляй новые логотипы и лишние объекты.\n\n"
         f"Исходный промпт кадра:\n{base_prompt or '-'}"
     )
     edit_refs = [current_bytes]
@@ -7231,6 +7246,8 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
         include_location=False,
         allow_grandma_face_crop_rule=not silence_mode,
     )
+    if not raw_end_mode:
+        end_full = f"{end_full}\n\n{_end_frame_delta_instruction(scene)}\n\n{_SCENE_FRAME_OVERLAY_RULE}"
     await _safe_reply_text(
         update.message,
         _scene_generation_phrase_notice_text(scene, idx=idx, target="end"),
@@ -7262,10 +7279,7 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
         end_aspect_ratio = _scene_aspect_ratio(scene, session)
         if end_aspect_ratio != "9:16":
             end_image_kwargs["aspect_ratio"] = end_aspect_ratio
-        end_result = await _generate_scene_image_result(
-            end_full if raw_end_mode else f"{end_full}\n\n{_end_frame_delta_instruction(scene)}",
-            **end_image_kwargs,
-        )
+        end_result = await _generate_scene_image_result(end_full, **end_image_kwargs)
         end_bytes = finish_story_historical_frame(end_result.data, scene)
         scene.pop(SCENE_IMAGE_REGEN_REFERENCE_KEY, None)
         _store_scene_image_model(scene, "end", end_result.model)

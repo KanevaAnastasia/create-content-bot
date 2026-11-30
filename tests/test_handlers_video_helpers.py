@@ -285,6 +285,26 @@ def test_image_scene_prompt_falls_back_to_scene_text_when_prompt_snapshots_are_m
     assert "Сюжет сцены: Бабушка натирает картофель, лук и колбасу в миску." in prompt
 
 
+def test_image_scene_prompt_prefers_visible_action_over_dialogue():
+    scene = {
+        "text": "Ма, почему зелень в холодильнике вянет?",
+        "action": "Дочь держит над столом пучок петрушки.",
+        "video_prompt": (
+            "Крупный план у кухонного стола.\n"
+            "character_dialogue_script:\n"
+            "DAUGHTER: Ма, почему зелень в холодильнике вянет?\n"
+            "GRANDMA: Сейчас покажу, как её хранить."
+        ),
+    }
+
+    prompt = handlers_media_core._image_scene_prompt(scene)
+
+    assert "Дочь держит над столом пучок петрушки." in prompt
+    assert "Крупный план у кухонного стола." in prompt
+    assert "Ма, почему" not in prompt
+    assert "Сейчас покажу" not in prompt
+
+
 def test_adaptive_phrase_translation_uses_single_rate_limit_attempt(monkeypatch):
     captured: dict[str, object] = {}
 
@@ -4384,7 +4404,10 @@ def test_start_image_approval_edit_uses_latest_image_as_reference(monkeypatch):
     scene = {
         "start_frame_image_b64": _encode_b64(b"latest-start"),
         "end_frame_image_b64": _encode_b64(b"old-end"),
-        "start_frame_prompt_effective": "grandma cooks",
+        "start_frame_prompt_effective": (
+            "grandma cooks\n\nREAL DISH VISUAL REQUIREMENTS: Recipe visual clues: "
+            "Сейчас покажу, как её хранить."
+        ),
         "video_results_by_lang": {"ru": {"video_b64": _encode_b64(b"video")}},
     }
     session = {"target_languages": ["ru"], "scene_media_substep": "start_image_approval"}
@@ -4402,6 +4425,8 @@ def test_start_image_approval_edit_uses_latest_image_as_reference(monkeypatch):
     assert out is True
     assert calls[0]["reference_images"] == [b"latest-start"]
     assert "сделай тарелку ближе" in calls[0]["prompt"]
+    assert "grandma cooks" in calls[0]["prompt"]
+    assert "Сейчас покажу" not in calls[0]["prompt"]
     assert scene["start_frame_image_b64"] == _encode_b64(b"edited-image")
     assert "end_frame_image_b64" not in scene
     assert scene["video_results_by_lang"] == {}
@@ -5810,7 +5835,8 @@ def test_video_prompt_yes_is_treated_as_ok_not_feedback(monkeypatch):
     assert feedback_calls == []
 
 
-def test_start_ok_uses_raw_manual_prompt_without_identity_block(monkeypatch):
+@pytest.mark.parametrize("legacy_brief", ["", "Recipe visual clues: Сейчас покажу, как её хранить."])
+def test_start_ok_uses_raw_manual_prompt_without_identity_block(monkeypatch, legacy_brief):
     captured: dict[str, object] = {}
 
     async def _fake_generate(prompt, reference_images=None, model=None):
@@ -5850,7 +5876,12 @@ def test_start_ok_uses_raw_manual_prompt_without_identity_block(monkeypatch):
             SimpleNamespace(message=_Msg()),
             context=None,
             chat_id=1,
-            session={"target_languages": ["ru"]},
+            session={
+                "target_languages": ["ru"],
+                "recipe_full_text": "Ма, почему зелень в холодильнике вянет?\nСейчас покажу, как её хранить.",
+                "dish_visual_brief": legacy_brief,
+                "selected_concept": "Как сохранить свежесть зелени",
+            },
             scene=scene,
             idx=0,
         )
@@ -5861,6 +5892,9 @@ def test_start_ok_uses_raw_manual_prompt_without_identity_block(monkeypatch):
     assert "Персонажи в кадре" not in str(captured["prompt"])
     assert "Фоновая драма" not in str(captured["prompt"])
     assert "REAL DISH VISUAL REQUIREMENTS" in str(captured["prompt"])
+    assert "Как сохранить свежесть зелени" not in str(captured["prompt"])
+    assert "Ма, почему" not in str(captured["prompt"])
+    assert "Сейчас покажу" not in str(captured["prompt"])
 
 
 def test_safe_reply_photo_uses_extended_upload_timeouts():

@@ -33,6 +33,7 @@ from ..pipeline import (
     append_veo3_video_framing_constraints,
     _NO_SUBTITLES_MUSIC_RULE,
     _ensure_named_grandma_voice_lock,
+    _strip_dialogue_video_prompt_metadata,
     VOICE_CONTINUITY_RULE,
 )
 from ..pipeline_llm_steps import RUSSIAN_YO_RULE
@@ -606,7 +607,7 @@ def _video_prompt_by_lang_with_candidate_fallback(scene: dict) -> dict[str, str]
 
 
 def _video_context_as_start_frame_prompt(scene: dict, video_prompt: str) -> str:
-    text = str(video_prompt or "").strip()
+    text = _strip_dialogue_video_prompt_metadata(video_prompt)
     text = re.sub(r"^\s*lang\s*:\s*[a-z]{2}\b", "", text, flags=re.IGNORECASE).strip()
     text = re.sub(r"\bclip duration\s*:\s*[^.\n]*(?:\.|\n)", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\blanguage\s*:\s*[^\n.]+(?:\.|\n)", " ", text, flags=re.IGNORECASE)
@@ -628,12 +629,7 @@ def _video_context_as_start_frame_prompt(scene: dict, video_prompt: str) -> str:
 
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
     scene_text = sanitize_character_names_and_keys(
-        str(
-            (scene.get("action") or scene.get("text") or scene.get("recipe_step"))
-            if story_scene
-            else (scene.get("text") or scene.get("action") or scene.get("recipe_step"))
-            or ""
-        ).strip()
+        str(scene.get("action") or scene.get("recipe_step") or scene.get("text") or "").strip()
     )
     aspect = str(scene.get("aspect_ratio") or "").strip()
     frame_rule = (
