@@ -60,11 +60,11 @@ def visual_beats(source):
     return beats
 
 
-def end_title_scene(layout, *, spoken=False):
-    return {
-        'end_title_by_lang': {'ru': END_TITLE},
-        'end_title_duration_sec': 2.0,
-        'end_title_style': {
+def end_title_scene(layout, *, spoken=False, approved_style=None):
+    if spoken and isinstance(approved_style, dict) and approved_style.get('editorial_style_id'):
+        style = {**approved_style, 'closing_caption': True, 'uppercase': False}
+    else:
+        style = {
             'uppercase': False,
             'font_name': 'DejaVu Sans',
             'font_size_ratio': 0.031 if spoken else 0.042,
@@ -74,7 +74,11 @@ def end_title_scene(layout, *, spoken=False):
             'tracking': 1.0,
             'outline': 1.0,
             'shadow': 1.0,
-        },
+        }
+    return {
+        'end_title_by_lang': {'ru': END_TITLE},
+        'end_title_duration_sec': 2.0,
+        'end_title_style': style,
     }
 
 

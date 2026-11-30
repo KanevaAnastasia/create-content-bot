@@ -175,7 +175,9 @@ def test_letter_title_approval_prepares_vasya_audio_only_on_approval(monkeypatch
     monkeypatch.setattr(media, '_finish_scene_media_production', finish)
     monkeypatch.setattr(media, '_show_day_story_end_title', AsyncMock())
     shot = {'scene': 7}
-    session = {'story_title': 'Уже не сегодня', 'generation_run_id': 'current', 'production': {'json_plan': [shot]}}
+    approved_style = {'editorial_style_id': '2', 'semantic_parts_by_lang': {'ru': ['Уже', 'не', 'сегодня']}}
+    session = {'story_title': 'Уже не сегодня', 'generation_run_id': 'current',
+               'overlay_title_style': approved_style, 'production': {'json_plan': [shot]}}
     update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
     asyncio.run(media.handle_day_story_end_title_state(update, session, 'Ниже'))
     prepare_voice.assert_not_called()
@@ -184,6 +186,22 @@ def test_letter_title_approval_prepares_vasya_audio_only_on_approval(monkeypatch
     finish.assert_awaited_once()
     assert shot['end_title_audio_path'] == '/tmp/example-line.wav'
     assert shot['end_title_by_lang'] == {'ru': 'Уже не сегодня'}
+    assert shot['end_title_style']['editorial_style_id'] == '2'
+    assert shot['end_title_style']['semantic_parts_by_lang'] == approved_style['semantic_parts_by_lang']
+
+
+def test_closing_subtitle_uses_the_approved_title_renderer_and_final_timing():
+    from app.day_story_silent import end_title_scene
+    from app.post_production import _build_end_title_cue, _build_title_overlay_cue
+
+    approved = {'editorial_style_id': '2', 'dim_opacity': 0.32}
+    scene = end_title_scene('lower', spoken=True, approved_style=approved)
+    cue, style = _build_end_title_cue(scene, language='ru', start_sec=30, end_sec=37)
+    assert style['editorial_style_id'] == '2' and style['dim_opacity'] == 0.32
+    assert cue['kind'] == 'title' and cue['word_timing'] == []
+    assert (cue['start_sec'], cue['end_sec']) == (35, 37)
+    assert _build_title_overlay_cue({'ru': 'Уже не сегодня'}, language='ru', duration_sec=2, closing_cue=cue) is None
+    assert _build_title_overlay_cue({'ru': 'Другой титр'}, language='ru', duration_sec=2, closing_cue=cue)
 
 
 def test_closing_audio_is_trimmed_and_reused(monkeypatch, tmp_path):

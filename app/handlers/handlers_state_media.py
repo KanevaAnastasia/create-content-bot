@@ -3961,9 +3961,11 @@ async def handle_reference_custom_music_upload(
     )
 
 
-def day_story_end_title_markup() -> ReplyKeyboardMarkup:
+def day_story_end_title_markup(session: dict | None = None) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["По центру", "Ниже"], ["Без музыки", "С музыкой"], ["Утвердить титр"]],
+        [["Посмотреть субтитр"]] + [["Без музыки", "С музыкой"], ["Утвердить титр"]]
+        if _letter_end_title_scene(session or {})['end_title_style'].get('closing_caption')
+        else [["По центру", "Ниже"], ["Без музыки", "С музыкой"], ["Утвердить титр"]],
         resize_keyboard=True,
     )
 
@@ -3973,11 +3975,21 @@ def _spoken_letter_ending(session: dict) -> bool:
     return " ".join(str(title or "").split()).casefold() == END_TITLE.casefold()
 
 
+def _letter_end_title_scene(session: dict) -> dict:
+    spoken = _spoken_letter_ending(session)
+    return end_title_scene(
+        session.get(END_TITLE_LAYOUT_KEY, "lower" if spoken else "center"),
+        spoken=spoken,
+        approved_style=session.get("overlay_title_style"),
+    )
+
+
 async def _show_day_story_end_title(update: Update, session: dict) -> None:
     from PIL import Image
     from ..post_production import render_title_overlay_preview
 
     spoken = _spoken_letter_ending(session)
+    settings = _letter_end_title_scene(session)
     layout = session.get(END_TITLE_LAYOUT_KEY, "lower" if spoken else "center")
     scene = session["production"]["json_plan"][-1]
     try:
@@ -3986,17 +3998,19 @@ async def _show_day_story_end_title(update: Update, session: dict) -> None:
         with Image.open(io.BytesIO(frame)) as background:
             preview = await asyncio.to_thread(
                 render_title_overlay_preview, background, language="ru", title="",
-                end_title_scene=end_title_scene(layout, spoken=spoken),
+                end_title_scene=settings,
             )
         await update.message.reply_photo(io.BytesIO(preview), caption="Финальный субтитр" if spoken else "Последний кадр с титром")
     except Exception:
         logger.exception("Unable to preview Day Story end title")
-        await update.message.reply_text("Не удалось показать превью. Нажмите «По центру» или «Ниже», чтобы повторить.")
+        await update.message.reply_text("Не удалось показать превью. Выберите положение титра или нажмите «Посмотреть субтитр», чтобы повторить.")
     position = "по центру" if layout == "center" else "в нижней части кадра"
+    if settings['end_title_style'].get('closing_caption'):
+        position = "на месте утверждённого титра"
     music = "со звуками сцен и музыкой" if session.get(MUSIC_KEY) else "со звуками сцен без музыки"
     note = (f"После закрытия ноутбука Вася говорит «{END_TITLE}». Субтитр {position} появляется вместе с репликой."
             if spoken else f"«{END_TITLE}» {position} на последние две секунды.")
-    await update.message.reply_text(f"{note} Собираем {music}.", reply_markup=day_story_end_title_markup())
+    await update.message.reply_text(f"{note} Собираем {music}.", reply_markup=day_story_end_title_markup(session))
 
 
 async def handle_day_story_end_title_state(update: Update, session: dict, text: str) -> None:
@@ -4008,7 +4022,7 @@ async def handle_day_story_end_title_state(update: Update, session: dict, text: 
         session[MUSIC_KEY] = choice == "с музыкой"
         await update.message.reply_text(
             "Музыка добавится на монтаже." if session[MUSIC_KEY] else "Собираем без музыки.",
-            reply_markup=day_story_end_title_markup(),
+            reply_markup=day_story_end_title_markup(session),
         )
     elif choice == "утвердить титр":
         scene = session["production"]["json_plan"][-1]
@@ -4020,10 +4034,10 @@ async def handle_day_story_end_title_state(update: Update, session: dict, text: 
                 logger.exception("Unable to prepare Day Story closing line")
                 await update.message.reply_text(
                     f"Реплику Васи пока не удалось подготовить. {_user_error_message(exc)}",
-                    reply_markup=day_story_end_title_markup(),
+                    reply_markup=day_story_end_title_markup(session),
                 )
                 return
-        scene.update(end_title_scene(session.get(END_TITLE_LAYOUT_KEY, "lower" if spoken else "center"), spoken=spoken))
+        scene.update(_letter_end_title_scene(session))
         scene[MUSIC_KEY] = bool(session.get(MUSIC_KEY))
         session[END_TITLE_APPROVED_KEY] = True
         await _finish_scene_media_production(update, session, message="Титр утверждён. Все сцены готовы.")
@@ -4100,7 +4114,7 @@ async def _finish_scene_media_production(update: Update, session: dict, *, messa
                 session.pop(END_TITLE_APPROVED_KEY, None)
                 session["state"] = END_TITLE_STATE
                 await update.message.reply_text("Нажмите «Утвердить титр», чтобы повторить сборку.",
-                                                reply_markup=day_story_end_title_markup())
+                                                reply_markup=day_story_end_title_markup(session))
                 return True
     session["state"] = STATE_READY_FOR_PRODUCTION
     await update.message.reply_text(

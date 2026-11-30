@@ -1301,7 +1301,7 @@ def keyboard_for_session_state(session: dict):
     state = str((session or {}).get("state") or "")
     from ..day_story_silent import END_TITLE_STATE
     if state == END_TITLE_STATE:
-        return day_story_end_title_markup()
+        return day_story_end_title_markup(session)
     from .inner_boss_workflow import STATE as BOSS_SCENE_STATE, keyboard as boss_keyboard
     if state == BOSS_SCENE_STATE:
         return boss_keyboard(session)

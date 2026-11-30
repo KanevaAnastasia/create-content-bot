@@ -1689,11 +1689,15 @@ def _build_title_overlay_cue(
     *,
     language: str,
     duration_sec: float,
+    closing_cue: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     title = _overlay_title_for_language(overlay_title_by_lang, language)
     duration = max(0.0, float(duration_sec or 0.0))
     if not title or duration <= 0:
         return None
+    if closing_cue and closing_cue.get('closing_caption'):
+        if ' '.join(title.split()).casefold() == str(closing_cue['text']).casefold():
+            return None
     return {
         "text": title,
         "start_sec": 0.0,
@@ -1743,6 +1747,11 @@ def _build_end_title_cue(
             end = min(end, start + voice.getnframes() / voice.getframerate())
     if end <= start:
         return None, style
+    if style.get('closing_caption'):
+        return {
+            'kind': 'title', 'closing_caption': True, 'text': title, 'language': lang,
+            'start_sec': start, 'end_sec': end, 'word_timing': [],
+        }, style
     return (
         {
             "kind": "end_title",
@@ -4280,6 +4289,7 @@ def build_post_production(
                 overlay_title_by_lang,
                 language=language,
                 duration_sec=first_segment_duration,
+                closing_cue=end_cue,
             )
             series_cue = _build_title_series_overlay_cue(
                 overlay_series_title_by_lang,
