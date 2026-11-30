@@ -17,6 +17,7 @@ REFERENCE_MODE_LABEL = "По референсу"
 STATE_WAITING_REFERENCE_IMAGE = "waiting_reference_image"
 STATE_WAITING_REFERENCE_CHARACTERS = "waiting_reference_characters"
 STATE_WAITING_REFERENCE_COMMENT = "waiting_reference_comment"
+STATE_WAITING_REFERENCE_VIDEO_COMMENT = "waiting_reference_video_comment"
 STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL = "waiting_reference_description_approval"
 STATE_WAITING_REFERENCE_ORIGINAL_AUDIO_CHOICE = "waiting_reference_original_audio_choice"
 STATE_WAITING_REFERENCE_MUSIC_CHOICE = "waiting_reference_music_choice"
@@ -159,25 +160,21 @@ def generate_reference_image_prompt(
 def generate_reference_video_prompt(
     frame_bytes: bytes,
     *,
-    image_prompt: str,
-    comment: str = "",
     characters: list[str] | None = None,
 ) -> str:
-    cast = characters or list(_BASE_CHARACTERS)
+    cast = reference_character_summary(characters) if characters else "only the cast visible in the approved frame"
     prompt = (
         "Напиши один точный English production prompt for Veo from the attached approved vertical start frame. "
         "This is one continuous 8-second 9:16 shot. Preserve the exact character identities, clothing, set, props, "
         "lighting, colors and starting composition from the frame. Add one clear, natural action that develops the "
         "visible situation without a cut, teleportation, morphing, duplicated limbs, disappearing objects or camera jumps. "
         "Use the visible foreground, subject plane and background to retain depth. Keep the doorway edge or shoulder in view "
-        "if present and preserve the subject's sightline. When supported by the image or the user's comment, specify timed "
+        "if present and preserve the subject's sightline. When supported by the image, specify timed "
         "wind movement, falling snow or a leaf crossing between lens and subject. Keep the main action readable. "
-        "Plan one restrained camera move that helps the approved action unless the user requested a still camera. "
-        "Describe its start, timing, path and stopping point inside the supplied view. No captions, logos, music or dialogue unless the "
-        "user explicitly requested speech. Natural room ambience is allowed. Return only the final Veo prompt.\n\n"
-        f"CAST: {reference_character_summary(cast)}\n"
-        f"APPROVED IMAGE PROMPT:\n{image_prompt.strip()}\n\n"
-        f"USER COMMENT:\n{comment.strip() or 'none'}"
+        "Plan one restrained camera move that helps the main action. "
+        "Describe its start, timing, path and stopping point inside the supplied view. Keep the audio to natural room "
+        "ambience and action sounds. No speech, narration, captions, logos or music. Return only the final Veo prompt.\n\n"
+        f"CAST: {cast}"
     )
     return str(
         gemini_generate_sync(
@@ -250,13 +247,16 @@ def build_reference_scene(
     comment: str = "",
     extra_characters: list[str] | None = None,
     vasily: dict[str, Any] | None = None,
+    project_key: str = "grandma_kitchen",
+    source_image_uri: str | None = None,
 ) -> dict[str, Any]:
     import base64
 
-    characters = list(_BASE_CHARACTERS)
-    for key in extra_characters or []:
-        if key in _EXTRA_CHARACTER_ORDER and key not in characters:
-            characters.append(key)
+    characters = list(_BASE_CHARACTERS) if project_key == "grandma_kitchen" else []
+    if project_key == "grandma_kitchen":
+        for key in extra_characters or []:
+            if key in _EXTRA_CHARACTER_ORDER and key not in characters:
+                characters.append(key)
     scene = {
         "scene": 1,
         "generation_mode": GENERATION_MODE_REFERENCE,
@@ -276,10 +276,13 @@ def build_reference_scene(
         "end_frame_prompt": "",
         "video_prompt": "",
         "video_prompt_by_lang": {"ru": ""},
-        "scene_user_reference_images_by_kind": {
-            "start": [base64.b64encode(source_image).decode("ascii")]
-        },
     }
+    if source_image_uri:
+        scene["reference_source_image_uri"] = source_image_uri
+    else:
+        scene["scene_user_reference_images_by_kind"] = {
+            "start": [base64.b64encode(source_image).decode("ascii")]
+        }
     if vasily is not None:
         scene.update({
             "characters": ["vasily"],

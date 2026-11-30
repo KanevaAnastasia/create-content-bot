@@ -22,6 +22,25 @@ def _install_sqlite(monkeypatch):
     return engine
 
 
+def test_reference_restore_does_not_turn_visual_comment_into_speech():
+    scene = {"text": "", "speech_by_lang": {"ru": ""}}
+    payload = {
+        "prompt_meta_json": {
+            "generation_mode": "reference",
+            "recipe_step": "Бабушка вяжет на фоне тихого телевизора.",
+        },
+    }
+
+    merge_scene_prompt_payload(scene, payload)
+
+    assert scene["recipe_step"] == "Бабушка вяжет на фоне тихого телевизора."
+    assert scene["speech_by_lang"] == {"ru": ""}
+
+    scene["speech_by_lang"]["ru"] = "Настоящая реплика."
+    merge_scene_prompt_payload(scene, payload)
+    assert scene["text"] == "Настоящая реплика."
+
+
 def test_existing_scene_prompt_payload_survives_empty_scene_payload(monkeypatch):
     _install_sqlite(monkeypatch)
     run_id = uuid.uuid4()

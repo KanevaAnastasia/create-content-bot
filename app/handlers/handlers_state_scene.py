@@ -250,6 +250,7 @@ from .handlers_state_media import (
     handle_reference_custom_music_upload,
     handle_reference_music_choice_state,
     handle_reference_original_audio_choice_state,
+    handle_reference_video_comment_state,
     handle_day_story_end_title_state,
     day_story_end_title_markup,
     scene_media_keyboard_snapshot,
@@ -259,6 +260,7 @@ from ..character_catalog import format_character_short_descriptions
 from ..advice_generation import format_advice_for_approval
 from ..copy_mode_prompts import build_copy_mode_seedance_prompt, copy_mode_family_roles
 from ..db import SessionLocal
+from ..media_file_store import image_file_extension, read_media_uri_bytes, store_project_artifact_media
 from ..final_build_queue import queue_final_builds_for_session
 from ..generation_modes import (
     GENERATION_MODE_ADVICE,
@@ -290,6 +292,7 @@ from ..reference_generation import (
     STATE_WAITING_REFERENCE_CUSTOM_MUSIC,
     STATE_WAITING_REFERENCE_MUSIC_CHOICE,
     STATE_WAITING_REFERENCE_ORIGINAL_AUDIO_CHOICE,
+    STATE_WAITING_REFERENCE_VIDEO_COMMENT,
     build_reference_scene,
     generate_reference_description,
     generate_reference_image_prompt,
@@ -4737,6 +4740,10 @@ async def _handle_navigation_buttons(
         return False
 
     state = str(session.get("state") or "")
+    if state == STATE_WAITING_REFERENCE_VIDEO_COMMENT:
+        session["state"] = STATE_WAITING_SCENE_MEDIA
+        await _send_next_scene_media_step(update, session)
+        return True
     if is_advertising_generation(session) and state in {
         STATE_WAITING_ADVERTISING_CAMPAIGN_CHOICE, STATE_WAITING_ADVERTISING_CUSTOM_CAMPAIGN,
         STATE_WAITING_ADVERTISING_FORMAT_CHOICE, STATE_WAITING_SERIES_CHOICE,
@@ -6439,8 +6446,9 @@ async def _start_reference_prompt_approval(
     session: dict,
     comment: str,
 ) -> bool:
-    source_image = session.get(REFERENCE_SOURCE_IMAGE_SESSION_KEY)
-    if not isinstance(source_image, bytes) or not source_image:
+    source = session.get(REFERENCE_SOURCE_IMAGE_SESSION_KEY)
+    source_image = source if isinstance(source, bytes) else read_media_uri_bytes(source)
+    if not source_image:
         session["state"] = STATE_WAITING_REFERENCE_IMAGE
         SESSIONS[chat_id] = session
         await reply_text_without_keyboard(update.message, "Не вижу референс. Пришлите изображение ещё раз.")
@@ -6453,7 +6461,6 @@ async def _start_reference_prompt_approval(
             if session.get("selected_project_key") == "discipline"
             else None
         )
-        await reply_text_without_keyboard(update.message, "Использую ваш комментарий как промпт кадра.")
         image_prompt = generate_reference_image_prompt(
             source_image,
             comment=session[REFERENCE_COMMENT_SESSION_KEY],
@@ -6470,6 +6477,8 @@ async def _start_reference_prompt_approval(
         comment=session[REFERENCE_COMMENT_SESSION_KEY],
         extra_characters=extras,
         vasily=vasily,
+        project_key=str(session.get("selected_project_key") or "grandma_kitchen"),
+        source_image_uri=source if isinstance(source, str) else None,
     )
     session.pop(REFERENCE_SOURCE_IMAGE_SESSION_KEY, None)
     session[GENERATION_MODE_SESSION_KEY] = GENERATION_MODE_REFERENCE
@@ -6525,7 +6534,7 @@ async def _handle_reference_characters_state(
     SESSIONS[chat_id] = session
     await _reply_text_with_optional_markup(
         update,
-        "Теперь пришлите комментарий к будущему кадру и действию. Если уточнений нет, нажмите «Без комментария».",
+        "Пришлите комментарий для изображения или нажмите «Без комментария».",
         reply_markup=_reference_comment_markup(),
     )
     return True
@@ -8590,9 +8599,16 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if not image_bytes:
                 await update.message.reply_text("Не удалось прочитать референс. Пришлите фото или image-файл ещё раз.")
                 return
-            session[REFERENCE_SOURCE_IMAGE_SESSION_KEY] = image_bytes
+            session[REFERENCE_SOURCE_IMAGE_SESSION_KEY] = store_project_artifact_media(
+                project_id=session.get("project_id") or chat_id,
+                category="reference_images",
+                artifact_id=uuid.uuid4(),
+                data=image_bytes,
+                extension=image_file_extension(image_bytes),
+            )
             session[REFERENCE_COMMENT_SESSION_KEY] = str(getattr(update.message, "caption", "") or "").strip()
-            if session.get("selected_project_key") == "discipline":
+            project = session.get("selected_project_key") or "grandma_kitchen"
+            if project != "grandma_kitchen":
                 session["state"] = STATE_WAITING_REFERENCE_COMMENT
                 SESSIONS[chat_id] = session
                 if session[REFERENCE_COMMENT_SESSION_KEY]:
@@ -8601,9 +8617,14 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                         comment=session[REFERENCE_COMMENT_SESSION_KEY],
                     )
                 else:
+                    accepted = (
+                        "Референс принят. Вася будет главным героем."
+                        if project == "discipline"
+                        else "Референс принят."
+                    )
                     await _reply_text_with_optional_markup(
                         update,
-                        "Референс принят. Вася будет главным героем. Опишите действие или нажмите «Без комментария».",
+                        f"{accepted} Пришлите комментарий для изображения или нажмите «Без комментария».",
                         reply_markup=_reference_comment_markup(),
                     )
                 return
@@ -8901,6 +8922,9 @@ async def _on_text_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             session=session,
             text=text,
         )
+        return
+    if state == STATE_WAITING_REFERENCE_VIDEO_COMMENT:
+        await handle_reference_video_comment_state(update, context, chat_id=chat_id, session=session, text=text)
         return
     from ..day_story_silent import END_TITLE_STATE
     if state == END_TITLE_STATE:

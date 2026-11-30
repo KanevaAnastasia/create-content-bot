@@ -16,7 +16,7 @@ from telegram.ext import ContextTypes
 from ..assets import ASSETS
 from ..character_catalog import sanitize_character_names_and_keys
 from ..constants import ELEVENLABS_VOICE_ID_ENV_NAME, STATE_READY_FOR_PRODUCTION
-from ..generation_modes import SYNTAX_PROVIDER_VEO, uses_project_cast_for_reference
+from ..generation_modes import SYNTAX_PROVIDER_VEO, is_reference_generation, uses_project_cast_for_reference
 from ..llm_utils import (
     GEMINI_MODEL_PROFILE_EDIT,
     GEMINI_QUOTA_EXHAUSTED_USER_MESSAGE,
@@ -1519,6 +1519,15 @@ async def _regenerate_video_prompt_from_error(scene: dict, error_text: str) -> s
         if isinstance(prompt_map, dict)
         else ""
     ) or str(scene.get("video_prompt", "")).strip()
+    if is_reference_generation(scene):
+        prompt = (
+            "Rewrite the Veo image-to-video prompt to address the provider error. "
+            "Keep the approved action, framing and cast. Preserve the requested ambient sounds and any explicitly "
+            "requested speech. Add no dialogue, voiceover or music. Return only the revised prompt.\n\n"
+            f"PROVIDER ERROR:\n{error_text}\n\nCURRENT VIDEO PROMPT:\n{current}"
+        )
+        raw = await asyncio.to_thread(gemini_generate_sync, prompt, model_profile=GEMINI_MODEL_PROFILE_EDIT)
+        return str(raw or "").strip()
     mode = str(scene.get("generation_mode") or scene.get("mode") or "").strip().lower()
     model = str(scene.get("model") or "").strip().lower()
     speechless_story = mode in {"story", "silence"} or model.startswith("kling")

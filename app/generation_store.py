@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy import select
 
 from .db import SessionLocal
-from .generation_modes import uses_project_cast_for_reference
+from .generation_modes import is_reference_generation, uses_project_cast_for_reference
 from .models import GenerationArtifact, GenerationRun, Scene, SceneTextRevision, VideoResult
 
 MEDIA_CURSOR_STATE = "waiting_scene_media"
@@ -116,6 +116,8 @@ SCENE_META_SNAPSHOT_KEYS = (
     "story_visual_style_key",
     "story_visual_style_label",
     "references",
+    "reference_source_image_uri",
+    "video_regeneration_requested_by_lang",
     "start_frame_ref_count",
     "start_frame_image_model",
     "end_frame_image_model",
@@ -491,18 +493,20 @@ def merge_scene_prompt_payload(scene: dict[str, Any], payload: dict[str, Any]) -
                 scene[key] = value
     speech_by_lang = scene.get("speech_by_lang")
     speech = dict(speech_by_lang) if isinstance(speech_by_lang, dict) else {}
-    scene_text = str(scene.get("text") or scene.get("recipe_step") or "").strip()
+    scene_text = str(scene.get("text") or "").strip()
+    if not scene_text and not is_reference_generation(scene):
+        scene_text = str(scene.get("recipe_step") or "").strip()
     if not scene_text and str(speech.get("ru") or "").strip():
         scene_text = str(speech["ru"]).strip()
         scene["text"] = scene_text
     if scene_text and not str(speech.get("ru") or "").strip():
         speech["ru"] = scene_text
         scene["speech_by_lang"] = speech
-    explicit_empty_story_cast = (
-        str(scene.get("generation_mode") or "").strip().lower() == "story"
+    explicit_empty_cast = (
+        (str(scene.get("generation_mode") or "").strip().lower() == "story" or is_reference_generation(scene))
         and isinstance(scene.get("characters"), list)
     )
-    if not explicit_empty_story_cast and (
+    if not explicit_empty_cast and (
         not isinstance(scene.get("characters"), list) or not scene.get("characters")
     ):
         inferred_characters = _infer_characters_from_scene_prompt(scene)

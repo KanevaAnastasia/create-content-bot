@@ -81,6 +81,7 @@ _CHAT_SESSION_CACHE_KEYS = {
     "is_draft",
     "generation_mode",
     "reference_comment",
+    "reference_source_image",
     "reference_characters",
     "reference_short_description",
     "reference_publication_copy",

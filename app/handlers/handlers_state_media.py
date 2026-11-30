@@ -41,9 +41,9 @@ from ..generation_modes import (
 )
 from ..llm_utils import TEXT_MODEL_PROFILE_SHORT
 from ..llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT
+from ..media_file_store import read_media_uri_bytes
 from ..pipeline_llm_steps import FINAL_SCENE_SUBSCRIBE_CTA
 from ..reference_generation import (
-    REFERENCE_COMMENT_SESSION_KEY,
     REFERENCE_DESCRIPTION_SESSION_KEY,
     REFERENCE_MUSIC_CHOICE_SESSION_KEY,
     REFERENCE_MUSIC_CUSTOM,
@@ -52,6 +52,7 @@ from ..reference_generation import (
     REFERENCE_MUSIC_NONE,
     REFERENCE_MUSIC_RESULT_PATH_SESSION_KEY,
     REFERENCE_MUSIC_SOURCE_PATH_SESSION_KEY,
+    REFERENCE_NO_COMMENT,
     REFERENCE_ORIGINAL_AUDIO_CHOICE_SESSION_KEY,
     REFERENCE_ORIGINAL_AUDIO_KEEP,
     REFERENCE_ORIGINAL_AUDIO_REMOVE,
@@ -59,6 +60,7 @@ from ..reference_generation import (
     STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL,
     STATE_WAITING_REFERENCE_MUSIC_CHOICE,
     STATE_WAITING_REFERENCE_ORIGINAL_AUDIO_CHOICE,
+    STATE_WAITING_REFERENCE_VIDEO_COMMENT,
     generate_reference_description,
     generate_reference_video_prompt,
     is_reference_generation,
@@ -99,6 +101,7 @@ from .handlers_state_deps import (
     SCENE_MEDIA_UPGRADE_IMAGE_MODEL_BUTTON,
     SCENE_USER_REFERENCE_IMAGES_KEY,
     STATE_READY_FOR_PRODUCTION,
+    STATE_WAITING_SCENE_MEDIA,
     SyntaxFallbackPendingConfirmation,
     VideoProviderChoiceRequired,
     Update,
@@ -1130,13 +1133,16 @@ def _image_reference_target_for_substep(substep: str) -> str | None:
 
 
 def _scene_user_reference_images(scene: dict, target: str) -> list[bytes]:
-    mapping = scene.get(SCENE_USER_REFERENCE_IMAGES_KEY)
-    if not isinstance(mapping, dict):
-        return []
-    raw_items = mapping.get(str(target or "start"))
-    if not isinstance(raw_items, list):
-        return []
+    kind = str(target or "start")
     out: list[bytes] = []
+    if kind == "start" and scene.get("reference_source_image_uri"):
+        source = read_media_uri_bytes(scene["reference_source_image_uri"])
+        if source:
+            out.append(source)
+    mapping = scene.get(SCENE_USER_REFERENCE_IMAGES_KEY)
+    raw_items = mapping.get(kind) if isinstance(mapping, dict) else None
+    if not isinstance(raw_items, list):
+        return out
     for item in raw_items:
         data = _decode_b64(str(item or "").strip())
         if data:
@@ -1159,13 +1165,17 @@ def _append_scene_user_reference_image(scene: dict, target: str, image_bytes: by
         items = []
         mapping[key] = items
     items.append(_encode_b64(image_bytes))
-    return len(items)
+    return _scene_user_reference_count(scene, key)
 
 
 def _clear_scene_user_reference_images(scene: dict, target: str) -> None:
     mapping = scene.get(SCENE_USER_REFERENCE_IMAGES_KEY)
     if isinstance(mapping, dict):
         mapping["end" if target == "end" else "start"] = []
+    if target == "start" and scene.pop("reference_source_image_uri", None):
+        meta = scene.get("prompt_meta_json")
+        if isinstance(meta, dict):
+            meta.pop("reference_source_image_uri", None)
 
 
 def scene_media_reference_images_pending(session: dict) -> bool:
@@ -2408,7 +2418,10 @@ def _scene_generation_phrase_notice_text(
         "video": "видео",
     }
     label = target_labels.get(str(target or "").strip().lower(), "сцены")
-    phrase = _scene_generation_phrase(scene, language=language)
+    if is_reference_generation(scene):
+        phrase = _scene_speech_for_language_or_prompt(scene, language or "ru")
+    else:
+        phrase = _scene_generation_phrase(scene, language=language)
     lines = [f"🎙 Фраза для генерации {label}:"]
     lines.append(f"«{phrase}»" if phrase else "Без озвучки.")
 
@@ -5531,6 +5544,21 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
 
     Prompt edits (`ПРОМПТ`/`ФИДБЕК`) must not alter spoken phrase.
     """
+    if is_reference_generation(scene):
+        # Older reference prompts have a trailing cooking/voice policy block.
+        # Keep the authored shot and any explicit dialogue, including ambient audio.
+        base = re.split(
+            r"\s+(?:voice_identity_continuity\s*:|all spoken phrases and voiceover are in \w+ language only\b)",
+            prompt,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        if base != prompt:
+            base = re.sub(r"^\s*lang\s*[:=]\s*[a-z]{2}\s+", "", base, flags=re.IGNORECASE)
+        speech = _scene_speech_for_language(scene, language)
+        if speech and speech != _speech_from_video_prompt(base):
+            return _sync_scene_text_into_video_prompt(base, speech)
+        return base.strip()
     if _is_speechless_video_scene(scene):
         return _compose_speechless_video_prompt(scene, language, prompt)
     prompt_dialogue = _manual_dialogue_from_video_prompt(prompt)
@@ -6415,6 +6443,8 @@ async def _apply_scene_video_feedback(
     speechless = _is_speechless_video_scene(scene, session)
     updated_duration = _apply_video_duration_feedback(scene, feedback_text, speechless=speechless)
     current = _scene_video_prompt_for_language(scene, lang)
+    if is_reference_generation(scene):
+        current = _compose_locked_video_prompt(scene, lang, current)
     try:
         rewritten = await _call_with_503_retries(
             update,
@@ -6845,7 +6875,7 @@ async def _scene_media_start_ok(
     from .handlers_media_scene import story_match_reference
 
     match_reference = await story_match_reference(session, scene, idx)
-    raw_mode = bool(scene.get(START_PROMPT_RAW_MODE_KEY))
+    raw_mode = is_reference_generation(session) or bool(scene.get(START_PROMPT_RAW_MODE_KEY))
     silence_mode = str(session.get("generation_mode") or "").strip().lower() == "silence"
     if raw_mode:
         prompt = str(base_prompt or "").strip()
@@ -7492,6 +7522,67 @@ async def _review_titles_after_start_frame_approval(update: Update, session: dic
     return await _maybe_ask_title_on_first_frame(update, session)
 
 
+async def _ask_reference_video_comment(update: Update) -> None:
+    await _reply_text_with_optional_markup(
+        update,
+        "Кадр утверждён. Пришлите отдельный комментарий для видео. Опишите движение и звук. "
+        "Если хотите, чтобы я составила промпт по кадру, нажмите «Без комментария».",
+        reply_markup=ReplyKeyboardMarkup(
+            [[REFERENCE_NO_COMMENT], [NAV_BUTTON_PREVIOUS_STEP]], resize_keyboard=True,
+        ),
+    )
+
+
+async def handle_reference_video_comment_state(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    chat_id: int,
+    session: dict,
+    text: str,
+) -> None:
+    comment = text.strip()
+    if not comment or comment.casefold() in {"ок", "ok", "okay", "approve"}:
+        await _ask_reference_video_comment(update)
+        return
+    scenes, idx = _scene_media_context(session)
+    scene = scenes[idx] if scenes and 0 <= idx < len(scenes) else None
+    frame_bytes = selected_image_bytes_for_video(scene, kind="start") if scene else None
+    if not frame_bytes:
+        session["state"] = STATE_WAITING_SCENE_MEDIA
+        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_START
+        await _safe_reply_text(update.message, "Не вижу утверждённый кадр. Сначала утвердите изображение.")
+        await _send_next_scene_media_step(update, session)
+        return
+    video_prompt = comment
+    if comment.casefold() == REFERENCE_NO_COMMENT.casefold():
+        try:
+            await reply_text_without_keyboard(update.message, "Составляю промпт видео по утверждённому кадру.")
+            video_prompt = await _call_with_503_retries(
+                update, context, chat_id, "generate_reference_video_prompt",
+                lambda: asyncio.to_thread(
+                    generate_reference_video_prompt, frame_bytes, characters=scene.get("characters"),
+                ),
+            )
+            if not video_prompt:
+                raise RuntimeError("модель вернула пустой промпт")
+        except ServiceUnavailableRetriesExhaustedError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        except Exception as exc:
+            logger.exception("reference video prompt generation failed")
+            await update.message.reply_text(f"Ошибка генерации промпта видео: {_user_error_message(exc)}")
+            return
+    _set_scene_video_prompt_for_language(scene, "ru", video_prompt)
+    _invalidate_scene_language_video(scene, "ru")
+    scene["video_prompt_current_language"] = "ru"
+    session["state"] = STATE_WAITING_SCENE_MEDIA
+    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
+    _promote_draft_repair_frame_stage_to_video(session, scene, idx)
+    if not await _review_titles_after_start_frame_approval(update, session, scene):
+        await _send_next_scene_media_step(update, session)
+
+
 async def _scene_media_start_image_approval_step(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -7538,40 +7629,12 @@ async def _scene_media_start_image_approval_step(
             approved = mark_image_candidate_approved(scene, str(selected.get("candidate_id") or ""))
             _persist_image_state_best_effort(approved)
         if is_reference_generation(session):
-            frame_bytes = selected_image_bytes_for_video(scene, kind="start")
-            if not frame_bytes:
+            if not selected_image_bytes_for_video(scene, kind="start"):
                 await update.message.reply_text("Не вижу утверждённый кадр для video prompt. Сначала утвердите изображение.")
                 return True
-            try:
-                await reply_text_without_keyboard(
-                    update.message,
-                    "Кадр утверждён. Генерирую video prompt по готовому изображению.",
-                )
-                video_prompt = await _call_with_503_retries(
-                    update,
-                    context,
-                    chat_id,
-                    "generate_reference_video_prompt",
-                    lambda: asyncio.to_thread(
-                        generate_reference_video_prompt,
-                        frame_bytes,
-                        image_prompt=str(scene.get("start_frame_prompt") or ""),
-                        comment=str(session.get(REFERENCE_COMMENT_SESSION_KEY) or ""),
-                        characters=[str(key) for key in scene.get("characters") or []],
-                    ),
-                )
-                if not str(video_prompt or "").strip():
-                    raise RuntimeError("модель вернула пустой video prompt")
-            except ServiceUnavailableRetriesExhaustedError as exc:
-                await update.message.reply_text(str(exc))
-                return True
-            except Exception as exc:
-                logger.exception("reference video prompt generation failed")
-                await update.message.reply_text(f"Ошибка генерации video prompt: {_user_error_message(exc)}")
-                return True
-            scene["video_prompt"] = str(video_prompt).strip()
-            scene["video_prompt_by_lang"] = {"ru": str(video_prompt).strip()}
-            scene["video_prompt_current_language"] = "ru"
+            session["state"] = STATE_WAITING_REFERENCE_VIDEO_COMMENT
+            await _ask_reference_video_comment(update)
+            return True
         next_substep = (
             SCENE_MEDIA_SUBSTEP_END if _scene_needs_end_frame_step(scene) else SCENE_MEDIA_SUBSTEP_VIDEO
         )
@@ -8401,7 +8464,8 @@ async def _scene_media_video_ok(
         if language == "en" and isinstance(budget_meta, dict) and str(budget_meta.get("status") or "") == "prompt_tempo_boost":
             prompt_local = _boost_scene_prompt_delivery(prompt_local, language)
         prompt_local = _ensure_advertising_product_video_lock(scene, prompt_local)
-        prompt_local = _force_video_prompt_aspect_ratio(prompt_local, aspect_ratio)
+        if not is_reference_generation(scene):
+            prompt_local = _force_video_prompt_aspect_ratio(prompt_local, aspect_ratio)
         prompt_local = kling_scene_motion_prompt(scene, language, prompt_local, provider=syntax_provider)
         _set_scene_video_prompt_for_language(scene, language, prompt_local)
         prompts_by_language[language] = prompt_local

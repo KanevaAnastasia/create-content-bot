@@ -7,10 +7,10 @@ from app.project_modes import project_mode_rows
 from app import reference_generation as reference
 
 
-def test_reference_mode_appears_in_grandma_and_discipline_menus():
+def test_reference_mode_appears_in_all_project_menus():
     assert ["По референсу"] in project_mode_rows("grandma_kitchen")
     assert ["По референсу"] in project_mode_rows("discipline")
-    assert ["По референсу"] not in project_mode_rows("other")
+    assert ["По референсу"] in project_mode_rows("other")
 
 
 def test_reference_mode_selection_waits_for_image_and_skips_series():
@@ -40,9 +40,10 @@ def test_reference_mode_selection_waits_for_image_and_skips_series():
     start.SESSIONS.pop(918273, None)
 
 
-def test_reference_mode_is_rejected_in_unrelated_projects():
+def test_reference_mode_can_be_started_in_other_projects(monkeypatch):
     from app.handlers import handlers_state_start as start
 
+    monkeypatch.setattr(start, "SESSIONS", {})
     message = SimpleNamespace(reply_text=AsyncMock())
     session = {start._PROJECT_KEY_SESSION: "other", "generation_mode": "story"}
 
@@ -56,8 +57,9 @@ def test_reference_mode_is_rejected_in_unrelated_projects():
         )
     )
 
-    assert session["generation_mode"] == "story"
-    assert "Дисциплина" in message.reply_text.await_args.args[0]
+    assert session["generation_mode"] == "reference"
+    assert session["selected_project_key"] == "other"
+    assert session["state"] == reference.STATE_WAITING_REFERENCE_IMAGE
 
 
 def test_discipline_reference_scene_uses_only_approved_vasily(tmp_path, monkeypatch):
@@ -94,9 +96,11 @@ def test_discipline_reference_scene_uses_only_approved_vasily(tmp_path, monkeypa
     assert append_veo3_video_framing_constraints(motion, restored) == motion
 
 
-def test_discipline_photo_with_caption_skips_grandma_cast_selection(monkeypatch):
+def test_discipline_photo_with_caption_skips_grandma_cast_selection(monkeypatch, tmp_path):
     from app.handlers import handlers_state_scene as handler
+    from app.media_file_store import read_media_uri_bytes
 
+    monkeypatch.setenv("SCENE_MEDIA_ARTIFACTS_DIR", str(tmp_path))
     chat_id = 918275
     session = {"state": reference.STATE_WAITING_REFERENCE_IMAGE, "selected_project_key": "discipline"}
     monkeypatch.setitem(handler.SESSIONS, chat_id, session)
@@ -107,7 +111,7 @@ def test_discipline_photo_with_caption_skips_grandma_cast_selection(monkeypatch)
                              message=SimpleNamespace(caption="Вася на сцене", reply_text=AsyncMock()))
     asyncio.run(handler.on_photo(update, None))
     start.assert_awaited_once_with(update, None, chat_id=chat_id, session=session, comment="Вася на сцене")
-    assert session[reference.REFERENCE_SOURCE_IMAGE_SESSION_KEY] == b"reference"
+    assert read_media_uri_bytes(session[reference.REFERENCE_SOURCE_IMAGE_SESSION_KEY]) == b"reference"
 
 
 def test_reference_extra_characters_parse_multiple_known_names():
@@ -142,6 +146,26 @@ def test_build_reference_scene_is_one_vertical_veo_scene_with_user_reference():
     assert scene["scene_user_reference_images_by_kind"]["start"] == ["cmVmZXJlbmNlLWltYWdl"]
 
 
+def test_other_projects_keep_the_composition_reference_after_restore(tmp_path):
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+    from app.handlers.handlers_media_scene import _resolve_scene_references
+    from app.handlers.handlers_state_media import _scene_user_reference_images
+
+    image = tmp_path / "source.png"
+    image.write_bytes(b"reference")
+    scene = reference.build_reference_scene(
+        source_image=b"reference", image_prompt="Бабушка на исходном кадре.", project_key="other",
+        source_image_uri=image.as_uri(),
+    )
+    saved = _scene_prompt_payload(scene)
+    restored = {}
+    merge_scene_prompt_payload(restored, saved)
+
+    assert scene["characters"] == restored["characters"] == []
+    assert _resolve_scene_references(restored) == {}
+    assert _scene_user_reference_images(restored, "start") == [b"reference"]
+
+
 def test_reference_image_prompt_uses_visual_input_and_comment(monkeypatch):
     captured = {}
 
@@ -174,15 +198,72 @@ def test_reference_video_prompt_uses_approved_frame(monkeypatch):
 
     result = reference.generate_reference_video_prompt(
         b"approved-frame",
-        image_prompt="Approved image prompt",
-        comment="Кот смотрит на корзину",
         characters=["grandma", "cat"],
     )
 
     assert result == "One continuous Veo shot."
     assert captured["images"] == [b"approved-frame"]
     assert "8-second 9:16" in captured["prompt"]
-    assert "Approved image prompt" in captured["prompt"]
+    assert "CAST:" in captured["prompt"]
+
+
+def test_legacy_reference_video_prompt_drops_automatic_voice_and_lip_sync():
+    from app.handlers.handlers_state_media import _compose_locked_video_prompt
+    from app.pipeline import VEO3_FAST_VIDEO_FRAMING_RULE, VOICE_CONTINUITY_RULE
+
+    scene = {"generation_mode": "reference", "model": "veo3_fast", "duration_sec": 8}
+    action = "Grandma knits. Audio is limited to needles and a faint TV hum."
+    old_prompt = (
+        f"lang:ru {action} {VOICE_CONTINUITY_RULE} {VEO3_FAST_VIDEO_FRAMING_RULE} "
+        "all spoken phrases and voiceover are in Russian language only. "
+        "voice_lock_full_grandma: Russian voice."
+    )
+
+    prompt = _compose_locked_video_prompt(scene, "ru", old_prompt)
+    assert prompt == action
+    assert scene["duration_sec"] == 8
+    assert _compose_locked_video_prompt(scene, "ru", prompt) == prompt
+
+
+def test_reference_launch_passes_the_comment_to_veo_with_audio(monkeypatch):
+    from app.handlers import handlers_state_media as media
+    from app.scene_media_candidates import register_image_candidate
+
+    comment = "Бабушка вяжет.\nСлышны спицы, огонь и тихий гул телевизора."
+    scene = reference.build_reference_scene(source_image=b"reference", image_prompt=comment)
+    scene["video_prompt_by_lang"] = {"ru": comment}
+    register_image_candidate(scene, kind="start", image_bytes=b"frame")
+    session = {"generation_mode": "reference", "target_languages": ["ru"]}
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    generate = AsyncMock(return_value=b"rendered-video")
+    monkeypatch.setattr(media, "_generate_video_bytes_with_high_load_retry", generate)
+    monkeypatch.setattr(media, "_deliver_scene_video_result", AsyncMock())
+    monkeypatch.setattr(media, "_maybe_shorten_scene_speech_for_video_budget", AsyncMock(return_value=False))
+
+    asyncio.run(media._scene_media_video_ok(update, session=session, scene=scene, idx=0, total=1))
+
+    generate.assert_awaited_once()
+    request = generate.await_args.kwargs
+    assert request["prompt"] == comment
+    assert request["syntax_provider"] == "veo"
+    assert request["duration_sec"] == 8
+    assert request["audio_enabled"] is True
+    assert request["start_image"] == b"frame"
+
+
+def test_reference_policy_rewrite_preserves_audio_from_the_prompt(monkeypatch):
+    from app.handlers import handlers_media_core
+
+    current = "Grandma knits. Audio is limited to needles and fire crackle."
+    generate = Mock(return_value=current)
+    monkeypatch.setattr(handlers_media_core, "gemini_generate_sync", generate)
+    scene = {"generation_mode": "reference", "video_prompt": current}
+
+    rewritten = asyncio.run(handlers_media_core._regenerate_video_prompt_from_error(scene, "provider error"))
+
+    assert rewritten == current
+    assert current in generate.call_args.args[0]
+    assert "voice_lock_full" not in generate.call_args.args[0]
 
 
 def test_reference_description_is_cleaned_but_not_mechanically_truncated(monkeypatch):
@@ -215,7 +296,8 @@ def test_reference_description_repairs_multiple_sentences(monkeypatch):
     assert result == "Бабушка открывает корзину, пока Тимоша заглядывает внутрь."
 
 
-def test_start_image_approval_generates_reference_video_prompt_after_frame_approval(monkeypatch):
+def test_start_image_approval_collects_separate_video_comment(monkeypatch):
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
     from app.handlers import handlers_state_media as media
     from app.scene_media_candidates import register_image_candidate
 
@@ -239,7 +321,8 @@ def test_start_image_approval_generates_reference_video_prompt_after_frame_appro
         return await factory()
 
     monkeypatch.setattr(media, "_call_with_503_retries", call_retries)
-    monkeypatch.setattr(media, "generate_reference_video_prompt", lambda *args, **kwargs: "Veo prompt")
+    gemini = Mock(side_effect=AssertionError("A supplied video comment needs no model call"))
+    monkeypatch.setattr(reference, "gemini_generate_sync", gemini)
     monkeypatch.setattr(media, "_persist_image_state_best_effort", lambda *args, **kwargs: None)
     monkeypatch.setattr(media, "_refresh_image_candidates_from_storage", lambda *args, **kwargs: False)
     monkeypatch.setattr(media, "_review_titles_after_start_frame_approval", AsyncMock(return_value=False))
@@ -258,9 +341,20 @@ def test_start_image_approval_generates_reference_video_prompt_after_frame_appro
         )
     )
 
-    assert scene["video_prompt"] == "Veo prompt"
-    assert scene["video_prompt_by_lang"] == {"ru": "Veo prompt"}
+    assert session["state"] == reference.STATE_WAITING_REFERENCE_VIDEO_COMMENT
+    assert scene["video_prompt"] == ""
+
+    comment = "Полсекунды тишины, затем щелчки спиц.\nГолоса отсутствуют."
+    asyncio.run(media.handle_reference_video_comment_state(update, None, chat_id=1, session=session, text=comment))
+
+    assert scene["start_frame_prompt"] == "Кадр по референсу"
+    assert scene["video_prompt_by_lang"] == {"ru": comment}
+    assert session["state"] == "waiting_scene_media"
     assert session["scene_media_substep"] == "video_prompt"
+    gemini.assert_not_called()
+    restored = {}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(scene))
+    assert media._video_regeneration_requested(restored, "ru")
 
 
 def test_reference_finish_stops_before_final_build_and_requests_original_audio_choice(monkeypatch):

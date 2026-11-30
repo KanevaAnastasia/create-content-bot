@@ -11,8 +11,8 @@ def project_mode_rows(project_key=None):
                 [LABELS[FLOW], LABELS[BOSS]], [LABELS[TWO_LIVES], LABELS[ARCHIVE]], [LABELS[LEARNING], LABELS[LITERARY]],
                 [LABELS[FORK], LABELS[EXPERIMENT]], ["По референсу"], ["Очередь Дисциплины"],
                 ["Визуализация"], ["Копия"], ["Реклама"]]
-    rows = [["Обычный", "Совет"], ["По референсу"]] if project == "grandma_kitchen" else [["Обычный"]]
-    return rows + [["Silence"], ["Длинный"], ["Копия"], ["История"], ["Визуализация"], ["Реклама"]]
+    rows = [["Обычный", "Совет"]] if project == "grandma_kitchen" else [["Обычный"]]
+    return rows + [["По референсу"], ["Silence"], ["Длинный"], ["Копия"], ["История"], ["Визуализация"], ["Реклама"]]
 
 
 def project_mode_labels(project_key=None):

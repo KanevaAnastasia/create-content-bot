@@ -106,7 +106,9 @@ def is_reference_generation(value: Any) -> bool:
 
 
 def uses_project_cast_for_reference(scene: dict[str, Any]) -> bool:
-    return is_reference_generation(scene) and bool(scene.get("story_required_reference_ids"))
+    return is_reference_generation(scene) and (
+        scene.get("characters") == [] or bool(scene.get("story_required_reference_ids"))
+    )
 
 
 def target_languages_for_generation_mode(value: Any, default: list[str]) -> list[str]:
