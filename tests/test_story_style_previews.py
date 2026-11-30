@@ -1,4 +1,5 @@
 import asyncio
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -77,3 +78,25 @@ def test_numbered_choice_enters_existing_generation_flow(monkeypatch):
         update,None,chat_id=1,session=session,text='12. Пастельные мелки'))
     assert session[start.STORY_VISUAL_STYLE_SESSION_KEY]=='oil_pastel'
     proceed.assert_awaited_once()
+
+
+def test_discipline_groups_examples_without_changing_menu_numbers(monkeypatch, tmp_path):
+    scene_dir = tmp_path / "scenes"
+    scene_dir.mkdir()
+    session = {"selected_project_key": "discipline", "discipline_narrative_mode": "lives_archive"}
+    entries = previews.page_items(session)
+    for _, key, _ in entries:
+        Image.new("RGB", (180, 100), "teal").save(scene_dir / (key + ".jpg"))
+    Image.new("RGB", (180, 100), "orange").save(scene_dir / "primary.jpg")
+    monkeypatch.setattr(previews, "DISCIPLINE_SCENE_DIR", scene_dir)
+    message = SimpleNamespace(reply_photo=AsyncMock())
+    assert asyncio.run(previews.send_story_style_previews(message, session))
+    calls = message.reply_photo.await_args_list
+    assert len(calls) == 3
+    expected_labels = [previews.choice_label(number, style) for number, _, style in entries] + ["Основной"]
+    for index, call in enumerate(calls):
+        with Image.open(BytesIO(call.kwargs["photo"])) as board:
+            assert board.format == "JPEG"
+            assert board.width >= 1000
+        assert call.kwargs["caption"].splitlines() == expected_labels[index * 4:(index + 1) * 4]
+    assert previews.resolve_choice("9", session) == "Кукольная миниатюра"
