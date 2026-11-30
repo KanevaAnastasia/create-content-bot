@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -320,6 +321,41 @@ def test_save_session_syncs_existing_run_scene_plan_revision(monkeypatch):
     assert revisions
     assert revisions[0].old_text == "Старая первая фраза"
     assert revisions[0].new_text == "Не знаете куда девать яблоки? Присаживайтесь, будем делать пастилу!"
+
+
+def test_queue_rebuilds_a_successful_variant_when_the_approved_take_changes(monkeypatch):
+    from app.final_build_queue import queue_final_builds_for_session
+
+    _install_sqlite(monkeypatch)
+    scene = {"scene": 1, "text": "Реплика", "duration_sec": 6}
+    session = {"production": {"json_plan": [scene]}}
+    original = register_video_candidate(scene, language="ru", video_bytes=b"original")
+    mark_video_candidate_approved(scene, "ru", original["candidate_id"])
+
+    def queue():
+        return queue_final_builds_for_session(711, session, [scene], variants=["clean"], kick_worker=False)
+
+    first = queue()
+
+    def mark_rendered():
+        with db.SessionLocal() as database:
+            status = database.query(GenerationArtifact).filter_by(artifact_type="final_build_status").one()
+            status.payload_json = {**status.payload_json, "status": "success", "artifact_id": str(uuid.uuid4())}
+            database.commit()
+
+    mark_rendered()
+    assert queue()["statuses"]["ru"]["clean"] == "success"
+
+    replacement = register_video_candidate(scene, language="ru", video_bytes=b"replacement")
+    mark_video_candidate_approved(scene, "ru", replacement["candidate_id"])
+    assert queue()["statuses"]["ru"]["clean"] == "pending"
+    with db.SessionLocal() as database:
+        status = database.query(GenerationArtifact).filter_by(artifact_type="final_build_status").one()
+        assert str(status.run_id) == first["run_id"]
+        assert "artifact_id" not in status.payload_json
+    mark_rendered()
+    replacement["generation_params_json"]["media_revision"] = "replacement-by-admin"
+    assert queue()["statuses"]["ru"]["clean"] == "pending"
 
 
 def test_shortened_plan_survives_queue_reload_and_expansion(monkeypatch):
@@ -1218,6 +1254,17 @@ def test_final_video_delivery_sends_cloud_copy_for_large_file(monkeypatch, tmp_p
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
     monkeypatch.setattr("app.final_video_delivery._prepare_telegram_delivery_file", _fake_prepare)
     monkeypatch.setattr("app.final_video_delivery._send_video_file", _fake_send)
+    monkeypatch.setattr("app.final_video_delivery._trigger_final_social_descriptions_if_ready", lambda *_: None)
+
+    def reject_changed_approval():
+        assert delivery_path.read_bytes() == b"small"
+        raise RuntimeError("changed approval")
+
+    with pytest.raises(RuntimeError, match="changed approval"):
+        deliver_final_artifact_to_telegram(run_id, artifact_id, before_send=reject_changed_approval)
+    with db.SessionLocal() as check_db:
+        artifact = check_db.get(GenerationArtifact, uuid.UUID(artifact_id))
+        assert "telegram_delivery" not in artifact.payload_json
 
     delivery = deliver_final_artifact_to_telegram(run_id, artifact_id)
 

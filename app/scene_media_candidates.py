@@ -15,6 +15,8 @@ DEFAULT_VEO_SCENE_VIDEO_SPEED_COEF = 1.1
 SCENE_MEDIA_MESSAGE_INDEX_KEY = "scene_media_message_index"
 CYRILLIC_CHAR_RE = re.compile(r"[А-Яа-яЁё]")
 VIDEO_APPROVED_AT_KEY = "approved_at"
+STORY_VISUAL_ALIAS_OF_KEY = "story_visual_alias_of"
+VIDEO_MEDIA_REVISION_KEY = "media_revision"
 
 
 def _utc_now_iso() -> str:
@@ -234,10 +236,17 @@ def resolve_latest_approved_scene_video_for_final_build(
     mapping = _ensure_video_candidates(scene)
     bucket = mapping.get(lang)
     candidates = [item for item in bucket if isinstance(item, dict)] if isinstance(bucket, list) else []
+    story_source = (
+        resolve_latest_approved_scene_video_for_final_build(scene, "ru")
+        if lang != "ru" and str(scene.get("generation_mode") or "").strip().lower() == "story"
+        else None
+    )
     approved = [
         item
         for item in candidates
-        if bool(item.get("approved_for_production")) and _candidate_matches_final_build_language(item, lang)
+        if bool(item.get("approved_for_production"))
+        and _candidate_matches_final_build_language(item, lang)
+        and not story_visual_alias_source_id(item)
     ]
     if approved:
         return most_recent_video_approval(approved)
@@ -245,20 +254,23 @@ def resolve_latest_approved_scene_video_for_final_build(
     # Localized final builds add their own narration and subtitles, so an EN
     # track must reuse the approved visual instead of requiring a duplicate
     # paid video generation for every scene.
-    if lang != "ru" and str(scene.get("generation_mode") or "").strip().lower() == "story":
-        ru_candidates = [
-            item
-            for item in mapping.get("ru") or []
-            if isinstance(item, dict)
-            and bool(item.get("approved_for_production"))
-            and _candidate_matches_final_build_language(item, "ru")
-        ]
-        if ru_candidates:
-            return most_recent_video_approval(ru_candidates)
+    if story_source is not None:
+        return story_source
     legacy = legacy_video_candidate(scene, lang)
     if legacy is not None and bool(legacy.get("approved_for_production")):
         return legacy
     return None
+
+
+def story_visual_alias_source_id(candidate: dict[str, Any]) -> str:
+    params = candidate.get("generation_params_json")
+    persisted = params.get(STORY_VISUAL_ALIAS_OF_KEY) if isinstance(params, dict) else None
+    return str(persisted or candidate.get(STORY_VISUAL_ALIAS_OF_KEY) or "")
+
+
+def video_candidate_media_revision(candidate: dict[str, Any]) -> str:
+    params = candidate.get("generation_params_json")
+    return str(params.get(VIDEO_MEDIA_REVISION_KEY) or "") if isinstance(params, dict) else ""
 
 
 def most_recent_video_approval(candidates: list[dict[str, Any]]) -> dict[str, Any]:
@@ -271,6 +283,24 @@ def most_recent_video_approval(candidates: list[dict[str, Any]]) -> dict[str, An
         if approved_at and approved_at >= latest_at:
             selected, latest_at = candidate, approved_at
     return selected
+
+
+def approved_scene_video_cut(scenes: list[dict[str, Any]], language: str) -> list[list[str | float]]:
+    """Stable ordered selection shared by the bot session and persisted render plan."""
+    cut: list[list[str | float]] = []
+    for scene in scenes:
+        candidate = resolve_latest_approved_scene_video_for_final_build(scene, language)
+        if not candidate or not candidate.get("candidate_id"):
+            return []
+        entry = [
+            str(candidate["candidate_id"]),
+            parse_speed_coef(candidate.get("speed_coef")) or default_scene_video_speed_coef(scene),
+        ]
+        revision = video_candidate_media_revision(candidate)
+        if revision:
+            entry.append(revision)
+        cut.append(entry)
+    return cut
 
 
 def scene_has_narration(scene: dict[str, Any]) -> bool:

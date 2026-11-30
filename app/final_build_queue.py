@@ -14,6 +14,7 @@ from .db import SessionLocal
 from .generation_store import ensure_generation_run_for_session
 from .models import ChatSession, GenerationArtifact, GenerationRun
 from .post_production import production_languages_for_scenes
+from .scene_media_candidates import approved_scene_video_cut
 from .session_store import _chat_session_cache_payload, _serialize_value, persist_dialogue_snapshot
 
 
@@ -126,6 +127,7 @@ def _upsert_final_build_status(
     language: str,
     variant: str,
     advance_series_after_success: bool,
+    scene_cut: list[list[str | float]],
 ) -> str:
     now = datetime.now(timezone.utc)
     uri = _final_build_status_uri(str(run_id), language, variant)
@@ -145,7 +147,10 @@ def _upsert_final_build_status(
             .first()
         )
         payload = dict(row.payload_json) if row is not None and isinstance(row.payload_json, dict) else {}
-        if str(payload.get("status") or "").strip().lower() in FINAL_BUILD_DONE_STATUSES:
+        if (
+            str(payload.get("status") or "").strip().lower() in FINAL_BUILD_DONE_STATUSES
+            and (not scene_cut or payload.get("approved_scene_video_cut") == scene_cut)
+        ):
             return str(payload.get("status") or "success")
         if (
             str(payload.get("status") or "").strip().lower() in FINAL_BUILD_ACTIVE_STATUSES
@@ -162,6 +167,7 @@ def _upsert_final_build_status(
                 "enqueued_at": now.isoformat(),
                 "progress": _queue_progress_payload(),
                 "advance_series_after_success": advance_series_after_success,
+                "approved_scene_video_cut": scene_cut,
             }
         )
         for key in ("started_at", "finished_at", "heartbeat_at", "worker_id", "artifact_id"):
@@ -258,6 +264,7 @@ def queue_final_builds_for_session(
 
     statuses: dict[str, dict[str, str]] = {}
     for language in normalized_languages:
+        scene_cut = approved_scene_video_cut(scenes, language)
         statuses[language] = {}
         for variant in requested_variants:
             statuses[language][variant] = _upsert_final_build_status(
@@ -265,6 +272,7 @@ def queue_final_builds_for_session(
                 language=language,
                 variant=variant,
                 advance_series_after_success=advance_series_after_success,
+                scene_cut=scene_cut,
             )
 
     if kick_worker:

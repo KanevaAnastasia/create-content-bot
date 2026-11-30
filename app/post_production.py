@@ -33,6 +33,7 @@ from .scene_media_candidates import (
     parse_speed_coef,
     resolve_latest_approved_scene_video_for_final_build,
     video_candidate_bytes,
+    video_candidate_media_revision,
 )
 
 logger = logging.getLogger("bot.video")
@@ -465,6 +466,7 @@ def selected_scene_video_fingerprint_for_language(scenes: list[dict[str, Any]], 
         candidate = resolve_latest_approved_scene_video_for_final_build(scene, lang)
         if candidate is None:
             continue
+        media_revision = video_candidate_media_revision(candidate)
         selected.append(
             {
                 "scene_index": scene_index,
@@ -478,6 +480,7 @@ def selected_scene_video_fingerprint_for_language(scenes: list[dict[str, Any]], 
                 "duration_sec": scene.get("duration_sec"),
                 "timeline_duration_sec": scene.get("timeline_duration_sec"),
                 "timeline_duration_by_lang": scene.get("timeline_duration_by_lang"),
+                **({"media_revision": media_revision} if media_revision else {}),
                 **({MODE_KEY: FLOW} if scene.get(MODE_KEY) == FLOW else {}),
             }
         )

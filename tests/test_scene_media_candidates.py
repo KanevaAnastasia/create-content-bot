@@ -164,6 +164,21 @@ def test_story_english_final_build_reuses_approved_silent_russian_visual():
     assert resolve_latest_approved_scene_video_for_final_build(scene, "en") is russian
 
 
+def test_story_english_drops_a_mirrored_clip_after_russian_approval_changes():
+    scene = {"generation_mode": "story"}
+    first = register_video_candidate(scene, language="ru", video_bytes=b"first")
+    mark_video_candidate_approved(scene, "ru", first["candidate_id"])
+    mirror = register_video_candidate(scene, language="en", video_bytes=b"first")
+    mirror["approved_for_production"] = True
+    mirror["generation_params_json"] = {"story_visual_alias_of": first["candidate_id"]}
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "en") is first
+
+    replacement = register_video_candidate(scene, language="ru", video_bytes=b"replacement")
+    mark_video_candidate_approved(scene, "ru", replacement["candidate_id"])
+
+    assert resolve_latest_approved_scene_video_for_final_build(scene, "en") is replacement
+
+
 def test_kling_narrated_scene_can_continue_from_only_approved_previous_video():
     previous = {}
     approved = register_video_candidate(previous, language="ru", video_bytes=b"approved")

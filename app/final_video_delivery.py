@@ -10,7 +10,7 @@ import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select
 
@@ -539,6 +539,7 @@ def deliver_final_artifact_to_telegram(
     artifact_id: str | uuid.UUID,
     *,
     max_attempts: int = FINAL_DELIVERY_MAX_ATTEMPTS,
+    before_send: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Send one final artifact to the owning Telegram chat and persist delivery status."""
     token = os.getenv(TOKEN_ENV_NAME, "").strip()
@@ -595,6 +596,8 @@ def deliver_final_artifact_to_telegram(
 
     last_error = ""
     for attempt in range(attempt_count + 1, max_attempts + 1):
+        if before_send is not None:
+            before_send()
         running = _delivery_payload("running", attempt_count=attempt)
         with SessionLocal() as db:
             artifact = db.get(GenerationArtifact, artifact_uuid)

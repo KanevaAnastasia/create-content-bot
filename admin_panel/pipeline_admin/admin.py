@@ -33,7 +33,7 @@ from django.utils.dateparse import parse_datetime
 from django.utils.html import escape, format_html
 from django.utils.safestring import mark_safe
 
-from app.artifact_store import persist_post_production_artifacts
+from app.artifact_store import file_uri, persist_post_production_artifacts
 from app.db import SessionLocal
 from app.instagram_recovery import instagram_recovery_available, instagram_recovery_request
 from app.final_video_delivery import (
@@ -103,7 +103,7 @@ from app.speech_alignment import (
     GOOGLE_CLOUD_SPEECH_TIMING_SOURCE,
     align_video_speech,
 )
-from app.scene_media_candidates import resolve_latest_approved_scene_video_for_final_build
+from app.scene_media_candidates import approved_scene_video_cut, resolve_latest_approved_scene_video_for_final_build
 from app.series_store import advance_series_after_successful_render
 from app.session_store import DIALOGUE_SNAPSHOT_ARTIFACT_TYPE, restore_production_plan_from_db
 
@@ -816,6 +816,12 @@ def _run_session_for_admin_display(run: GenerationRun) -> tuple[ChatSession | No
         cached = _run_session_for_admin_render(run, include_media_blobs=False)
         run._admin_display_session_cache = cached
     return cached
+
+
+def _load_final_build_scenes(run: GenerationRun) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    _chat_session, session, production = _run_session_for_admin_render(run, include_media_blobs=False)
+    scenes = production.get("json_plan")
+    return session, production, _admin_final_build_scenes_from_page(run, scenes) if isinstance(scenes, list) else []
 
 
 def _ensure_generation_draft_for_admin_run(run: GenerationRun) -> GenerationDraft | None:
@@ -1729,6 +1735,7 @@ def _build_final_videos_for_run(
     source_upscaled_video_path: str | Path | None = None,
     source_subtitled_video_path: str | Path | None = None,
     synchronize_subtitles: bool = False,
+    expected_scene_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     chat_session, session, production = _run_session_for_admin_render(run)
     localized = _build_visualization_restore_for_run(
@@ -1757,6 +1764,8 @@ def _build_final_videos_for_run(
     if not isinstance(scenes, list) or not scenes:
         raise RuntimeError("No production scenes are available for this run.")
     scenes = _admin_final_build_scenes_from_page(run, scenes)
+    if expected_scene_fingerprint:
+        _require_current_scene_fingerprint(scenes, target_language or run.language, expected_scene_fingerprint)
 
     project_slug = _project_slug_for_admin_render(run, session)
     (
@@ -1907,6 +1916,11 @@ def _build_final_videos_for_run(
             intro_video_path_by_lang=intro_video_path_by_lang or None,
             include_background_music=not is_story_workflow,
         )
+    if expected_scene_fingerprint:
+        _session, _production, current_scenes = _load_final_build_scenes(run)
+        _require_current_scene_fingerprint(current_scenes, target_language or run.language, expected_scene_fingerprint)
+        for render in post["renders_by_language"][target_language].values():
+            render["approved_scene_fingerprint"] = expected_scene_fingerprint
     production["overlay_title_by_lang"] = overlay_title_by_lang
     ru_title = _russian_overlay_title(overlay_title_by_lang)
     if ru_title:
@@ -1990,6 +2004,7 @@ def _set_final_build_status(
         payload.pop("heartbeat_at", None)
         payload.pop("worker_id", None)
         payload.pop("artifact_id", None)
+        payload.pop("approved_scene_video_cut", None)
         payload["progress"] = _final_build_progress_payload("queued", "Queued for final_build_worker", percent=5)
     elif status == "running":
         payload.setdefault("started_at", now.isoformat())
@@ -2004,6 +2019,8 @@ def _set_final_build_status(
         payload["finished_at"] = now.isoformat()
         payload.pop("heartbeat_at", None)
         payload["progress"] = _final_build_progress_payload(status, status, percent=100)
+        if status == "failed":
+            payload.pop("artifact_id", None)
     if artifact_id:
         payload["artifact_id"] = artifact_id
     if extra_payload:
@@ -2207,16 +2224,17 @@ def _kick_final_build_worker(run_id: Any) -> bool:
     return True
 
 
-def _latest_final_artifact(run_id: Any, language: str, variant: str) -> GenerationArtifact | None:
-    return (
-        GenerationArtifact.objects.filter(
-            run_id=run_id,
-            artifact_type=f"final_{variant}",
-            language=language,
-        )
-        .order_by("-created_at")
-        .first()
+def _latest_final_artifact(
+    run_id: Any, language: str, variant: str, *, video_path: Path | None = None,
+) -> GenerationArtifact | None:
+    artifacts = GenerationArtifact.objects.filter(
+        run_id=run_id,
+        artifact_type=f"final_{variant}",
+        language=language,
     )
+    if video_path is not None:
+        artifacts = artifacts.filter(uri=file_uri(video_path))
+    return artifacts.order_by("-created_at", "-id").first()
 
 
 def _render_video_path_from_post(post: dict[str, Any], language: str, variant: str) -> Path | None:
@@ -2268,12 +2286,28 @@ def _final_artifact_matches_current_scene_videos(
 ) -> bool:
     if artifact is None:
         return False
-    payload = artifact.payload_json if isinstance(artifact.payload_json, dict) else {}
-    stored = str(payload.get("scene_video_fingerprint") or "").strip()
+    stored = _artifact_scene_fingerprint(artifact)
     if not stored:
         return False
     current = selected_scene_video_fingerprint_for_language(scenes, language)
     return bool(current) and stored == current
+
+
+def _artifact_scene_fingerprint(artifact: GenerationArtifact) -> str:
+    payload = artifact.payload_json if isinstance(artifact.payload_json, dict) else {}
+    return str(payload.get("approved_scene_fingerprint") or payload.get("scene_video_fingerprint") or "").strip()
+
+
+class FinalBuildApprovalMismatch(RuntimeError):
+    pass
+
+
+def _require_current_scene_fingerprint(scenes: list[dict[str, Any]], language: str, expected: str) -> None:
+    if selected_scene_video_fingerprint_for_language(scenes, language) != expected:
+        raise FinalBuildApprovalMismatch(
+            f"Утверждённые сцены для {language.upper()} изменились после запуска сборки. "
+            "Запустите сборку заново с текущими сценами."
+        )
 
 
 def _heartbeat_final_build_job(run: GenerationRun, language: str, variant: str, worker_id: str, stop_event: threading.Event) -> None:
@@ -2348,24 +2382,35 @@ def _run_final_build_batch(
         GenerationRun.objects.filter(id=run.id).update(status="final_render_running", is_active=True)
         requested_variants = set(normalized_variants)
         required_variants = _final_build_required_variants(normalized_variants)
-        try:
-            _chat_session, _session, reuse_production = _run_session_for_admin_render(run)
-            reuse_scenes = reuse_production.get("json_plan") if isinstance(reuse_production, dict) else None
-            reuse_scenes = (
-                _admin_final_build_scenes_from_page(run, reuse_scenes)
-                if isinstance(reuse_scenes, list)
-                else []
-            )
-        except Exception:
-            reuse_scenes = []
-            _session, reuse_production = {}, {}
+        _session, reuse_production, reuse_scenes = _load_final_build_scenes(run)
+        current_statuses = _latest_final_build_statuses(run.id)
+        scene_cut = approved_scene_video_cut(reuse_scenes, language)
+        for variant in normalized_variants:
+            queued_cut = current_statuses.get((language, variant), {}).get("approved_scene_video_cut")
+            if queued_cut and queued_cut != scene_cut:
+                raise FinalBuildApprovalMismatch(
+                    f"Сохранённые утверждения для {language.upper()} отличаются от сцен в заявке на сборку. "
+                    "Проверьте утверждения и запустите сборку заново."
+                )
+        scene_fingerprint = (
+            selected_scene_video_fingerprint_for_language(reuse_scenes, language)
+            if scene_cut and _session.get("generation_mode") != "visualization"
+            else None
+        )
+        has_candidate_history = any(scene.get("video_candidates_by_lang") for scene in reuse_scenes)
+
+        def check_current_approval() -> None:
+            if scene_fingerprint:
+                _, _, current_scenes = _load_final_build_scenes(run)
+                _require_current_scene_fingerprint(current_scenes, language, scene_fingerprint)
 
         def latest_variant_path(variant: str) -> Path | None:
             artifact = _latest_final_artifact(run.id, language, variant)
             title_source = requested_variants == {"titled_subtitled_music"} and variant == "subtitled_music"
             if reuse_scenes and artifact is not None:
-                payload = artifact.payload_json if isinstance(artifact.payload_json, dict) else {}
-                legacy_title_source = title_source and not payload.get("scene_video_fingerprint")
+                legacy_title_source = (
+                    title_source and not has_candidate_history and not _artifact_scene_fingerprint(artifact)
+                )
                 if not legacy_title_source and not _final_artifact_matches_current_scene_videos(
                     artifact, reuse_scenes, language
                 ):
@@ -2392,7 +2437,6 @@ def _run_final_build_batch(
         if not plan_variants:
             plan_variants = normalized_variants
         delivered_all = True
-        current_statuses = _latest_final_build_statuses(run.id)
         synchronize_subtitles = any(
             bool(current_statuses.get((language, variant), {}).get("synchronize_subtitles"))
             for variant in normalized_variants
@@ -2462,15 +2506,29 @@ def _run_final_build_batch(
                 source_upscaled_video_path=source_upscaled_video_path,
                 source_subtitled_video_path=source_subtitled_video_path,
                 synchronize_subtitles=(synchronize_subtitles and active_variant == "subtitled_music"),
+                expected_scene_fingerprint=scene_fingerprint,
             )
-            artifact = _latest_final_artifact(run.id, language, active_variant)
-            latest_paths[active_variant] = _render_video_path_from_post(post, language, active_variant) or latest_variant_path(active_variant)
+            output_path = _render_video_path_from_post(post, language, active_variant)
+            artifact = (
+                _latest_final_artifact(run.id, language, active_variant, video_path=output_path)
+                if output_path is not None else None
+            )
+            if artifact is None:
+                raise FinalBuildApprovalMismatch(
+                    f"Файл новой сборки {language.upper()} / {active_variant} не сохранился в артефактах."
+                )
+            check_current_approval()
+            if scene_fingerprint and _artifact_scene_fingerprint(artifact) != scene_fingerprint:
+                raise FinalBuildApprovalMismatch(
+                    f"Файл {language.upper()} / {active_variant} не подтверждён для текущих сцен."
+                )
+            latest_paths[active_variant] = output_path
             _set_final_build_status(
                 run,
                 language=language,
                 variant=active_variant,
                 status="success",
-                artifact_id=str(artifact.id) if artifact else None,
+                artifact_id=str(artifact.id),
                 extra_payload={
                     "worker_id": worker_id,
                     "batch_variants": plan_variants,
@@ -2478,10 +2536,8 @@ def _run_final_build_batch(
                     "progress": _final_build_progress_payload("success", "Final video built", percent=100),
                 },
             )
-            if artifact is None:
-                delivered_all = False
-            elif deliver:
-                delivery = deliver_final_artifact_to_telegram(run.id, artifact.id)
+            if deliver:
+                delivery = deliver_final_artifact_to_telegram(run.id, artifact.id, before_send=check_current_approval)
                 if str(delivery.get("status") or "").lower() != "sent":
                     delivered_all = False
                     _set_final_build_status(
@@ -2538,7 +2594,7 @@ def _run_final_build_batch(
                         "progress": _final_build_progress_payload("failed", "Final build failed", percent=100),
                     },
                 )
-            if deliver:
+            if deliver and not isinstance(exc, FinalBuildApprovalMismatch):
                 trigger_final_completion_followup(run.id)
         except Exception:
             pass

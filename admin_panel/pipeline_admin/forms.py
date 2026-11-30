@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -7,7 +8,7 @@ from typing import Any
 from django import forms
 
 from app.media_file_store import store_scene_candidate_media
-from app.scene_media_candidates import video_approval_params
+from app.scene_media_candidates import VIDEO_MEDIA_REVISION_KEY, video_approval_params
 
 from .models import ChatSession, GenerationRun, Scene, SceneImageCandidate, SceneVideoCandidate
 
@@ -624,19 +625,26 @@ class SceneVideoCandidateAdminForm(forms.ModelForm):
         uploaded = self.cleaned_data.get("replacement_video")
         if uploaded is not None:
             payload = uploaded.read()
+            revision = hashlib.sha256(payload).hexdigest()
+            params = obj.generation_params_json
+            obj.generation_params_json = {
+                **(params if isinstance(params, dict) else {}),
+                VIDEO_MEDIA_REVISION_KEY: revision,
+            }
+            obj.mime_type = str(getattr(uploaded, "content_type", "") or "video/mp4")
+            obj.byte_size = len(payload)
             if getattr(obj, "scene_id", None) and _scene_run_id(obj):
                 obj.video_blob = None
                 obj.media_uri = store_scene_candidate_media(
                     run_id=_scene_run_id(obj),
                     scene_id=obj.scene_id,
-                    candidate_id=obj.candidate_id,
+                    candidate_id=f"{obj.candidate_id}-{revision}",
                     data=payload,
                     extension="mp4",
                 )
-                obj.mime_type = str(getattr(uploaded, "content_type", "") or "video/mp4")
-                obj.byte_size = len(payload)
             else:
                 obj.video_blob = payload
+                obj.media_uri = None
         if commit:
             obj.save()
         return obj

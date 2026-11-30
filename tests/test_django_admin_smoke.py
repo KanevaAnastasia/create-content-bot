@@ -3224,6 +3224,7 @@ def test_django_admin_video_candidate_form_replaces_blob():
     assert saved.approved_for_production is True
     assert saved.speed_coef == 1.1
     assert saved.generation_params_json["approved_at"]
+    assert saved.generation_params_json["media_revision"]
 
 
 @pytest.mark.parametrize("stale_scene_videos", [False, True])
@@ -3247,9 +3248,11 @@ def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monke
                               filter=lambda **_: SimpleNamespace(update=lambda **kw: updates.append(kw)))
     monkeypatch.setattr(module.GenerationRun, "objects", manager)
     monkeypatch.setattr(module, "close_old_connections", lambda: None)
-    monkeypatch.setattr(module, "_run_session_for_admin_render", lambda _: (None, {}, {"json_plan": [{"text": "edited"}]}))
+    monkeypatch.setattr(module, "_run_session_for_admin_render", lambda *_a, **_kw: (
+        None, {}, {"json_plan": [{"text": "edited"}]}
+    ))
     monkeypatch.setattr(module, "_admin_final_build_scenes_from_page", lambda _run, scenes: scenes)
-    monkeypatch.setattr(module, "_latest_final_artifact", lambda *_: artifact)
+    monkeypatch.setattr(module, "_latest_final_artifact", lambda *_a, **_kw: artifact)
     monkeypatch.setattr(module, "_artifact_local_path", lambda _: source)
     monkeypatch.setattr(module, "_final_artifact_matches_current_scene_videos", lambda *_: False)
     monkeypatch.setattr(module, "_latest_final_build_statuses", lambda _: {})
@@ -3260,7 +3263,7 @@ def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monke
         builds.append(kwargs)
         return {}
     monkeypatch.setattr(module, "_build_final_videos_for_run", build)
-    monkeypatch.setattr(module, "_render_video_path_from_post", lambda *_: str(source))
+    monkeypatch.setattr(module, "_render_video_path_from_post", lambda *_: source)
     def forbidden(*_a, **_kw):
         raise AssertionError("Local rebuild must not send or advance the series")
     monkeypatch.setattr(module, "deliver_final_artifact_to_telegram", forbidden)
@@ -3277,6 +3280,63 @@ def test_title_worker_reuses_saved_subtitles_and_local_build_sends_nothing(monke
     assert builds[0]["source_subtitled_video_path"] == source
     assert statuses[-1]["status"] == "success"
     assert updates[-1]["status"] == "final_videos_built"
+
+
+@pytest.mark.parametrize("change_at", ["before_render", "during_render", "during_upload_preparation", None])
+def test_final_worker_checks_approved_cut_before_render_and_delivery(monkeypatch, tmp_path, change_at):
+    admin_dir = Path(__file__).resolve().parents[1] / "admin_panel"
+    sys.path.insert(0, str(admin_dir))
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
+    import django
+    django.setup()
+    import pipeline_admin.admin as module
+
+    source = tmp_path / "final.mp4"
+    source.write_bytes(b"render")
+    run = SimpleNamespace(id=uuid.uuid4())
+    artifact = SimpleNamespace(id=uuid.uuid4(), payload_json={})
+    candidate = {"candidate_id": "original", "approved_for_production": True, "speed_coef": 1.0}
+    scene = {"scene": 1, "duration_sec": 4, "video_candidates_by_lang": {"ru": [candidate]}}
+    if change_at == "before_render":
+        candidate["candidate_id"] = "different"
+    calls, sends, statuses = [], [], []
+    manager = SimpleNamespace(get=lambda **_: run, filter=lambda **_: SimpleNamespace(update=lambda **kw: None))
+    monkeypatch.setattr(module.GenerationRun, "objects", manager)
+    monkeypatch.setattr(module, "close_old_connections", lambda: None)
+    monkeypatch.setattr(module, "_run_session_for_admin_render", lambda *_a, **_kw: (None, {}, {"json_plan": [scene]}))
+    monkeypatch.setattr(module, "_admin_final_build_scenes_from_page", lambda _run, scenes: scenes)
+    monkeypatch.setattr(module, "_latest_final_artifact", lambda *_a, **_kw: artifact)
+    monkeypatch.setattr(module, "_artifact_local_path", lambda _: source)
+    monkeypatch.setattr(module, "_render_video_path_from_post", lambda *_: source)
+    monkeypatch.setattr(module, "_latest_final_build_statuses", lambda _: {
+        ("ru", "clean"): {"approved_scene_video_cut": [["original", 1.0]]},
+    })
+    monkeypatch.setattr(module, "_set_final_build_status", lambda *_, **kw: statuses.append(kw))
+    monkeypatch.setattr(module, "trigger_final_completion_followup", lambda *_: None)
+    monkeypatch.setattr(module, "_advance_series_after_successful_queued_final_build", lambda *_: None)
+    monkeypatch.setattr(module.threading, "Thread", lambda **_: SimpleNamespace(start=lambda: None, join=lambda **_: None))
+
+    def build(_run, **kwargs):
+        calls.append(kwargs)
+        artifact.payload_json["approved_scene_fingerprint"] = kwargs.get("expected_scene_fingerprint")
+        if change_at == "during_render":
+            candidate["candidate_id"] = "different"
+        return {}
+
+    def deliver(*_args, before_send=None):
+        if change_at == "during_upload_preparation":
+            candidate["candidate_id"] = "different"
+        if before_send:
+            before_send()
+        sends.append(1)
+        return {"status": "sent"}
+
+    monkeypatch.setattr(module, "_build_final_videos_for_run", build)
+    monkeypatch.setattr(module, "deliver_final_artifact_to_telegram", deliver)
+    module._run_final_build_batch(str(run.id), "ru", ["clean"])
+    assert len(calls) == int(change_at != "before_render")
+    assert sends == ([1] if change_at is None else [])
+    assert statuses[-1]["status"] == ("success" if change_at is None else "failed")
 
 
 def test_final_render_recovers_discipline_hierarchy_from_legacy_style():

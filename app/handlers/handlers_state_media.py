@@ -194,6 +194,7 @@ from ..publications import (
     queue_publication_bundle,
 )
 from ..scene_media_candidates import (
+    STORY_VISUAL_ALIAS_OF_KEY,
     continuation_source_for_scene,
     default_scene_video_speed_coef,
     find_video_candidate,
@@ -211,6 +212,7 @@ from ..scene_media_candidates import (
     resolve_scene_video_for_production,
     selected_image_bytes_for_video,
     selected_video_bytes_for_production,
+    story_visual_alias_source_id,
     video_candidate_bytes,
 )
 from ..scene_media_store import (
@@ -3619,8 +3621,8 @@ def _mirror_story_visual_track_for_english(session: dict, scenes: list[dict]) ->
     for scene_idx, scene in enumerate(scenes):
         if not isinstance(scene, dict):
             continue
-        source = resolve_scene_video_for_production(scene, "ru")
-        video_bytes = selected_video_bytes_for_production(scene, "ru")
+        source = resolve_latest_approved_scene_video_for_final_build(scene, "ru")
+        video_bytes = video_candidate_bytes(source)
         if source is None or not video_bytes or not bool(source.get("approved_for_production")):
             continue
         source_candidate_id = str(source.get("candidate_id") or "")
@@ -3628,7 +3630,7 @@ def _mirror_story_visual_track_for_english(session: dict, scenes: list[dict]) ->
         if (
             isinstance(existing, dict)
             and bool(existing.get("approved_for_production"))
-            and str(existing.get("story_visual_alias_of") or "") == source_candidate_id
+            and story_visual_alias_source_id(existing) == source_candidate_id
         ):
             mirrored += 1
             continue
@@ -3641,7 +3643,7 @@ def _mirror_story_visual_track_for_english(session: dict, scenes: list[dict]) ->
         )
         candidate["liked"] = bool(source.get("liked"))
         candidate["approved_for_production"] = True
-        candidate["story_visual_alias_of"] = source_candidate_id
+        candidate["generation_params_json"] = {STORY_VISUAL_ALIAS_OF_KEY: source_candidate_id}
         _snapshot_candidate_speech_source(scene, "en", candidate)
         approvals = dict(scene.get("video_approvals_by_lang") or {}) if isinstance(scene.get("video_approvals_by_lang"), dict) else {}
         approvals["en"] = True

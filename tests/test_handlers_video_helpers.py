@@ -160,6 +160,8 @@ def test_story_english_final_track_reuses_approved_ru_video(monkeypatch):
         "video_prompt_by_lang": {"ru": "silent Kling", "en": "silent Kling"},
         "speech_by_lang": {"ru": "Русская фраза", "en": "English line"},
     }
+    earlier = handlers_state_media.register_video_candidate(scene, language="ru", video_bytes=b"old")
+    earlier.update(approved_for_production=True, liked=True)
     source = handlers_state_media.register_video_candidate(
         scene,
         language="ru",
@@ -187,6 +189,7 @@ def test_story_english_final_track_reuses_approved_ru_video(monkeypatch):
     assert session["target_languages"] == ["ru", "en"]
     assert handlers_state_media.selected_video_bytes_for_production(scene, "en") == b"same-kling-video"
     assert scene["video_candidates_by_lang"]["en"][0]["approved_for_production"] is True
+    assert persisted[0]["candidate"]["generation_params_json"]["story_visual_alias_of"] == source["candidate_id"]
     assert len(persisted) == 1
 
 
