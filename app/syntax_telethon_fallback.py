@@ -808,26 +808,33 @@ def _syntax_audio_checked_state_sync(control: Any) -> bool | None:
     return None
 
 
-def _disable_syntax_audio_sync(page: Any, *, timeout_ms: int = 5000) -> None:
+def _disable_syntax_audio_sync(page: Any, *, timeout_ms: int = 5000, allow_change: bool = True) -> None:
     """Explicitly disable Kling audio or block the paid launch if state is ambiguous."""
-    audio_re = re.compile("Аудио|Audio|Звуки|Sounds", re.IGNORECASE)
     ambiguous_control_found = False
     controls: list[Any] = []
-    for role in ("switch", "checkbox"):
-        with contextlib.suppress(Exception):
-            controls.append(page.get_by_role(role, name=audio_re).last)
     with contextlib.suppress(Exception):
-        controls.append(
-            page.locator(
-                "xpath=//*[contains(normalize-space(.), 'Аудио') or contains(normalize-space(.), 'Audio')]/following::*[@role='switch' or @role='checkbox' or self::input[@type='checkbox']][1]"
-            ).first
-        )
+        native = page.locator('[id$="-native_audio"]:visible')
+        if native.count():
+            controls.append(native.first)
+    if not controls:
+        audio_re = re.compile("Аудио|Audio|Звуки|Sounds", re.IGNORECASE)
+        for role in ("switch", "checkbox"):
+            with contextlib.suppress(Exception):
+                controls.append(page.get_by_role(role, name=audio_re).last)
+        with contextlib.suppress(Exception):
+            controls.append(
+                page.locator(
+                    "xpath=//*[contains(normalize-space(.), 'Аудио') or contains(normalize-space(.), 'Audio')]/following::*[@role='switch' or @role='checkbox' or self::input[@type='checkbox']][1]"
+                ).first
+            )
     for control in controls:
         state = _syntax_audio_checked_state_sync(control)
         if state is None:
             ambiguous_control_found = True
             continue
         if state:
+            if not allow_change:
+                raise RuntimeError("Kling native audio is enabled after form preparation; generation was not started.")
             control.click(timeout=timeout_ms)
             page.wait_for_timeout(300)
             verified = _syntax_audio_checked_state_sync(control)
@@ -1370,6 +1377,8 @@ def _fill_syntax_kling_webapp_sync(
                     page.wait_for_timeout(1200)
                 _click_syntax_option_sync(page, "Качество", quality)
                 _set_syntax_kling_duration_sync(page, duration_sec)
+                # Finish settings changes before the Generate helper waits for the form.
+                _disable_syntax_audio_sync(page)
 
                 def verify_frames_mode_and_audio() -> None:
                     if not mode:
@@ -1380,7 +1389,7 @@ def _fill_syntax_kling_webapp_sync(
                             _wait_for_syntax_kling_keyframes_sync(page)
                         else:
                             _wait_for_syntax_keyframes_count_sync(page, 1, timeout=30_000, capacity=None)
-                    _disable_syntax_audio_sync(page)
+                    _disable_syntax_audio_sync(page, allow_change=False)
 
                 try:
                     _click_syntax_kling_generate_sync(page, verify_before_click=verify_frames_mode_and_audio)

@@ -43,8 +43,33 @@ def test_ordinary_project_media_sends_review_before_the_generation_controls(monk
     calls = update.message.reply_text.await_args_list
     assert "Бабушка ставит форму на стол" in calls[0].args[0]
     assert "Тимоша нюхает яблоко" in calls[0].args[0]
-    assert calls[1].args[0] == "Технический промпт"
-    assert calls[1].kwargs.get("reply_markup") is not None
+    assert len(calls) == 1
+    assert calls[0].args[0].endswith("Технический промпт")
+    assert calls[0].kwargs.get("reply_markup") is not None
+
+
+def test_long_video_prompt_keeps_short_shot_plan_next_to_approval(monkeypatch):
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    session = {
+        "selected_project_key": "discipline", "image_scene_index": 0, "scene_media_substep": "video_prompt",
+        "production": {"json_plan": [
+            {"action": "Вася поднимает телефон.", "camera_direction": "Через плечо."},
+            {"action": "Вася ставит карту на стол."},
+        ]},
+    }
+    monkeypatch.setattr(state, "_maybe_ask_title_on_first_frame", AsyncMock(return_value=False))
+    monkeypatch.setattr(media, "_video_approval_text", lambda *_args, **_kwargs: "technical " * 720)
+    monkeypatch.setattr(media, "selected_image_bytes_for_video", lambda *_args, **kw: b"start" if kw["kind"] == "start" else None)
+    monkeypatch.setattr(media, "safe_reply_photo", AsyncMock())
+
+    asyncio.run(media._send_next_scene_media_step(update, session))
+
+    calls = update.message.reply_text.await_args_list
+    assert len(calls) > 2
+    assert all(call.kwargs.get("reply_markup") is None for call in calls[:-1])
+    assert "Вася поднимает телефон." in calls[-1].args[0]
+    assert "Вася ставит карту на стол." in calls[-1].args[0]
+    assert calls[-1].kwargs.get("reply_markup") is not None
 
 
 def test_start_frame_precondition_is_distinct_from_the_video_action():

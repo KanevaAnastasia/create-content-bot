@@ -1200,7 +1200,10 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
         "_set_syntax_aspect_ratio_sync",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("Kling must not set aspect ratio")),
     )
-    monkeypatch.setattr(telethon_fallback, "_disable_syntax_audio_sync", lambda *_args: calls.append(("audio", "off")))
+    monkeypatch.setattr(
+        telethon_fallback, "_disable_syntax_audio_sync",
+        lambda *_args, **kwargs: calls.append(("audio", "off" if kwargs.get("allow_change", True) else "verified off")),
+    )
     monkeypatch.setattr(telethon_fallback, "_syntax_kling_has_mode_selector_sync", lambda _page: mode != "legacy")
     def verify_mode(_page, name):
         if mode == "mode reset" and ("verify", name) in calls:
@@ -1216,6 +1219,7 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
         lambda _page, start, end: calls.append(("pair", f"{len(start)}, {len(end)}")),
     )
     def generate(_page, *, verify_before_click):
+        assert calls[-1] == ("audio", "off")
         verify_before_click()
         calls.append(("generate", ""))
 
@@ -1251,19 +1255,19 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
         expected = [("Модель", "Kling 3.0"), ("Режим", "Keyframes"), ("verify", "Keyframes"), ("pair", "13, 12")]
         assert calls[calls.index(expected[0]):][:len(expected)] == expected
         assert calls[calls.index(("generate", "")) - 3:][:4] == [
-            ("verify", "Keyframes"), ("verify", "frames"), ("audio", "off"), ("generate", ""),
+            ("verify", "Keyframes"), ("verify", "frames"), ("audio", "verified off"), ("generate", ""),
         ]
         assert ("Версия", "3.0") not in calls
     elif mode == "Image to video":
         assert ("Режим", "Image to video") in calls
         assert ("upload", "modern") in calls
         assert calls[calls.index(("generate", "")) - 3:][:4] == [
-            ("verify", mode), ("verify", "1"), ("audio", "off"), ("generate", ""),
+            ("verify", mode), ("verify", "1"), ("audio", "verified off"), ("generate", ""),
         ]
     else:
         assert ("Версия", "3.0") in calls
         assert ("upload", "13") in calls
-        assert calls[calls.index(("generate", "")) - 1] == ("audio", "off")
+        assert calls[calls.index(("generate", "")) - 1] == ("audio", "verified off")
     assert ("fill", "prompt") in calls
     assert ("commit", "blur") in calls
     assert ("Качество", "720") in calls
@@ -2444,3 +2448,17 @@ def test_keyframes_only_retry_a_frame_missing_after_upload_timeout(monkeypatch, 
     field = page.locator.return_value
     assert [call.args[0]["name"] for call in field.set_input_files.call_args_list] == expected_uploads
     page.wait_for_load_state.assert_called_once_with("networkidle", timeout=15_000)
+
+
+def test_kling_final_audio_check_reads_native_control_without_changing_it():
+    from unittest.mock import Mock
+    import app.syntax_telethon_fallback as adapter
+
+    page = Mock()
+    native = page.locator.return_value
+    native.count.return_value = 1
+    native.first.get_attribute.return_value = "true"
+    with pytest.raises(RuntimeError, match="Kling native audio is enabled"):
+        adapter._disable_syntax_audio_sync(page, allow_change=False)
+    native.first.click.assert_not_called()
+    page.get_by_role.assert_not_called()

@@ -121,8 +121,8 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     following = scenes[index + 1] if index + 1 < len(scenes) else {}
     framing = _review_composition(scene)
     camera = _scene_note(scene, "camera_direction", "shot_type")
-    action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step")
-    direction = _scene_note(scene, "performance_direction")
+    action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step", width=360)
+    direction = _scene_note(scene, "performance_direction", width=360)
     if not any((framing, camera, action, direction)):
         return ""
 
@@ -141,7 +141,7 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
         lines.append(f"Акцент. {direction}")
     if framing or camera:
         lines.append(f"Камера. {framing or camera}")
-    state = _scene_note(scene, "start_frame_state", width=280)
+    state = _scene_note(scene, "start_frame_state", width=360)
     if state:
         lines.append(f"Стартовая поза и предметы. {state}")
     if framing and camera and not camera.isascii() and camera.casefold() not in framing.casefold():

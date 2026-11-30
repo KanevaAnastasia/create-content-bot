@@ -248,16 +248,19 @@ def ok_only_markup() -> ReplyKeyboardMarkup:
     )
 
 
+_SCENE_MESSAGE_LIMIT = 3900
+
+
 async def _reply_text_with_optional_markup(update: Update, text: str, reply_markup=None) -> None:
     """Отправляет текст с клавиатурой; в тестах без kwargs безопасно деградирует."""
     if update.message is None:
         return
     chunks: list[str] = []
     raw = str(text or "")
-    while len(raw) > 3900:
-        cut = raw.rfind("\n", 0, 3900)
+    while len(raw) > _SCENE_MESSAGE_LIMIT:
+        cut = raw.rfind("\n", 0, _SCENE_MESSAGE_LIMIT)
         if cut < 1200:
-            cut = 3900
+            cut = _SCENE_MESSAGE_LIMIT
         chunks.append(raw[:cut].rstrip())
         raw = raw[cut:].lstrip()
     chunks.append(raw)
@@ -267,6 +270,18 @@ async def _reply_text_with_optional_markup(update: Update, text: str, reply_mark
         await safe_reply_text(update.message, chunks[-1])
         return
     await safe_reply_text(update.message, chunks[-1], reply_markup=reply_markup)
+
+
+async def _send_scene_generation_approval(update: Update, prompt: str, brief: str, *, reply_markup) -> None:
+    if brief:
+        combined = f"{brief}\n\n{prompt}"
+        if len(combined) <= _SCENE_MESSAGE_LIMIT:
+            prompt = combined
+        else:
+            await _reply_text_with_optional_markup(update, prompt)
+            prompt = brief
+    await _reply_text_with_optional_markup(update, prompt, reply_markup=reply_markup)
+
 
 def _video_approval_text(scene: dict, scene_index: int, total: int, *, languages: list[str] | None = None) -> str:
     prompt_by_lang = _video_prompt_by_lang_with_candidate_fallback(scene)
@@ -607,10 +622,7 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         SCENE_MEDIA_SUBSTEP_END: "end",
         SCENE_MEDIA_SUBSTEP_VIDEO: "video",
     }.get(sub)
-    if review_stage:
-        brief = format_scene_review(scenes, idx, stage=review_stage)
-        if brief:
-            await _reply_text_with_optional_markup(update, brief)
+    brief = format_scene_review(scenes, idx, stage=review_stage) if review_stage else ""
     if sub == SCENE_MEDIA_SUBSTEP_START:
         from ..scene_media_candidates import continuation_source_for_scene
         from ..discipline_modes import FLOW, MODE_KEY
@@ -618,9 +630,10 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         step_text = _image_approval_text(scene, idx + 1, total, include_continue_previous=can_continue)
         if idx > 0 and scene.get(MODE_KEY) == FLOW:
             step_text = "Плавная 2D-история. «ОК» возьмёт последний кадр утверждённого предыдущего клипа.\n\n" + step_text
-        await _reply_text_with_optional_markup(
+        await _send_scene_generation_approval(
             update,
             step_text,
+            brief,
             reply_markup=scene_image_approval_markup(
                 include_continue_previous=can_continue,
                 session=session,
@@ -628,9 +641,10 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         )
         return
     if sub == SCENE_MEDIA_SUBSTEP_END:
-        await _reply_text_with_optional_markup(
+        await _send_scene_generation_approval(
             update,
             _end_frame_approval_text(scene, idx + 1, total),
+            brief,
             reply_markup=scene_end_approval_markup(session=session),
         )
         return
@@ -692,9 +706,10 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
     if current_prompt:
         scene["video_prompt"] = current_prompt
         scene["video_prompt_current_language"] = current_lang
-    await _reply_text_with_optional_markup(
+    await _send_scene_generation_approval(
         update,
         _video_approval_text(scene, idx + 1, total, languages=langs),
+        brief,
         reply_markup=scene_video_approval_markup(
             include_restart_end=_scene_needs_end_frame_step(scene),
             languages=langs,
