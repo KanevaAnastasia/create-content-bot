@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import inner_boss_mix
-from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, apply_camera_design, normalize_camera_design
+from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, normalize_camera_design
 from .day_story_silent import NATURAL_SOUND, SILENT_KEY
 from .discipline_modes import (
     ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
@@ -1945,7 +1945,7 @@ def generate_story_scene_plan(
             "В последнем плане Вася закрывает ноутбук, последние две секунды остаются спокойными для монтажного титра.\n"
             + prompt
         )
-    prompt = RULE + CAMERA_STAGING_RULES + SHOT_DIRECTION_RULES + (
+    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + (
         "Для каждого clip_visual верни camera_design с полями framing (статика на 0:00) и "
         "foreground_motion (что, куда и когда движется перед героем; пусто, если движения нет).\n"
     ) + prompt
@@ -2115,6 +2115,7 @@ def generate_story_scene_plan(
                 "shot_type": normalized[0]["shot_type"] if continuous and normalized else str(candidate.get("shot_type") or "medium").strip(),
                 "camera_direction": camera_direction,
                 "camera_design": camera_design,
+                "start_frame_state": str(candidate.get("start_frame_state") or "").strip()[:600],
                 "performance_direction": str(candidate.get("performance_direction") or "").strip()[:800],
                 "cut_to_next": str(candidate.get("cut_to_next") or "").strip()[:800],
                 "match_cut": str(candidate.get("match_cut") or "").strip().lower()[:20],
@@ -2549,6 +2550,8 @@ def generate_story_production(
         "If everyone is visible at the start, use the full list and return 'пусто' for end_frame_prompt_ru. "
         "If a character enters later, describe the final pose after that entrance with the same scene and framing.\n"
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
+        "Use start_frame_state as the exact frozen starting pose and prop state. If it contradicts the later action, "
+        "the frozen state takes priority. Show the visible gap before sitting, touching, picking up or closing an object. "
         "Describe only the initial body pose, gaze, prop positions and static framing. Keep motion, reactions after the first "
         "movement, camera travel, edit transitions and the action's result in VIDEO only. Include the correct era, "
         "character identity, age and requested opening cast. When opening_match_pose is given, use it for the first instant "

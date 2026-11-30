@@ -10,7 +10,9 @@ from typing import Any
 
 from .advertising_speech import AdviceDialogueReviewRequired, regenerate_advice_dialogue, validate_scene_speech
 from .grandma_editorial import GRANDMA_STORY_RULES, GRANDMA_PRODUCTION_RULES
-from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, apply_camera_design, normalize_camera_design
+from .camera_direction import (
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, normalize_camera_design,
+)
 from .grandma_scene_contract import lock_episode_props, append_episode_prop_locks
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
 
@@ -450,7 +452,7 @@ def generate_advertising_scene_plan(
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
     from .directorial_notes import RULE
-    prompt = RULE + CAMERA_STAGING_RULES + advertising_editorial_rules(product_brief, source_text) + prompt
+    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + advertising_editorial_rules(product_brief, source_text) + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     source_scenes = data.get("scenes") if isinstance(data.get("scenes"), list) else []
@@ -500,6 +502,11 @@ def generate_advertising_scene_plan(
                 "visual_description": f"{_clean_text(candidate.get('visual_description') or action, 1000)} {product_lock_ru}",
                 "shot_type": _clean_text(candidate.get("shot_type"), 120) or "close-up",
                 "camera_design": normalize_camera_design(candidate.get('camera_design')),
+                "start_frame_state": _clean_text(candidate.get("start_frame_state"), 600),
+                "performance_direction": _clean_text(candidate.get("performance_direction"), 500),
+                "cut_to_next": _clean_text(candidate.get("cut_to_next"), 500),
+                "match_cut": _clean_text(candidate.get("match_cut"), 30),
+                "next_start_pose": _clean_text(candidate.get("next_start_pose"), 500),
                 "characters": _normalize_characters(candidate.get("characters")),
                 "prop_descriptions": candidate.get("prop_descriptions"),
                 "preparation_offscreen": candidate.get("preparation_offscreen"),

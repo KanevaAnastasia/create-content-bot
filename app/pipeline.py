@@ -30,7 +30,7 @@ from .cache import (
     set_scenes_plan,
     set_viral_concept_brief,
 )
-from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, apply_camera_design
+from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design
 from .assets import ASSETS
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from .constants import ELEVENLABS_VOICE_ID_ENV_NAME
@@ -2585,7 +2585,7 @@ async def generate_scenes_plan(
         payload["latest_feedback"] = latest_feedback if latest_feedback is not None else fb
         payload["editable_scene_number"] = editable_scene_number
         prompt = llm_steps.build_scenes_plan_prompt(payload)
-    prompt = CAMERA_STAGING_RULES + prompt
+    prompt = CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + prompt
 
     async def _emit_failure(payload_cb: dict[str, Any]) -> None:
         if on_attempt_failure is None:

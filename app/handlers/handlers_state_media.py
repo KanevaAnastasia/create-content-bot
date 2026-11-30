@@ -12,6 +12,7 @@ from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from ..character_catalog import sanitize_character_names_and_keys
+from ..camera_direction import stage_start_frame_prompt
 from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, NATURAL_SOUND, SILENT_KEY, end_title_scene,
@@ -2544,6 +2545,7 @@ async def _run_ai_start_frame_check(
     image_bytes: bytes,
 ) -> str:
     cfg = get_ai_approval_config()
+    start_cast = kling_start_frame_cast(scene)
     result = await _run_ai_approval_with_limit_retry(
         update,
         session,
@@ -2565,7 +2567,7 @@ async def _run_ai_start_frame_check(
                     *advertising_product_reference_bytes(session),
                 ]
             ),
-            expected_characters=[str(x) for x in (scene.get("characters") or [])],
+            expected_characters=[str(x) for x in (start_cast if start_cast is not None else scene.get("characters") or [])],
             expected_objects=(
                 ["the exact same single product package from the mandatory advertising reference, fully visible and not duplicated"]
                 if is_advertising_generation(session)
@@ -5400,7 +5402,10 @@ def _scene_video_provider_payload_for_language(scene: dict, pending: dict, langu
         start_bytes = selected_image_bytes_for_video(scene, kind="start")
         if start_bytes:
             payload["start_image_b64"] = _encode_b64(start_bytes)
-    if not str(payload.get("end_image_b64") or payload.get("end_frame_image_b64") or "").strip():
+    if scene.get("end_frame_requested") is False:
+        payload.pop("end_image_b64", None)
+        payload.pop("end_frame_image_b64", None)
+    elif not str(payload.get("end_image_b64") or payload.get("end_frame_image_b64") or "").strip():
         end_bytes = selected_image_bytes_for_video(scene, kind="end")
         if end_bytes:
             payload["end_image_b64"] = _encode_b64(end_bytes)
@@ -6836,7 +6841,7 @@ async def _scene_media_start_ok(
             "Сохрани локацию, персонажей и предметы текущего кадра."
         )
     if not raw_mode:
-        prompt = f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}"
+        prompt = stage_start_frame_prompt(scene, f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
     prompt = append_dish_visual_brief_to_prompt(
         prompt, _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True),
     )

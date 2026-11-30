@@ -1,6 +1,6 @@
 """Editorial vocabulary and generation constraints; not a virality scoring model."""
 from textwrap import shorten
-from .camera_direction import normalize_camera_design
+from .camera_direction import MATCH_CUT_LABELS, normalize_camera_design
 
 TECHNIQUES = {
     'attention': (
@@ -105,13 +105,6 @@ SHOT_DIRECTION_RULES = (
     'Каждое новое поле до 500 знаков: только исполнимые указания для конкретной сцены. '
 )
 
-
-MATCH_CUT_LABELS = {
-    'gaze': 'Склейка по взгляду',
-    'gesture': 'Склейка по жесту',
-    'composition': 'Склейка по композиции',
-    'occlusion': 'Склейка через перекрытие',
-}
 
 _SHOT_LABELS = {
     'close-up': 'Крупный план',

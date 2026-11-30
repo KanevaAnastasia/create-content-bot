@@ -30,6 +30,7 @@ SCENE_PROMPT_JSON_KEYS = (
 SCENE_META_SNAPSHOT_KEYS = (
     "camera_design",
     "camera_direction",
+    "start_frame_state",
     "day_story_silent",
     "single_take",
     "preparation_offscreen",
@@ -41,6 +42,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "story_camera_reveal_requested",
     "continuation_source_video_candidate_id",
     "characters",
+    "start_frame_characters",
     "dialogue_mode",
     "dialogue",
     "dialogue_by_lang",
@@ -51,6 +53,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "speech_budget_override_by_lang",
     "speech_origin_by_lang",
     "action",
+    "display_action",
     "visual_description",
     "retention_function",
     "micro_events",

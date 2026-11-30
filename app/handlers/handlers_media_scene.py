@@ -15,7 +15,7 @@ from telegram import ReplyKeyboardMarkup, Update
 from ..assets import ASSETS
 from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
-from ..discipline_craft import format_story_camera_plan
+from ..camera_direction import format_scene_review, stage_start_frame_prompt
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
 from .handlers_media_core import (
     _decode_b64,
@@ -312,15 +312,11 @@ def _video_approval_text(scene: dict, scene_index: int, total: int, *, languages
                 lines.append(f"• {speaker}: {text}")
         if lines:
             dialogue_block = "Структура говорящих в сцене 1:\n" + "\n".join(lines) + "\n\n"
-    camera_plan = format_story_camera_plan(scene)
-    if camera_plan:
-        camera_plan += "\n\n"
     return (
         f"Сцена {scene_index}/{total} — апрув перед генерацией видео.\n"
         f"Модель: {model}, длительность: {duration} сек\n"
         f"Язык текущей генерации: {current_lang}\n"
         f"Языков сцены: {', '.join(resolved_languages)}\n\n"
-        f"{camera_plan}"
         f"{dialogue_block}"
         "VIDEO PROMPT (как уйдут в генератор) — по языкам:\n"
         f"{prompts_text}\n\n"
@@ -606,6 +602,15 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         session["scene_media_language_index"] = 0
         sub = SCENE_MEDIA_SUBSTEP_START
     _persist_visible_scene_media_cursor(update, session)
+    review_stage = {
+        SCENE_MEDIA_SUBSTEP_START: "start",
+        SCENE_MEDIA_SUBSTEP_END: "end",
+        SCENE_MEDIA_SUBSTEP_VIDEO: "video",
+    }.get(sub)
+    if review_stage:
+        brief = format_scene_review(scenes, idx, stage=review_stage)
+        if brief:
+            await _reply_text_with_optional_markup(update, brief)
     if sub == SCENE_MEDIA_SUBSTEP_START:
         from ..scene_media_candidates import continuation_source_for_scene
         from ..discipline_modes import FLOW, MODE_KEY
@@ -630,7 +635,9 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         )
         return
     start_img = selected_image_bytes_for_video(scene, kind="start") or _decode_b64(str(scene.get("start_frame_image_b64", "")).strip())
-    end_img = selected_image_bytes_for_video(scene, kind="end") or _decode_b64(str(scene.get("end_frame_image_b64", "")).strip())
+    end_img = None
+    if sub == SCENE_MEDIA_SUBSTEP_END_IMAGE_APPROVAL or _scene_needs_end_frame_step(scene):
+        end_img = selected_image_bytes_for_video(scene, kind="end") or _decode_b64(str(scene.get("end_frame_image_b64", "")).strip())
     if sub == SCENE_MEDIA_SUBSTEP_START_IMAGE_APPROVAL:
         if start_img:
             b = io.BytesIO(start_img)
@@ -1466,6 +1473,7 @@ def _image_approval_text(
             else _append_reference_style_to_image_prompt(base_prompt, bool(ref_files))
         )
         prompt = _append_scene_identity_to_image_prompt(prompt, scene, include_location=False)
+        prompt = stage_start_frame_prompt(scene, prompt)
     ref_note = (
         f"Референсы в запрос: персонажи ({len(ref_files)} файл(ов)); "
         f"добавленные изображения ({_user_reference_images_count(scene, 'start')} файл(ов)); локация не отправляется."
