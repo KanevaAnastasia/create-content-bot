@@ -2232,7 +2232,9 @@ def _build_silence_scenes_plan_prompt(
         "When previous_scenes are present, edit them according to user_feedback instead of starting from scratch.\n"
         "Do not return generic repeated atmosphere/cat-only beats; the recipe step must be the main content of every scene.\n"
         "Each scene is a juicy visual cooking beat lasting 3-4 seconds. Several compatible actions may happen in one scene.\n"
-        "Each object must contain: scene, duration_sec, shot_type, characters, action, recipe_step, visual_description, sound_design.\n"
+        "Each object must contain: scene, duration_sec, shot_type, characters, action, recipe_step, visual_description, sound_design, camera_design.\n"
+        "In most shots, motivate one short camera move with a visible cooking action. Keep hands, food and the planned cast readable. "
+        "Respect explicitly fixed framing and use the opening composition for the still.\n"
         "characters must always include 'grandma' and 'cat'. No other cats, no other animals, no other people.\n"
         "Use nostalgic rustic grandma kitchen atmosphere, Pixar-like non-realistic cartoon style, extreme close-up food-first framing.\n"
         "Grandma's hands may dominate the frame while the orange cat's action remains readable.\n"
@@ -2407,7 +2409,9 @@ def _build_long_scenes_plan_prompt(
         "only for macro close-ups of cutting, mixing texture, sizzling, bubbling, pouring, or plating detail.\n"
         "Every scene object must contain: scene, model, duration_sec, aspect_ratio, shot_type, characters, action, "
         "recipe_step, visual_description, continuity_anchors, continuity_state, text, speech_plan. "
-        "For Kling insert scenes set text='' and speech_plan=[].\n"
+        "For Kling insert scenes set text='' and speech_plan=[] and include camera_design. "
+        "In most inserts follow the macro action with one short slide, arc or push-in that ends on the recipe detail. "
+        "Respect explicitly fixed framing and use the opening composition for the still.\n"
         "Scene 1 MUST show the finished dish beautifully presented and appetizing before any cooking starts. "
         "Scene 2 MUST present all ingredients that will be needed; use scene 3 too when the ingredient list is long. "
         "Then show absolutely every recipe step in order, including chopping/slicing/grating each separate ingredient "
@@ -3494,8 +3498,8 @@ async def generate_full_production(
             "name the dish from the scenario; the viewer must hear the dish name in the first scene. "
             "Do not include title_safe_top_30 or top-30-percent overlay instructions in video_prompt_en; that rule is only for start_frame_prompt_ru. "
             f"Scene 1 fruit-only first-moment exception: {FRUIT_ONLY_FIRST_MOMENT_RULE} "
-            "Framing: tight food-first waist-up composition; grandmother's face, hands and dish dominate; listed characters remain recognizable. "
-            "Lower bodies, legs and furniture may be outside the frame; obey the supplied veo3_framing_rule.\n"
+            "Veo framing: tight food-first waist-up composition; grandmother's face, hands and dish dominate; listed characters remain recognizable. "
+            "Lower bodies, legs and furniture may be outside the frame. Kling macro inserts follow the approved camera_design.\n"
             + _LLM_VIDEO_CHARACTERS_SPEAKS_RULE
             + "\n"
             + _RUSSIAN_YO_RULE
@@ -3503,7 +3507,7 @@ async def generate_full_production(
             "If model is veo3* OR scene needs speech, include exact substring: voice_lock_full: "
             + GRANDMA_VOICE_LOCK_FULL
             + ".\n"
-            "Also include this exact framing block verbatim: "
+            "For Veo scenes include this exact framing block verbatim: "
             + production_framing_rule
             + "\n"
             "Use the cartoon-character and kitchen-physics rules when composing the prompt, but do not append bulky "
@@ -3757,8 +3761,8 @@ async def generate_full_production(
         "name the dish from the scenario; the viewer must hear the dish name in the first scene. "
         "Do not include title_safe_top_30 or top-30-percent overlay instructions in video_prompt_en; that rule is only for START FRAME. "
         f"Scene 1 fruit-only first-moment exception: {FRUIT_ONLY_FIRST_MOMENT_RULE} "
-        "Framing: tight food-first waist-up composition; grandmother's face, hands and dish dominate; listed characters remain recognizable. "
-        "Lower bodies, legs and furniture may be outside the frame; obey the supplied veo3_framing_rule.\n"
+        "Veo framing: tight food-first waist-up composition; grandmother's face, hands and dish dominate; listed characters remain recognizable. "
+        "Lower bodies, legs and furniture may be outside the frame. Kling macro inserts follow the approved camera_design.\n"
         + _LLM_VIDEO_CHARACTERS_SPEAKS_RULE
         + "\n"
         + _RUSSIAN_YO_RULE
@@ -3766,7 +3770,7 @@ async def generate_full_production(
         "If model is veo3* OR scene needs speech, include exact substring: voice_lock_full: "
         + GRANDMA_VOICE_LOCK_FULL
         + ".\n"
-        "Also include this exact framing block verbatim: "
+        "For Veo scenes include this exact framing block verbatim: "
         + production_framing_rule
         + "\n"
         "Use the cartoon-character and kitchen-physics rules when composing the prompt, but do not append bulky "

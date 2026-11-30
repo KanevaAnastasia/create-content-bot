@@ -659,3 +659,13 @@ def test_boss_only_retake_requires_approval_of_the_new_prompt(monkeypatch):
     asyncio.run(workflow.handle_text(update, session, "ОК"))
     workflow._video.assert_awaited_once_with(update, data, scene, approved_prompt=updated)
     assert data["stage"] == "video"
+def test_approved_camera_directive_goes_to_kling_but_not_still():
+    from app.handlers import inner_boss_workflow as workflow
+
+    move = 'Камера слегка приближается к часам после щелчка.'
+    [scene] = parse_script(f'Сцена 1. Будильник · 7 секунд\nГерой выключает будильник.\nДвижение камеры: {move}')
+    assert scene['camera_design']['camera_motion'] == move
+    assert move not in ' '.join(frame_actions(scene))
+    assert move in workflow._video_prompt_for_review(scene)
+    scene['video_prompt_override'] = 'A locked camera watches the hero press the button.'
+    assert move not in workflow._video_prompt_for_review(scene)

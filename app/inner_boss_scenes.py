@@ -16,7 +16,10 @@ DAY_MARKER = re.compile(
 )
 SPEAKER = re.compile(r'(?i)(?<!\w)(босс|вася|василий|герой)\s*(?::\s*|(?=[«"“]))')
 QUOTED = re.compile(r'«([^»]+)»|"([^"]+)"|“([^”]+)”')
-DIRECTIVE = re.compile(r"(?im)^\s*(звук|титр|титр en|стиль титра|позиция титра|в кадре|склейка|последний кадр)\s*:\s*([^\n]+)")
+DIRECTIVE = re.compile(
+    r"(?im)^\s*(звук|титр|титр en|стиль титра|позиция титра|в кадре|склейка|последний кадр|"
+    r"движение камеры|движение перед камерой)\s*:\s*([^\n]+)"
+)
 CONTINUE_PREVIOUS = "Продолжить предыдущую сцену"
 CONTINUITY_DIRECTIVE = f"Склейка: {CONTINUE_PREVIOUS}"
 END_FRAME_OPTIONS = {"не нужен": "none", "создать": "generate", "загрузить": "upload"}
@@ -98,6 +101,13 @@ def parse_script(text: str) -> list[dict]:
             "fx": [key for key, pattern in SOUNDS if re.search(pattern, fx_text, re.I)], "fx_times": fx_times,
             "titles": {"ru": labels.get("титр", []), "en": labels.get("титр en", [])},
         })
+        camera_design = {
+            key: labels[label][-1] for label, key in (
+                ('движение камеры', 'camera_motion'), ('движение перед камерой', 'foreground_motion'),
+            ) if labels.get(label)
+        }
+        if camera_design:
+            scenes[-1]['camera_design'] = camera_design
         if style := TITLE_STYLES.get(labels.get("стиль титра", [""])[-1].casefold()):
             scenes[-1]["title_style"] = style
             position = labels.get(TITLE_POSITION_LABEL)

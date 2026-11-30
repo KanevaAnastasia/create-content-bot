@@ -168,8 +168,16 @@ def format_discipline_intro_dialogue(
     )
 
 
+def format_intro_camera_plan(project_slug: str | None) -> str:
+    _, _, first_name, second_name = _intro_cast(project_slug)
+    return (
+        f"Движение камеры. В первые 4 секунды камера плавно приближается к лицу, пока говорит {first_name}. "
+        f"С 4-й по 8-ю секунду говорит {second_name}. Камера поворачивается и плавно приближается к лицу."
+    )
+
+
 def discipline_intro_video_prompt(
-    dialogue: dict[str, str], *, project_slug: str | None = DISCIPLINE_PROJECT_SLUG
+    dialogue: dict[str, str], *, project_slug: str | None = DISCIPLINE_PROJECT_SLUG, native_audio: bool = True,
 ) -> str:
     first_key, second_key, first_name, second_name = _intro_cast(project_slug)
     first_line = _clean_line(dialogue.get(first_key))
@@ -178,17 +186,18 @@ def discipline_intro_video_prompt(
         first_prompt_name, second_prompt_name = "Grandson", "Grandmother"
         first_focus, second_focus = "his face", "her face"
         identity_lock = "Preserve the grandmother, grandson, kitchen, lighting, props, clothing, proportions and identities."
+    else:
+        first_prompt_name, second_prompt_name = "Vasily", "Anastasia"
+        first_focus, second_focus = "his face", "her face"
+        identity_lock = "Preserve Vasily, Anastasia, Knopka, the room, lighting, props, clothing, proportions and identities."
+    audio_direction = "Generate no audio. "
+    if native_audio and _intro_project_slug(project_slug) == GRANDMA_KITCHEN_PROJECT_SLUG:
         audio_direction = (
             "Generate clean native Russian dialogue audio with no music and no narrator. "
             "Voice lock GRANDSON: natural Russian-speaking boy around eight to ten years old, bright child timbre, "
             "medium-high pitch, clear articulation, never an adult male voice. "
             "Voice lock GRANDMOTHER: natural elderly Russian-speaking woman, warm calm wise timbre, unhurried but clear. "
         )
-    else:
-        first_prompt_name, second_prompt_name = "Vasily", "Anastasia"
-        first_focus, second_focus = "his face", "her face"
-        identity_lock = "Preserve Vasily, Anastasia, Knopka, the room, lighting, props, clothing, proportions and identities."
-        audio_direction = "Generate no audio. "
     return (
         "Create one 8-second vertical 9:16 handcrafted clay stop-motion dialogue scene from the supplied approved "
         f"start frame. {identity_lock} "

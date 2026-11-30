@@ -12,7 +12,7 @@ from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from ..character_catalog import sanitize_character_names_and_keys
-from ..camera_direction import stage_start_frame_prompt
+from ..camera_direction import kling_scene_motion_prompt, stage_start_frame_prompt, update_kling_camera_design_from_feedback
 from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, SILENT_KEY, end_title_scene,
@@ -626,9 +626,9 @@ def _syntax_prompt_hash(prompt: str) -> str:
     return hashlib.sha256(str(prompt or "").encode("utf-8")).hexdigest()
 
 
-def _scene_syntax_prompt_for_language(scene: dict, language: str, prompt: str) -> str:
+def _scene_syntax_prompt_for_language(scene: dict, language: str, prompt: str, *, provider: str | None = None) -> str:
     lang = normalize_language_code(str(language or "")) or "ru"
-    source = str(prompt or "").strip()
+    source = kling_scene_motion_prompt(scene, lang, str(prompt or "").strip(), provider=provider)
     if not source:
         return source
     source = _prefix_video_prompt_with_language(source, lang)
@@ -4675,12 +4675,12 @@ def _scene_video_prompt_for_language(scene: dict, language: str) -> str:
             scene["video_prompt_by_lang"] = {**(scene.get("video_prompt_by_lang") if isinstance(scene.get("video_prompt_by_lang"), dict) else {}), language: value}
             if language == "ru" or not str(scene.get("video_prompt") or "").strip():
                 scene["video_prompt"] = value
-        return value
+        return kling_scene_motion_prompt(scene, language, value)
     value = str(scene.get("video_prompt", "")).strip()
     if value and str(scene.get("generation_mode") or "").strip().lower() == "story":
         value = ensure_story_video_camera_safety(value, allow_reveal=bool(scene.get("story_camera_reveal_requested")))
         scene["video_prompt"] = value
-    return value
+    return kling_scene_motion_prompt(scene, language, value)
 
 
 def _set_scene_video_prompt_for_language(scene: dict, language: str, prompt: str) -> None:
@@ -6400,6 +6400,7 @@ async def _apply_scene_video_feedback(
         logger.exception("video prompt feedback rewrite failed")
         await update.message.reply_text(f"Ошибка переформатирования video prompt: {_user_error_message(e)}")
         return True
+    update_kling_camera_design_from_feedback(scene, rewritten)
     if speechless:
         rewritten = _strip_speechless_video_prompt_metadata(rewritten)
     for applied_lang in applied_languages:
@@ -8371,6 +8372,7 @@ async def _scene_media_video_ok(
             prompt_local = _boost_scene_prompt_delivery(prompt_local, language)
         prompt_local = _ensure_advertising_product_video_lock(scene, prompt_local)
         prompt_local = _force_video_prompt_aspect_ratio(prompt_local, aspect_ratio)
+        prompt_local = kling_scene_motion_prompt(scene, language, prompt_local, provider=syntax_provider)
         _set_scene_video_prompt_for_language(scene, language, prompt_local)
         prompts_by_language[language] = prompt_local
 
@@ -8440,7 +8442,9 @@ async def _scene_media_video_ok(
         batch_requests = [
             BatchFallbackRequest(
                 key=language,
-                prompt=_scene_syntax_prompt_for_language(scene, language, prompts_by_language.get(language, "")),
+                prompt=_scene_syntax_prompt_for_language(
+                    scene, language, prompts_by_language.get(language, ""), provider=syntax_provider,
+                ),
                 start_image=start_bytes,
                 end_image=end_bytes,
             )
@@ -9416,6 +9420,7 @@ async def _handle_scene_video_provider_choice_edit_command(
             logger.exception("pending provider video prompt feedback rewrite failed")
             await _safe_reply_text(update.message, f"Ошибка переформатирования video prompt: {_user_error_message(e)}")
             return True
+        update_kling_camera_design_from_feedback(scene, rewritten)
         applied_languages = _set_scene_video_prompt_for_all_languages(session, scene, rewritten)
         _refresh_video_provider_choice_payloads(scene, pending, applied_languages)
         await _reply_text_with_optional_markup(
@@ -9608,6 +9613,7 @@ async def _handle_scene_video_provider_choice_pending(
                         scene,
                         language,
                         str(entries_by_lang.get(language, {}).get("prompt") or ""),
+                        provider=str(entries_by_lang[language].get("syntax_provider") or "") or None,
                     ),
                     start_image=_decode_b64(str(entries_by_lang.get(language, {}).get("start_image_b64") or "")),
                     end_image=(
@@ -9784,6 +9790,10 @@ async def _handle_scene_video_provider_choice_pending(
         syntax_payload["aspect_ratio"] = retry_aspect_ratio
         if str(syntax_payload.get("prompt") or "").strip():
             syntax_payload["prompt"] = _force_video_prompt_aspect_ratio(str(syntax_payload.get("prompt") or ""), retry_aspect_ratio)
+            syntax_payload["prompt"] = kling_scene_motion_prompt(
+                scene, language, syntax_payload["prompt"],
+                provider=str(syntax_payload.get("syntax_provider") or syntax_provider_for_scene_generation(scene, session)),
+            )
         try:
             video_bytes = await run_syntax_fallback_from_session_payload(syntax_payload)
         except Exception as fb_err:

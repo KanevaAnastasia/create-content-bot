@@ -2,6 +2,8 @@
 
 from textwrap import shorten
 
+from .generation_modes import SYNTAX_PROVIDER_KLING, is_story_generation, syntax_provider_for_scene_generation
+
 CAMERA_STAGING_RULES = (
     "Операторская постановка. Выбери ракурс по действию. Когда глубина помогает увидеть его, опиши три плана: "
     "передний план у объектива, герой или действие на среднем плане, узнаваемый задний план. "
@@ -80,21 +82,67 @@ def normalize_camera_design(value):
             if isinstance(value.get(key), str) and value[key].strip()}
 
 
+CAMERA_MOTION_LABELS = (('camera_motion', 'Approved camera movement'), ('foreground_motion', 'Foreground motion'))
+
+
+def append_approved_motion(scene: dict, prompt: str) -> str:
+    if not prompt:
+        return prompt
+    design = scene_camera_design(scene)
+    for key, label in CAMERA_MOTION_LABELS:
+        motion = ' '.join(design.get(key, '').split())
+        if motion:
+            line = f'{label}: {motion}'
+            # Normalize the inline annotation used by older plans and prompt formatting.
+            prompt = '\n'.join(
+                part for part in prompt.replace(line, '').splitlines() if not part.strip().startswith(f'{label}: ')
+            )
+            prompt = '\n'.join(filter(None, (prompt.strip(), line)))
+    return prompt
+
+
+def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provider: str | None = None) -> str:
+    if provider is None:
+        provider = SYNTAX_PROVIDER_KLING if is_story_generation(scene) else syntax_provider_for_scene_generation(scene, scene)
+    overrides = scene.get('video_prompt_raw_by_lang')
+    if provider != SYNTAX_PROVIDER_KLING or (isinstance(overrides, dict) and overrides.get(language)):
+        return prompt
+    if scene.get('generation_mode') == 'story' and not scene.get('story_camera_reveal_requested'):
+        design = scene_camera_design(scene)
+        if motion := design.get('camera_motion'):
+            from .story_generation import _safe_story_camera_direction
+
+            if (safe_motion := _safe_story_camera_direction(motion)) != motion:
+                cleaned = prompt.replace(f'Approved camera movement: {motion}', '').strip()
+                scene = {**scene, 'camera_design': {**design, 'camera_motion': safe_motion}}
+                return append_approved_motion(scene, cleaned)
+    return append_approved_motion(scene, prompt)
+
+
+def update_kling_camera_design_from_feedback(scene: dict, prompt: str) -> None:
+    if not is_story_generation(scene) and syntax_provider_for_scene_generation(scene, scene) != SYNTAX_PROVIDER_KLING:
+        return
+    motion_keys = {label.casefold(): key for key, label in CAMERA_MOTION_LABELS}
+    changes = {}
+    for line in prompt.splitlines():
+        label, separator, value = line.partition(':')
+        if separator and (key := motion_keys.get(label.strip().casefold())):
+            changes[key] = value.strip()
+    if changes:
+        scene['camera_design'] = {**scene_camera_design(scene), **normalize_camera_design(changes)}
+
+
 def apply_camera_design(scene, start_prompt, video_prompt):
     design = scene_camera_design(scene)
     framing = design.get('framing')
     if start_prompt and framing and framing.casefold() not in start_prompt.casefold():
         start_prompt += f' Кадр на 0:00. {framing}'
     if video_prompt is not None:
-        for key, label in (('camera_motion', 'Approved camera movement'), ('foreground_motion', 'Foreground motion')):
-            motion = design.get(key)
-            if motion and motion.casefold() not in video_prompt.casefold():
-                video_prompt += f' {label}: {motion}'
-    if video_prompt:
         for key, label in (("performance_direction", "Acting and attention"), ("cut_to_next", "Final pose for the edit")):
             planned = _scene_note(scene, key, width=500)
-            if planned and planned not in video_prompt:
+            if video_prompt and planned and planned not in video_prompt:
                 video_prompt += f" {label}: {planned}"
+        video_prompt = append_approved_motion(scene, video_prompt)
     return start_prompt, video_prompt
 
 
@@ -144,7 +192,7 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     camera = _scene_note(scene, "camera_direction", "shot_type")
     action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step", width=360)
     direction = _scene_note(scene, "performance_direction", width=360)
-    if not any((framing, camera, action, direction)):
+    if not any((framing, camera, action, direction, camera_motion, design.get('foreground_motion'))):
         return ""
 
     previous_pose = _scene_note(previous, "cut_to_next", "display_action", "action")
@@ -169,10 +217,9 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
         lines.append(f"Движение камеры. {camera_motion}")
     if not camera_motion and framing and camera and not camera.isascii() and camera.casefold() not in framing.casefold():
         lines.append(f"Ракурс. {camera}")
+    if stage in {"start", "video"} and design.get("foreground_motion"):
+        lines.append(f"Движение перед камерой. {design['foreground_motion']}")
     if stage == "video":
-        motion = design.get("foreground_motion")
-        if motion:
-            lines.append(f"Движение перед камерой. {motion}")
         if scene.get("day_story_foley"):
             sound = _scene_note(scene, "sound_design")
             if sound:

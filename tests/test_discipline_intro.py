@@ -498,3 +498,13 @@ def test_intro_paths_and_approval_survive_session_cache_for_drafts_and_final_wor
     assert cached["discipline_intro_video_path"] == str(intro)
     assert cached["discipline_intro_approved_video_path"] == str(intro)
     assert cached["discipline_intro_approved_provider"] == "veo"
+def test_grandma_kling_intro_shows_both_camera_beats_with_audio_off():
+    from app.discipline_intro import format_intro_camera_plan
+
+    project = 'grandma_kitchen'
+    prompt = discipline_intro_video_prompt({}, project_slug=project, native_audio=False)
+    plan = format_intro_camera_plan(project)
+    assert 'первые 4 секунды' in plan and 'С 4-й по 8-ю секунду' in plan
+    assert 'внук' in plan.lower() and 'бабуш' in plan.lower()
+    assert 'gentle smooth push-in' in prompt and 'smoothly redirects' in prompt
+    assert 'Generate no audio.' in prompt and 'Voice lock' not in prompt

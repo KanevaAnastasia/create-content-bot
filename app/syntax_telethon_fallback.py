@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from uuid import uuid4
 
+from .camera_direction import CAMERA_MOTION_LABELS
 from .syntax_getvideo_download import fetch_mp4_bytes_from_getvideo_page
 from .syntax_image_prepare import prepare_syntax_frame_bytes
 from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, extract_json_object, gemini_generate_sync
@@ -2236,12 +2237,21 @@ def _prepare_prompt_for_syntax(prompt: str, *, max_len: int | None = None) -> tu
         original = f"{token} {body}".strip()
     if len(original) <= limit:
         return original, False
-    body_limit = limit - len(token) - 1 if token else limit
+    motion_prefixes = tuple(f'{label}:'.casefold() for _, label in CAMERA_MOTION_LABELS)
+    main_lines, motion_lines = [], []
+    for line in original.splitlines():
+        if line.strip().casefold().startswith(motion_prefixes):
+            motion_lines.append(line.strip())
+        else:
+            main_lines.append(line)
+    motion = '\n'.join(dict.fromkeys(motion_lines))
+    body = '\n'.join(main_lines) if motion else original
+    body_limit = limit - (len(token) + 1 if token else 0) - (len(motion) + 1 if motion else 0)
     if body_limit <= 0:
         return None
-    shortened = _shorten_prompt_for_syntax_with_gemini_sync(original, max_len=body_limit)
+    shortened = _shorten_prompt_for_syntax_with_gemini_sync(body, max_len=body_limit)
     if shortened is None:
-        shortened = _shorten_prompt_for_syntax_locally(original, max_len=body_limit)
+        shortened = _shorten_prompt_for_syntax_locally(body, max_len=body_limit)
         logger.warning(
             "syntax_prompt_shorten.local_fallback original_chars=%s shortened_chars=%s limit=%s",
             len(original),
@@ -2251,6 +2261,8 @@ def _prepare_prompt_for_syntax(prompt: str, *, max_len: int | None = None) -> tu
     if shortened and token:
         shortened = re.sub(r"^\s*lang\s*[:=]\s*[a-z]{2,8}\b\s*", "", shortened, flags=re.IGNORECASE)
         shortened = f"{token} {shortened}".strip()
+    if shortened and motion:
+        shortened = f'{shortened}\n{motion}'
     if not shortened or len(shortened) > limit:
         return None
     return shortened, True

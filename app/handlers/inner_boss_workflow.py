@@ -137,6 +137,8 @@ def draft_script(idea: str) -> str:
             CAMERA_STAGING_RULES + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
             "Все заголовки строго «Сцена N. Название · 7 секунд», подставь длительность от 3 до 15 секунд. "
             "Внутри сцены чередуй описания действия и отдельные реплики в порядке монтажа. "
+            "Движение камеры в большинстве сцен пиши отдельной строкой «Движение камеры:» после описания действия. "
+            "Если перед объективом движется деталь, укажи её траекторию отдельной строкой «Движение перед камерой:». "
             "Речь оформляй только Босс: «реплика» или Герой: «реплика». Не используй имена в диалоге. "
             "Звуковые эффекты пиши отдельной строкой «Звук:». Надписи без озвучки пиши строками «Титр:». "
             "Если две части одной мысли должны появляться по очереди, дай им отдельные строки «Титр:» "
@@ -209,7 +211,8 @@ def _snapshot(session):
     session["image_scene_index"] = data["index"]
     session["scenes_plan"] = [
         {"scene": index, "text": scene["body"], "duration_sec": scene.get("video_duration") or scene["duration"],
-         "generation_mode": "story", "discipline_narrative_mode": BOSS}
+         "generation_mode": "story", "discipline_narrative_mode": BOSS,
+         **({'camera_design': scene['camera_design']} if scene.get('camera_design') else {})}
         for index, scene in enumerate(data["scenes"], 1)
     ]
 
@@ -698,7 +701,7 @@ def _strip_video_prompt_boilerplate(text):
 
 
 def _video_prompt(scene, duration, opening, appearance):
-    from ..camera_direction import MOTION_CAMERA_GUIDANCE
+    from ..camera_direction import MOTION_CAMERA_GUIDANCE, append_approved_motion
 
     override = _strip_video_prompt_boilerplate(str(scene.get("video_prompt_override") or ""))
     performance_cue = _video_dialogue_direction(scene)
@@ -716,11 +719,12 @@ def _video_prompt(scene, duration, opening, appearance):
     )
     cue_notes = "\n".join(f"At {at:g}s: {action}." for at, action in cues)
     entrance = "Boss enters at the scripted moment and is visible before his first line." if appearance else ""
-    return "\n".join(filter(None, (
+    prompt = "\n".join(filter(None, (
         "Keep the framing and characters consistent with the supplied artwork.",
         MOTION_CAMERA_GUIDANCE,
         " ".join(filter(None, (opening, appearance))), entrance, performance_cue, cue_notes,
     )))
+    return append_approved_motion(scene, prompt)
 
 
 def _video_prompt_for_review(scene):

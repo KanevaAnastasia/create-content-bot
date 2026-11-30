@@ -2,9 +2,80 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from app.camera_direction import format_scene_review, stage_start_frame_prompt
 from app.handlers import handlers_media_scene as media, handlers_state_scene as state
 from app.handlers import handlers_state_media as runtime_media
+
+
+@pytest.mark.parametrize('mode,model', [
+    ('silence', ''), ('story', ''), ('story', 'veo3_fast'), ('visualization', ''),
+    ('long', 'kling_3_0'), ('normal', 'kling_3_0'),
+])
+def test_saved_kling_motion_is_in_approval_and_retry(mode, model):
+    move = 'Камера едет вправо за ложкой и замирает над чашкой.'
+    foreground = 'Край занавески колышется от сквозняка.'
+    scene = {
+        'generation_mode': mode, 'model': model, 'video_prompt': 'Grandma stirs the soup.',
+        'prompt_meta_json': {'camera_design': {'camera_motion': move, 'foreground_motion': foreground}},
+    }
+    assert move in media._video_approval_text(scene, 0, 1)
+    pending = {'source': 'scene_batch', 'entries_by_lang': {'ru': {'prompt': 'Old prompt.'}}}
+    runtime_media._refresh_video_provider_choice_payloads(scene, pending, ['ru'])
+    prompt = runtime_media._scene_syntax_prompt_for_language(scene, 'ru', pending['entries_by_lang']['ru']['prompt'])
+    assert prompt.count(move) == prompt.count(foreground) == 1
+
+
+def test_runtime_keeps_veo_raw_overrides_and_static_kling_unchanged():
+    design = {'camera_motion': 'Короткий наезд.'}
+    for extra in ({'model': 'veo3_fast', 'camera_design': design},
+                  {'camera_design': design, 'video_prompt_raw_by_lang': {'ru': True}},
+                  {'camera_design': {'framing': 'Из-за косяка.'}}):
+        scene = {'generation_mode': 'silence', 'video_prompt': 'Same framing.', **extra}
+        assert runtime_media._scene_video_prompt_for_language(scene, 'ru') == 'Same framing.'
+        assert 'Короткий наезд' not in media._video_approval_text(scene, 0, 1)
+
+
+def test_story_retry_respects_approved_source_boundaries():
+    scene = {'generation_mode': 'story', 'video_prompt': 'He sits.',
+             'camera_design': {'camera_motion': 'Tilt up to the ceiling.'}}
+    for prompt in (media._video_approval_text(scene, 1, 1),
+                   runtime_media._scene_syntax_prompt_for_language(scene, 'ru', scene['video_prompt'])):
+        assert 'Tilt up' not in prompt
+        assert 'Approved camera movement:' in prompt
+
+    scene['camera_design']['camera_motion'] = 'Slide to the right.'
+    scene['video_prompt'] += '\nApproved camera movement: Slide to the right.'
+    prompt = runtime_media._scene_video_prompt_for_language(scene, 'ru')
+    assert 'Keep the camera strictly inside the existing source-image boundaries' in prompt
+    assert prompt.endswith('Approved camera movement: Slide to the right.')
+
+
+def test_explicit_camera_feedback_replaces_previous_kling_move():
+    from app.camera_direction import update_kling_camera_design_from_feedback
+
+    scene = {'model': 'kling_3_0', 'video_prompt': 'Hero turns.\nApproved camera movement: Slide left.',
+             'camera_design': {'framing': 'Через плечо.', 'camera_motion': 'Slide left.'}}
+    update_kling_camera_design_from_feedback(scene, 'Hero turns.\nApproved camera movement: Hold the camera fixed.')
+    assert scene['camera_design']['framing'] == 'Через плечо.'
+    prompt = runtime_media._scene_video_prompt_for_language(scene, 'ru')
+    assert 'Slide left.' not in prompt
+    assert prompt.endswith('Approved camera movement: Hold the camera fixed.')
+
+
+def test_syntax_compaction_keeps_exact_approved_camera_and_foreground(monkeypatch):
+    from app.syntax_telethon_fallback import _prepare_prompt_for_syntax
+
+    monkeypatch.setattr('app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync',
+                        lambda prompt, *, max_len: 'Hands stir the sauce.')
+    move = 'Approved camera movement: Slide to the right until the spoon is in focus.'
+    foreground = 'Foreground motion: A falling leaf crosses the frame just before the slide stops.'
+    prompt = f"lang:ru {'Detail. ' * 300}\n{move}\n{foreground}\n{'More action. ' * 200}"
+    compact, shortened = _prepare_prompt_for_syntax(prompt, max_len=1000)
+    assert shortened and len(compact) <= 1000
+    assert compact.startswith('lang:ru ')
+    assert compact.count(move) == compact.count(foreground) == 1
 
 
 def test_review_shows_actual_handoff_on_both_sides_of_a_shot():
@@ -26,7 +97,7 @@ def test_review_shows_actual_handoff_on_both_sides_of_a_shot():
     assert "Склейка по жесту" in video
     assert "Рука Васи там же, теперь над колодой" in video
     assert "Проверить в клипе" in video
-    assert "Рука поднимает телефон к груди" not in format_scene_review(scenes, 1, stage="start")
+    assert "Рука поднимает телефон к груди" in format_scene_review(scenes, 1, stage="start")
     assert "Финал ролика" in format_scene_review(scenes, 2, stage="video")
 
 

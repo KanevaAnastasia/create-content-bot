@@ -15,7 +15,7 @@ from telegram import ReplyKeyboardMarkup, Update
 from ..assets import ASSETS
 from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
-from ..camera_direction import format_scene_review, stage_start_frame_prompt
+from ..camera_direction import format_scene_review, kling_scene_motion_prompt, stage_start_frame_prompt
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
 from .handlers_media_core import (
     _decode_b64,
@@ -304,7 +304,8 @@ def _video_approval_text(scene: dict, scene_index: int, total: int, *, languages
         prompt_by_lang[current_lang] = fallback_prompt
     prompt_blocks = []
     for lang in resolved_languages:
-        prompt_blocks.append(f"[{lang}]\n{prompt_by_lang.get(lang, '').strip() or '—'}")
+        prompt = kling_scene_motion_prompt(scene, lang, prompt_by_lang.get(lang, '').strip())
+        prompt_blocks.append(f"[{lang}]\n{prompt or '—'}")
     prompts_text = "\n\n".join(prompt_blocks) if prompt_blocks else "—"
     model = str(scene.get("model", "kling")).strip()
     duration = scene.get("duration_sec", 4)
@@ -506,7 +507,10 @@ async def _rewrite_video_prompt_by_format_instruction(current_prompt: str, forma
         "Перепиши video prompt по фидбеку пользователя.\n"
         "Верни только один готовый prompt на английском, без пояснений, заголовков и служебных меток.\n"
         "Не копируй в ответ строки `ФИДБЕК ПОЛЬЗОВАТЕЛЯ`, `ТЕКУЩИЙ VIDEO PROMPT` или похожую разметку.\n"
-        "Сохрани смысл сцены, действие и предметную непрерывность.\n\n"
+        "Сохрани смысл сцены, действие и предметную непрерывность. "
+        "Сохрани указания `Approved camera movement:` и `Foreground motion:` отдельными строками дословно. "
+        "Если фидбек меняет одно из них, используй ту же метку отдельной строкой и запиши новую траекторию. "
+        "Если пользователь убирает движение камеры, явно укажи, что камера остаётся неподвижной.\n\n"
         f"{RUSSIAN_YO_RULE}\n\n"
         f"ФИДБЕК ПОЛЬЗОВАТЕЛЯ:\n{format_instruction.strip()}\n\n"
         f"ТЕКУЩИЙ VIDEO PROMPT:\n{current_prompt.strip()}\n"

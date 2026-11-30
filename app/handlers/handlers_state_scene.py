@@ -137,6 +137,7 @@ from ..discipline_intro import (
     discipline_intro_character_references,
     discipline_intro_start_frame_prompt,
     discipline_intro_video_prompt,
+    format_intro_camera_plan,
     generate_discipline_intro_audio,
     intro_character_names,
     is_project_intro_session,
@@ -1658,6 +1659,7 @@ async def _generate_discipline_intro_start_frame(
     )
     await _reply_text_with_optional_markup(
         update,
+        f"{format_intro_camera_plan(project_slug)}\n\n"
         "«ОК» — запустить бесплатный Veo. «Без интро» — продолжить основную историю. "
         "«ПЕРЕГЕНЕРИРОВАТЬ» или текстовая правка — новый кадр Vertex.",
         reply_markup=_discipline_intro_image_approval_markup(),
@@ -1679,7 +1681,7 @@ async def _generate_discipline_intro_video_candidate(
         return True
     provider_key = "kling" if str(provider).strip().lower() == "kling" else "veo"
     project_slug = str(session.get(PROJECT_KEY_SESSION) or "").strip()
-    use_native_character_voices = project_slug == PROJECT_KEY_GRANDMA_CAT_COOKING
+    use_native_character_voices = provider_key == "veo" and project_slug == PROJECT_KEY_GRANDMA_CAT_COOKING
     provider_label = "Kling 3.0" if provider_key == "kling" else "Veo 3.1 Lite"
     await reply_text_without_keyboard(
         update.message,
@@ -1705,7 +1707,7 @@ async def _generate_discipline_intro_video_candidate(
                 session[DISCIPLINE_INTRO_AUDIO_PATH_SESSION_KEY] = str(audio_path)
         result = await asyncio.to_thread(
             try_generate_via_syntax,
-            prompt=discipline_intro_video_prompt(dialogue, project_slug=project_slug),
+            prompt=discipline_intro_video_prompt(dialogue, project_slug=project_slug, native_audio=use_native_character_voices),
             model="kling_3_0" if provider_key == "kling" else "veo_3_1_lite",
             duration_sec=8,
             start_image=image_path.read_bytes(),
@@ -1778,6 +1780,7 @@ async def _generate_discipline_intro_video_candidate(
         )
     await _reply_text_with_optional_markup(
         update,
+        f"{format_intro_camera_plan(project_slug)}\n\n"
         "Выберите: «Апрув», «Без интро», «ПЕРЕГЕНЕРИРОВАТЬ VEO» или «ПЕРЕГЕНЕРИРОВАТЬ KLING». "
         "После апрува продолжу обычный процесс истории.",
         reply_markup=_discipline_intro_video_approval_markup(),
@@ -2021,6 +2024,7 @@ async def _handle_waiting_discipline_intro_video_approval_state(
         )
     await _reply_text_with_optional_markup(
         update,
+        f"{format_intro_camera_plan(session.get(PROJECT_KEY_SESSION))}\n\n"
         "Выберите: «Апрув», «Без интро», «ПЕРЕГЕНЕРИРОВАТЬ VEO» или «ПЕРЕГЕНЕРИРОВАТЬ KLING».",
         reply_markup=_discipline_intro_video_approval_markup(),
     )
