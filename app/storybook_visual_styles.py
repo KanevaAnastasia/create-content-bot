@@ -3,8 +3,8 @@
 STORYBOOK_STYLES = {
     'painted_fairytale': {
         'label': 'Живописная сказка',
-        'description': 'Мазки гуаши и масла, янтарный свет и глубокие оливковые тени.',
-        'prompt': 'Cinematic hand-painted fairytale illustration. Visible gestural oil and gouache strokes, broken drawn edges, expressive eyes, amber highlights and deep olive shadows. Layered atmospheric perspective and an intact, recognizable character silhouette.',
+        'description': 'Рисованная сказка с крупными выразительными глазами, неровным мазком и янтарным боковым светом.',
+        'prompt': 'Hand-painted 2D cinematic fairytale. Luminous oversized cartoon eyes, dark sweeping hair marks, expressive irregular ink lines and broken oil-and-gouache brushstrokes. Amber light against rich olive-brown shadow. Painted depth and warm rim light separate the silhouettes. Preserve the approved face or muzzle shape and distinctive proportions. Full painted frame with soft rounded cartoon forms and visible brushwork.',
         'prop_prompt': 'Hand-painted storybook prop with clear shape, visible oil-and-gouache brushwork, broken painted edges, amber light and muted olive shadows. Preserve the working parts and silhouette.',
         'preview_path': 'assets/story/painted_fairytale_preview.jpg',
         'reference_path': '',

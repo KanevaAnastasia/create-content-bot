@@ -2181,9 +2181,9 @@ def _story_character_reference_prompt(
         "Покажи одного и того же персонажа дважды: крупный портрет лица и фигуру в полный рост в нейтральной позе. "
         + style_clause
         +
-        f"Изображаемый человек: {character.get('display_name')}. Сохрани его индивидуальные черты лица и возраст из описания, не заменяй типовым красивым лицом. "
-        "Одежда и причёска соответствуют времени действия. Лицо чёткое и пригодно как референс для следующих кадров. "
-        "Не добавляй других людей, животных, предметы в руках или сюжетное действие. "
+        f"Изображаемый персонаж: {character.get('display_name')}. Сохрани его индивидуальные черты, вид и возраст из описания. "
+        "Одежда и причёска, если они есть, соответствуют времени действия. Лицо или мордочка хорошо различимы. "
+        "Никаких других персонажей, предметов в руках или сюжетного действия. "
         "Если приложен референс другой возрастной версии, это строго тот же человек: сохрани геометрию лица, глаза, "
         "нос и отличительные признаки, меняя только возраст, волосы и возрастно уместную одежду.\n"
         f"Идентификатор одной личности: {same_group}. Возрастная версия: {age_stage}.\n"
@@ -2210,6 +2210,8 @@ async def _generate_story_character_reference(
     index: int,
     feedback: str = "",
 ) -> bool:
+    from ..storybook_visual_styles import STORYBOOK_STYLES
+
     if session.get("discipline_narrative_mode") == "lives_archive":
         from ..story_generation import validate_historical_cast
         validate_historical_cast(session.get(STORY_CHARACTER_BIBLE_SESSION_KEY) or [])
@@ -2255,15 +2257,37 @@ async def _generate_story_character_reference(
     if identity_refs:
         primary_style_refs = []
     references = [*identity_refs, *same_person_refs, *primary_style_refs]
+    style_key = normalize_story_visual_style(session.get(STORY_VISUAL_STYLE_SESSION_KEY))
+    style_sample = STORYBOOK_STYLES.get(style_key)
+    identity_direction = ''
+    if identity_refs:
+        identity_direction = (
+            ' Первый приложенный референс задаёт личность исполнителя: сохрани узнаваемые индивидуальные черты. '
+            'Пропорции головы, глаз и тела, степень карикатурности и материал полностью возьми из выбранной стилистики. '
+            'Фотография не задаёт реализм или анатомические пропорции результата. '
+        )
+        if style_sample or story_style_uses_character_references_only(style_key):
+            identity_direction = (
+                ' Первый приложенный референс задаёт личность персонажа: сохрани узнаваемые индивидуальные черты, '
+                'силуэт, форму мордочки или лица и различимые пропорции, окрас или цвет одежды. '
+            )
     try:
+        if style_sample:
+            sample_path = Path(__file__).resolve().parents[2] / style_sample['preview_path']
+            if sample_path.is_file():
+                references.append(sample_path.read_bytes())
+                identity_direction += (
+                    ' Последнее изображение задаёт только технику, фактуру, свет и способ изображения материала. '
+                    'Покажи только заданного персонажа или предмет, сохрани его форму и цвета из описания. '
+                )
         image_bytes = await asyncio.to_thread(
             generate_image_vertex,
             _story_character_reference_prompt(
                 character,
-                story_visual_style=str(session.get(STORY_VISUAL_STYLE_SESSION_KEY) or ""),
+                story_visual_style=style_key,
                 feedback=feedback,
                 has_project_style_reference=bool(primary_style_refs),
-            ) + (" Первый приложенный референс задаёт личность исполнителя: сохрани узнаваемые индивидуальные черты, но пропорции головы, глаз и тела, степень карикатурности и материал полностью возьми из выбранной стилистики. Фотография не задаёт реализм или анатомические пропорции результата. " if identity_refs else ""),
+            ) + identity_direction,
             reference_images=references or None,
             aspect_ratio="9:16",
         )

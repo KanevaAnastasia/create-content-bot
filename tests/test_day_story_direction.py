@@ -38,6 +38,35 @@ def test_reopening_style_menu_sends_previews_to_the_queue_chat():
     assert bot.send_message.await_args.kwargs['reply_markup']
 
 
+def test_selected_storybook_sample_guides_knopka_style_without_replacing_identity(monkeypatch, tmp_path):
+    from app.handlers import handlers_state_scene as scene
+
+    asset = tmp_path / 'knopka.jpg'
+    asset.write_bytes(b'original-knopka')
+    character = {'id': 'discipline_knopka', 'display_name': 'Кнопка', 'asset_uri': asset.as_uri(),
+                 'requires_reference': True, 'description': 'Лилово-серая белочка-мышка с большими ушами.'}
+    session = {'story_character_bible': [character], 'story_visual_style': 'painted_fairytale'}
+    request = {}
+
+    def generate(prompt, **kwargs):
+        request.update(prompt=prompt, **kwargs)
+        return b'new-knopka'
+
+    monkeypatch.setattr(scene, 'generate_image_vertex', generate)
+    monkeypatch.setattr(scene, 'safe_reply_photo', AsyncMock())
+    monkeypatch.setattr(scene, '_store_story_character_image', lambda *args: str(tmp_path / 'saved.png'))
+    monkeypatch.setattr(scene, 'SESSIONS', {})
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    asyncio.run(scene._generate_story_character_reference(update, chat_id=1, session=session, index=0))
+    identity, style_example = request['reference_images']
+    assert identity == b'original-knopka'
+    assert style_example.startswith(b'\xff\xd8')
+    assert 'Изображаемый персонаж: Кнопка' in request['prompt']
+    assert 'силуэт, форму мордочки или лица и различимые пропорции' in request['prompt']
+    assert 'только технику, фактуру' in request['prompt']
+    assert 'никаких других персонажей' in request['prompt'].lower()
+
+
 def test_day_story_persists_framing_motion_and_style_reference_requirements(monkeypatch):
     camera = {'framing': 'Door jamb near lens, Vasily and laptop midground, window behind.',
               'foreground_motion': 'The curtain edge stirs once beside the lens.'}
@@ -62,9 +91,9 @@ def test_day_story_persists_framing_motion_and_style_reference_requirements(monk
             {'id': 'vasily', 'description': 'Вася', 'asset_uri': 'file:///identity.png'},
             {'id': 'knopka', 'description': 'Кнопка', 'asset_uri': 'file:///cat.png'},
             {'id': 'anastasia', 'description': 'Анастасия'}])
-    assert {a['id'] for a in result['character_bible'] if a['requires_reference']} == {'vasily', 'prop_clock'}
+    assert {a['id'] for a in result['character_bible'] if a['requires_reference']} == {'vasily', 'knopka', 'prop_clock'}
     assert result['json_plan'][0]['story_visual_style_key'] == 'warm_storybook_3d'
-    assert result['json_plan'][0]['characters'] == ['vasily']
+    assert result['json_plan'][0]['characters'] == ['vasily', 'knopka']
     from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
     restored = {}
     merge_scene_prompt_payload(restored, _scene_prompt_payload(result['json_plan'][0]))

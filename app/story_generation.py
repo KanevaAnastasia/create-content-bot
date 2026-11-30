@@ -1258,11 +1258,11 @@ def enforce_discipline_narrative_cast(scenes, project_characters):
         if not hero:
             raise ValueError("Для режима нужен утверждённый Василий в проекте.")
         cat_id = _discipline_knopka_character_id(project_characters)
+        if scenes[0].get(MODE_KEY) == DAY_STORY and not cat_id:
+            raise ValueError('Для истории нужны утверждённые референсы Васи и Кнопки.')
         cast = {c['id']: c for c in project_characters}
         for scene in scenes:
-            ids = [hero['id']]
-            if scene.get(MODE_KEY) == DAY_STORY and cat_id and cat_id in (scene.get('characters') or []):
-                ids.append(cat_id)
+            ids = [hero['id'], cat_id] if scene.get(MODE_KEY) == DAY_STORY else [hero['id']]
             scene['characters'] = ids
             scene['story_character_descriptions'] = {key: cast[key]['description'] for key in ids}
             scene['story_character_labels'] = {key: cast[key]['display_name'] for key in ids}
