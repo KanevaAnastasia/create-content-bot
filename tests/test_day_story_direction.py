@@ -38,7 +38,7 @@ def test_reopening_style_menu_sends_previews_to_the_queue_chat():
     assert bot.send_message.await_args.kwargs['reply_markup']
 
 
-def test_selected_storybook_sample_guides_knopka_style_without_replacing_identity(monkeypatch, tmp_path):
+def test_selected_storybook_sample_sets_proportions_and_identity_supplies_recognizable_traits(monkeypatch, tmp_path):
     from app.handlers import handlers_state_scene as scene
 
     asset = tmp_path / 'knopka.jpg'
@@ -58,12 +58,12 @@ def test_selected_storybook_sample_guides_knopka_style_without_replacing_identit
     monkeypatch.setattr(scene, 'SESSIONS', {})
     update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
     asyncio.run(scene._generate_story_character_reference(update, chat_id=1, session=session, index=0))
-    identity, style_example = request['reference_images']
+    style_example, identity = request['reference_images']
     assert identity == b'original-knopka'
     assert style_example.startswith(b'\xff\xd8')
     assert 'Изображаемый персонаж: Кнопка' in request['prompt']
-    assert 'силуэт, форму мордочки или лица и различимые пропорции' in request['prompt']
-    assert 'только технику, фактуру' in request['prompt']
+    assert 'Первое изображение задаёт стилистику, пропорции, фактуру и свет' in request['prompt']
+    assert 'Второе изображение подсказывает узнаваемые черты' in request['prompt']
     assert 'никаких других персонажей' in request['prompt'].lower()
 
 

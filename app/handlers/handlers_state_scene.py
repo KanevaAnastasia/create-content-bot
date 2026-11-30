@@ -2266,7 +2266,7 @@ async def _generate_story_character_reference(
             'Пропорции головы, глаз и тела, степень карикатурности и материал полностью возьми из выбранной стилистики. '
             'Фотография не задаёт реализм или анатомические пропорции результата. '
         )
-        if style_sample or story_style_uses_character_references_only(style_key):
+        if story_style_uses_character_references_only(style_key):
             identity_direction = (
                 ' Первый приложенный референс задаёт личность персонажа: сохрани узнаваемые индивидуальные черты, '
                 'силуэт, форму мордочки или лица и различимые пропорции, окрас или цвет одежды. '
@@ -2275,11 +2275,18 @@ async def _generate_story_character_reference(
         if style_sample:
             sample_path = Path(__file__).resolve().parents[2] / style_sample['preview_path']
             if sample_path.is_file():
-                references.append(sample_path.read_bytes())
-                identity_direction += (
-                    ' Последнее изображение задаёт только технику, фактуру, свет и способ изображения материала. '
-                    'Покажи только заданного персонажа или предмет, сохрани его форму и цвета из описания. '
+                references.insert(0, sample_path.read_bytes())
+                identity_direction = (
+                    ' Первое изображение задаёт стилистику, пропорции, фактуру и свет нового образа. '
+                    'Покажи только заданного персонажа или предмет в этой визуальной манере. '
                 )
+                if identity_refs:
+                    identity_direction += (
+                        'Второе изображение подсказывает узнаваемые черты: причёску, характерные брови и цвет одежды '
+                        'или вид, форму ушей, окрас и хвост зверька. Встрой эти приметы в визуальный язык первого изображения. '
+                        'Из первого изображения возьми моделировку лица или мордочки, пропорции фигуры, '
+                        'характер глаз и материал. Это правило имеет приоритет над фактурой в исходном описании. '
+                    )
         image_bytes = await asyncio.to_thread(
             generate_image_vertex,
             _story_character_reference_prompt(
