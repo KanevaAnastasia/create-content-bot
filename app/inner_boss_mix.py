@@ -166,7 +166,7 @@ def accent_scene_numbers(scenes):
     return [index for index, scene in enumerate(scenes, 1) if "accent" in _scene_track(scene).split(":")[2:]]
 
 
-def score(path, scenes, *, duration, intro_duration, silence, include_music=True, events=()):
+def score(path, scenes, *, duration, intro_duration, silence, include_music=True, events=(), speech=None):
     """Write an exact-length, reusable music-and-foley stem without an external provider."""
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Inner Boss soundtrack requires a positive timeline.")
@@ -273,6 +273,11 @@ def score(path, scenes, *, duration, intro_duration, silence, include_music=True
                 return gain * soft * pulse * np.clip(ts / 0.13, 0, 1) * np.clip((length - ts) / 0.2, 0, 1)
 
             add(at, length, atmosphere)
+
+    if speech:
+        at, pcm = speech
+        samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768
+        add(at, len(samples) / SAMPLE_RATE, lambda ts: samples[:len(ts)])
 
     with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))

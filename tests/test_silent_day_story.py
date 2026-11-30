@@ -115,3 +115,105 @@ def test_render_foley_from_final_scene_lengths_without_music(tmp_path):
         reader.setpos(int(5.1 * rate))
         assert not any(reader.readframes(int(0.1 * rate)))
         assert any(reader.readframes(int(0.25 * rate)))
+
+
+def test_spoken_end_caption_uses_one_timed_cue_and_mixes_over_the_scene(tmp_path):
+    import wave
+    from app.day_story_silent import END_TITLE, end_title_scene, write_foley_stem
+    from app.inner_boss_mix import SAMPLE_RATE
+    from app.post_production import _build_end_title_cue
+
+    voice = tmp_path / 'line.wav'
+    with wave.open(str(voice), 'wb') as audio:
+        audio.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\x00\x20' * SAMPLE_RATE)
+    scene = {'day_story_silent': True, **end_title_scene('lower', spoken=True), 'end_title_audio_path': str(voice)}
+    cue, _ = _build_end_title_cue(scene, language='ru', start_sec=30, end_sec=37)
+    assert cue['text'] == END_TITLE
+    assert (cue['start_sec'], cue['end_sec']) == (35.0, 36.0)
+    assert cue['vertical_anchor_ratio'] >= 0.8
+
+    path = tmp_path / 'mix.wav'
+    assert write_foley_stem(path, [({'day_story_silent': True}, 30), (scene, 7)], 0, closing_cue=cue,
+                           closing_audio_path=voice)
+    with wave.open(str(path), 'rb') as audio:
+        assert audio.getnframes() == 37 * SAMPLE_RATE
+        audio.setpos(34 * SAMPLE_RATE)
+        assert not any(audio.readframes(SAMPLE_RATE))
+        assert any(audio.readframes(SAMPLE_RATE))
+        assert not any(audio.readframes(SAMPLE_RATE))
+
+
+def test_kling_english_camera_command_leads_and_survives_retry_formatting(monkeypatch):
+    from app.camera_direction import kling_scene_motion_prompt
+    from app.handlers import handlers_state_media as media
+    from app.syntax_telethon_fallback import _prepare_prompt_for_syntax
+
+    move = 'Dolly in toward the desk until the laptop fills more of the frame.'
+    scene = {'model': 'kling_3_0', 'generation_mode': 'story', 'duration_sec': 5, 'day_story_silent': True,
+             'camera_design': {'camera_motion': 'Плавный наезд к столу.', 'camera_prompt_en': move}}
+    rendered = kling_scene_motion_prompt(scene, 'ru', 'lang:ru Vasya gathers the cards.')
+    assert rendered.splitlines()[1] == f'Approved camera movement: {move}'
+    recomposed = media._force_video_prompt_aspect_ratio(media._compose_speechless_video_prompt(scene, 'ru', rendered), '9:16')
+    retry = kling_scene_motion_prompt(scene, 'ru', recomposed)
+    assert retry.splitlines()[1] == f'Approved camera movement: {move}'
+    assert retry.count(move) == 1
+    assert 'Плавный наезд' not in retry
+    monkeypatch.setattr('app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync',
+                        lambda prompt, *, max_len: 'Vasya gathers the cards.')
+    shortened, _ = _prepare_prompt_for_syntax(retry + ' Keep the opened laptop.' * 100, max_len=1000)
+    assert shortened.startswith(f'lang:ru Approved camera movement: {move}')
+
+
+def test_letter_title_approval_prepares_vasya_audio_only_on_approval(monkeypatch):
+    from unittest.mock import Mock
+    from app.handlers import handlers_state_media as media
+
+    prepare_voice = Mock(return_value='/tmp/example-line.wav')
+    finish = AsyncMock()
+    monkeypatch.setattr(media, 'prepare_end_caption_audio', prepare_voice)
+    monkeypatch.setattr(media, '_finish_scene_media_production', finish)
+    monkeypatch.setattr(media, '_show_day_story_end_title', AsyncMock())
+    shot = {'scene': 7}
+    session = {'story_title': 'Уже не сегодня', 'generation_run_id': 'current', 'production': {'json_plan': [shot]}}
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    asyncio.run(media.handle_day_story_end_title_state(update, session, 'Ниже'))
+    prepare_voice.assert_not_called()
+    asyncio.run(media.handle_day_story_end_title_state(update, session, 'Утвердить титр'))
+    prepare_voice.assert_called_once_with('current')
+    finish.assert_awaited_once()
+    assert shot['end_title_audio_path'] == '/tmp/example-line.wav'
+    assert shot['end_title_by_lang'] == {'ru': 'Уже не сегодня'}
+
+
+def test_closing_audio_is_trimmed_and_reused(monkeypatch, tmp_path):
+    import io
+    import wave
+    from unittest.mock import Mock
+    from uuid import uuid4
+
+    import pytest
+
+    from app.ai_approval_service import _resolve_ffmpeg
+    from app.day_story_silent import END_TITLE, prepare_end_caption_audio
+    from app.discipline_modes import MALE_VOICE_ID
+    from app.inner_boss_mix import SAMPLE_RATE
+
+    if not _resolve_ffmpeg():
+        pytest.skip('ffmpeg is unavailable')
+    audio = io.BytesIO()
+    with wave.open(audio, 'wb') as source:
+        source.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
+        silence = b'\x00\x00' * (SAMPLE_RATE // 3)
+        tone = b'\x00\x30\x00\xd0' * (SAMPLE_RATE // 2)
+        source.writeframes(silence + tone + silence)
+    synthesize = Mock(return_value=SimpleNamespace(audio_bytes=audio.getvalue()))
+    monkeypatch.setattr('app.elevenlabs_tts.generate_elevenlabs_speech', synthesize)
+    monkeypatch.chdir(tmp_path)
+    run_id = uuid4()
+    path = prepare_end_caption_audio(run_id)
+    assert prepare_end_caption_audio(run_id) == path
+    synthesize.assert_called_once_with(END_TITLE, voice_id=MALE_VOICE_ID, language_code='ru')
+    with wave.open(path) as closing_line:
+        assert closing_line.getframerate() == SAMPLE_RATE
+        assert 0.85 < closing_line.getnframes() / SAMPLE_RATE < 1.15

@@ -95,6 +95,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "end_title_by_lang",
     "end_title_style",
     "end_title_duration_sec",
+    "end_title_audio_path",
     "visualization_output_policy",
     "era_style",
     "time_period",

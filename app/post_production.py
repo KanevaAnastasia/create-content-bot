@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import wave
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -1737,6 +1738,9 @@ def _build_end_title_cue(
     duration = scene.get("end_title_duration_sec")
     if isinstance(duration, (int, float)) and duration > 0:
         start = max(start, end - duration)
+    if voice_path := scene.get("end_title_audio_path"):
+        with wave.open(str(voice_path), "rb") as voice:
+            end = min(end, start + voice.getnframes() / voice.getframerate())
     if end <= start:
         return None, style
     return (
@@ -4111,6 +4115,7 @@ def build_post_production(
             clean_path = tmp_path / f"final_clean_master_{language}.mp4"
             emit_progress(language, "clean_building", "Building clean master")
             _concat_segments(ffmpeg=ffmpeg, list_path=concat_list, dest_path=clean_path)
+            end_cue, closing_audio_path = None, None
             if selected_segments:
                 end_item = selected_segments[-1]
                 end_duration = float(
@@ -4127,6 +4132,7 @@ def build_post_production(
                     end_sec=end_start + end_duration,
                 )
                 if end_cue is not None:
+                    closing_audio_path = end_item["scene"].get("end_title_audio_path")
                     end_title_ass_path = tmp_path / f"end_title_{language}.ass"
                     _write_burned_subtitle_ass(
                         end_title_ass_path,
@@ -4158,7 +4164,8 @@ def build_post_production(
             foley_timeline = [
                 (item["scene"], float(item["actual_duration"])) for item in selected_segments
             ]
-            if write_foley_stem(foley_path, foley_timeline, intro_duration):
+            if write_foley_stem(foley_path, foley_timeline, intro_duration,
+                                closing_cue=end_cue, closing_audio_path=closing_audio_path):
                 foley_master = tmp_path / f"final_clean_master_{language}_foley.mp4"
                 emit_progress(language, "foley_building", "Adding sound effects on the editing timeline")
                 _replace_master_audio_with_narration(

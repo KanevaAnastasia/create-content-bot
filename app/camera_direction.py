@@ -37,6 +37,8 @@ CAMERA_PROMPT_RULES = (
 SCENE_REVIEW_PLANNING = (
     "Верни camera_design с полями framing (исходная композиция), camera_motion (траектория камеры внутри клипа) "
     "и foreground_motion (что движется перед объективом). Для неподвижной камеры camera_motion оставь пустым. "
+    "Для Kling добавь camera_prompt_en: одна короткая команда на английском с траекторией, моментом начала "
+    "и остановкой. Описывай заметное смещение кадра от конкретной детали к другой. "
     "Для каждой сцены опиши performance_direction по-русски: что зритель замечает первым, "
     "какое действие и его результат нужно увидеть. В start_frame_state отдельно опиши неподвижную позу, расстояние "
     "от руки до предмета и исходное состояние предметов за мгновение до первого нового действия клипа. "
@@ -78,7 +80,7 @@ MOTION_CAMERA_GUIDANCE = (
 def normalize_camera_design(value):
     if not isinstance(value, dict):
         return {}
-    return {key: value[key].strip()[:500] for key in ('framing', 'camera_motion', 'foreground_motion')
+    return {key: value[key].strip()[:500] for key in ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en')
             if isinstance(value.get(key), str) and value[key].strip()}
 
 
@@ -107,6 +109,21 @@ def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provid
     overrides = scene.get('video_prompt_raw_by_lang')
     if provider != SYNTAX_PROVIDER_KLING or (isinstance(overrides, dict) and overrides.get(language)):
         return prompt
+    design = scene_camera_design(scene)
+    english = ' '.join(design.get('camera_prompt_en', '').split())
+    if prompt and english and design.get('camera_motion'):
+        if scene.get('generation_mode') == 'story' and not scene.get('story_camera_reveal_requested'):
+            from .story_generation import _safe_story_camera_direction
+
+            english = _safe_story_camera_direction(english)
+        label = CAMERA_MOTION_LABELS[0][1]
+        line = f'{label}: {english}'
+        prompt = append_approved_motion(scene, prompt).replace(f'{label}: {" ".join(design["camera_motion"].split())}', '')
+        prompt = prompt.replace(line, '').strip()
+        tokens = prompt.split(maxsplit=1)
+        if tokens and tokens[0].lower() in {f'lang:{language}', f'lang={language}'}:
+            return '\n'.join((tokens[0], line, *tokens[1:]))
+        return '\n'.join(filter(None, (line, prompt)))
     if scene.get('generation_mode') == 'story' and not scene.get('story_camera_reveal_requested'):
         design = scene_camera_design(scene)
         if motion := design.get('camera_motion'):
@@ -129,7 +146,12 @@ def update_kling_camera_design_from_feedback(scene: dict, prompt: str) -> None:
         if separator and (key := motion_keys.get(label.strip().casefold())):
             changes[key] = value.strip()
     if changes:
-        scene['camera_design'] = {**scene_camera_design(scene), **normalize_camera_design(changes)}
+        design = scene_camera_design(scene)
+        if changes.get('camera_motion') == design.get('camera_prompt_en'):
+            changes.pop('camera_motion')
+        elif changes.get('camera_motion'):
+            design.pop('camera_prompt_en', None)
+        scene['camera_design'] = {**design, **normalize_camera_design(changes)}
 
 
 def apply_camera_design(scene, start_prompt, video_prompt):

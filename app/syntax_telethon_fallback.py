@@ -2232,21 +2232,28 @@ def _prepare_prompt_for_syntax(prompt: str, *, max_len: int | None = None) -> tu
     if not original:
         return None
     token = _expected_lang_token_from_prompt(original)
+    body = original
     if token:
         body = re.sub(r"^\s*lang\s*[:=]\s*[a-z]{2,8}\b\s*", "", original, flags=re.IGNORECASE)
         original = f"{token} {body}".strip()
     if len(original) <= limit:
         return original, False
     motion_prefixes = tuple(f'{label}:'.casefold() for _, label in CAMERA_MOTION_LABELS)
+    lead_camera = ''
     main_lines, motion_lines = [], []
-    for line in original.splitlines():
+    for index, line in enumerate(body.splitlines()):
         if line.strip().casefold().startswith(motion_prefixes):
-            motion_lines.append(line.strip())
+            if index == 0 and line.strip().casefold().startswith(motion_prefixes[0]):
+                lead_camera = line.strip()
+            else:
+                motion_lines.append(line.strip())
         else:
             main_lines.append(line)
     motion = '\n'.join(dict.fromkeys(motion_lines))
-    body = '\n'.join(main_lines) if motion else original
+    body = '\n'.join(main_lines) if motion or lead_camera else original
     body_limit = limit - (len(token) + 1 if token else 0) - (len(motion) + 1 if motion else 0)
+    if lead_camera:
+        body_limit -= len(lead_camera) + 1
     if body_limit <= 0:
         return None
     shortened = _shorten_prompt_for_syntax_with_gemini_sync(body, max_len=body_limit)
@@ -2260,9 +2267,10 @@ def _prepare_prompt_for_syntax(prompt: str, *, max_len: int | None = None) -> tu
         )
     if shortened and token:
         shortened = re.sub(r"^\s*lang\s*[:=]\s*[a-z]{2,8}\b\s*", "", shortened, flags=re.IGNORECASE)
-        shortened = f"{token} {shortened}".strip()
-    if shortened and motion:
-        shortened = f'{shortened}\n{motion}'
+    if shortened:
+        shortened = '\n'.join(filter(None, (lead_camera, shortened, motion)))
+        if token:
+            shortened = f"{token} {shortened}".strip()
     if not shortened or len(shortened) > limit:
         return None
     return shortened, True
