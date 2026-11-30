@@ -439,7 +439,7 @@ def generate_advertising_scene_plan(
         "(например, чистка мебели или кроссовок) или небольшой историей. Верни только строгий JSON-объект с ключами title, "
         "content_type и scenes. content_type: recipe, how_to или story. scenes: от 3 до 6 последовательных сцен по 8 секунд для Veo 3 Fast.\n"
         "Выбирай количество сцен по сюжету: достаточно 3 — не растягивай до 6. Каждая сцена обязана иметь: scene, speech_ru, action, visual_description, shot_type, characters, product_use, "
-        "continuity_anchors, retention_function, micro_events, camera_design (framing, foreground_motion). "
+        "continuity_anchors, retention_function, micro_events, camera_design (framing, camera_motion, foreground_motion). "
         f"{speech_rule}"
         "Если это рецепт: хук/результат, ключевые шаги, финальная подача. Если how_to: проблема, подготовка, 2–3 понятных действия, "
         "видимый результат до/после. Если story: хук, завязка, развитие, поворот и финальный вывод. Не превращай нерецептурный источник в готовку.\n"

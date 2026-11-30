@@ -88,3 +88,19 @@ def test_provider_retry_never_resends_a_skipped_end_frame():
     payload = runtime_media._scene_video_provider_payload_for_language(scene, pending, "ru")
     assert payload["start_image_b64"] == "saved-start"
     assert "end_image_b64" not in payload
+
+
+def test_planned_camera_motion_is_visible_in_review_and_applies_only_to_video():
+    from app.camera_direction import apply_camera_design, normalize_camera_design
+
+    move = "Камера плавно едет влево вслед за рукой и останавливается у карты."
+    foreground = "Край шторы колышется при сквозняке."
+    design = {"framing": "Край косяка, рука и окно.", "camera_motion": move, "foreground_motion": foreground}
+    scene = {"action": "Вася ставит карту.", "camera_design": normalize_camera_design(design)}
+    assert scene["camera_design"]["camera_motion"] == move
+    still, video = apply_camera_design(scene, "Рука держит карту над столом.", "Animate the hand.")
+    assert move not in still and "Край косяка" in still
+    assert move in video and foreground in video
+    review = format_scene_review([scene], 0, stage="video")
+    assert "Движение камеры. " + move in review
+    assert "Движение перед камерой. " + foreground in review

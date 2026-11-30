@@ -149,12 +149,12 @@ SHORT_FORMATS[LEARNING] = ShortFormat(
     'Один метод обучения в рисованном опыте Васи и Кнопки, с источником и проверкой.',
     LEARNING_RULES,
     '2D книжная гуашь, учебная мастерская Васи и Кнопки. Один опыт, один главный предмет. '
-    'Вид сверху или через плечо выбирается в раскадровке и остаётся стабильным внутри сцены. '
+    'Вид сверху или через плечо выбирается в раскадровке. Камера может сопровождать руку, сохраняя читаемость опыта. '
     'Покажи условие, попытку, сверку и новую проверку. Прошедшие дни обозначаются монтажом. '
     'Кнопка меняет условие или проверяет результат, не просто украшает кадр. '
     'Учебные формулы, слова и даты добавляются при монтаже; геометрия и действия понятны без мелкого текста.',
     'Плоская книжная гуашь в 2D. Вася и Кнопка по референсам, ясный учебный предмет и свободный фон.',
-    'Hand-painted 2D gouache. Locked-off camera within each shot. One readable learning experiment, '
+    'Hand-painted 2D gouache. Follow the approved camera path and keep the diagram readable. One learning experiment, '
     'controlled hand movement and visible verification. Preserve the exact diagram and character models.',
 )
 SHORT_FORMATS[DAY_STORY] = ShortFormat(

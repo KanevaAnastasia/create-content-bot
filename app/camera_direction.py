@@ -7,6 +7,14 @@ CAMERA_STAGING_RULES = (
     "передний план у объектива, герой или действие на среднем плане, узнаваемый задний план. "
     "Для наблюдения из дверного проёма поставь камеру снаружи комнаты и оставь край косяка перед объективом. "
     "Для взгляда через плечо оставь часть плеча наблюдателя у края кадра и покажи, на кого или на что он смотрит. "
+    "В большинстве клипов запланируй одно движение камеры, привязанное к поступку, взгляду или развязке. "
+    "Опиши по-русски, откуда, куда и когда движется камера и на чём останавливается. "
+    "Выбирай по смыслу панораму, наезд, отъезд, боковое или обратное сопровождение, короткую дугу. "
+    "Резкую панораму используй, когда она подхватывает быстрый поворот взгляда или бросок. "
+    "Верхняя точка и подъём с отъездом уместны, если декорация и границы движения утверждены. "
+    "Взгляд через плечо, кадр глазами героя, низкий ракурс и план на двоих описывают композицию. "
+    "Для них тоже можно отдельно задать движение. Уважай явно утверждённую неподвижную камеру, "
+    "фиксированные панели, стык непрерывного кадра и паузу на титр. "
     "Если в сцене уместен воздух или погода, назови реальный источник движения: сквозняк колышет занавеску, "
     "лист или снежинка пересекает пространство между объективом и героем. Укажи траекторию и момент, "
     "сохрани читаемыми лица, главные предметы и контакты рук. Не добавляй осадки, сквозняк и реквизит вразрез "
@@ -17,12 +25,16 @@ CAMERA_STAGING_RULES = (
 CAMERA_PROMPT_RULES = (
     "Carry the approved camera design into the actual prompts. In the still frame, describe the static viewpoint, "
     "near-lens edge or shoulder if planned, focal action plane and visible background. Describe only their positions at 0:00. "
-    "In the video specify the planned trajectory and timing of wind, cloth, or a foreground particle when applicable. "
+    "In the video execute the approved camera_motion from the exact starting framing, with its trigger, path, "
+    "speed and stop. Keep the action and intended sightline readable throughout. Treat foreground motion separately: "
+    "specify the approved timing and path of wind-driven cloth or foreground particles when applicable. "
     "Maintain the sightline and keep the subject readable. For a locked camera, keep the frame fixed while those elements move. "
     "Respect approved framing, reference actions, exact user directions and mode constraints.\n"
 )
 
 SCENE_REVIEW_PLANNING = (
+    "Верни camera_design с полями framing (исходная композиция), camera_motion (траектория камеры внутри клипа) "
+    "и foreground_motion (что движется перед объективом). Для неподвижной камеры camera_motion оставь пустым. "
     "Для каждой сцены опиши performance_direction по-русски: что зритель замечает первым, "
     "какое действие и его результат нужно увидеть. В start_frame_state отдельно опиши неподвижную позу, расстояние "
     "от руки до предмета и исходное состояние предметов за мгновение до первого нового действия клипа. "
@@ -54,7 +66,8 @@ STILL_CAMERA_GUIDANCE = (
 )
 
 MOTION_CAMERA_GUIDANCE = (
-    'Сохрани заданный ракурс, цель взгляда и глубину исходного кадра. Если в действии уже есть ветер '
+    'Начни с исходного ракурса. Выполни утверждённое движение камеры с заданным началом, траекторией и остановкой. '
+    'Сохрани цель взгляда и глубину исходного кадра. Если в действии уже есть ветер '
     'или падающая частица, покажи движение ткани или траекторию между объективом и героем. '
     'Оставь главное действие видимым.'
 )
@@ -63,18 +76,20 @@ MOTION_CAMERA_GUIDANCE = (
 def normalize_camera_design(value):
     if not isinstance(value, dict):
         return {}
-    return {key: value[key].strip()[:500] for key in ('framing', 'foreground_motion')
+    return {key: value[key].strip()[:500] for key in ('framing', 'camera_motion', 'foreground_motion')
             if isinstance(value.get(key), str) and value[key].strip()}
 
 
 def apply_camera_design(scene, start_prompt, video_prompt):
-    design = normalize_camera_design(scene.get('camera_design'))
+    design = scene_camera_design(scene)
     framing = design.get('framing')
     if start_prompt and framing and framing.casefold() not in start_prompt.casefold():
         start_prompt += f' Кадр на 0:00. {framing}'
-    motion = design.get('foreground_motion')
-    if video_prompt is not None and motion and motion.casefold() not in video_prompt.casefold():
-        video_prompt += f' Foreground motion: {motion}'
+    if video_prompt is not None:
+        for key, label in (('camera_motion', 'Approved camera movement'), ('foreground_motion', 'Foreground motion')):
+            motion = design.get(key)
+            if motion and motion.casefold() not in video_prompt.casefold():
+                video_prompt += f' {label}: {motion}'
     if video_prompt:
         for key, label in (("performance_direction", "Acting and attention"), ("cut_to_next", "Final pose for the edit")):
             planned = _scene_note(scene, key, width=500)
@@ -95,10 +110,14 @@ def _scene_note(scene: dict, *keys: str, width: int = 220) -> str:
     return ""
 
 
-def _review_composition(scene: dict) -> str:
+def scene_camera_design(scene: dict) -> dict:
     metadata = scene.get("prompt_meta_json")
     design = scene.get("camera_design") or (metadata.get("camera_design") if isinstance(metadata, dict) else None)
-    return normalize_camera_design(design).get("framing", "")
+    return normalize_camera_design(design)
+
+
+def _review_composition(scene: dict) -> str:
+    return scene_camera_design(scene).get("framing", "")
 
 
 def stage_start_frame_prompt(scene: dict, prompt: str) -> str:
@@ -119,7 +138,9 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     scene = scenes[index]
     previous = scenes[index - 1] if index > 0 else {}
     following = scenes[index + 1] if index + 1 < len(scenes) else {}
-    framing = _review_composition(scene)
+    design = scene_camera_design(scene)
+    framing = design.get("framing")
+    camera_motion = design.get("camera_motion")
     camera = _scene_note(scene, "camera_direction", "shot_type")
     action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step", width=360)
     direction = _scene_note(scene, "performance_direction", width=360)
@@ -144,12 +165,12 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     state = _scene_note(scene, "start_frame_state", width=360)
     if state:
         lines.append(f"Стартовая поза и предметы. {state}")
-    if framing and camera and not camera.isascii() and camera.casefold() not in framing.casefold():
+    if camera_motion:
+        lines.append(f"Движение камеры. {camera_motion}")
+    if not camera_motion and framing and camera and not camera.isascii() and camera.casefold() not in framing.casefold():
         lines.append(f"Ракурс. {camera}")
     if stage == "video":
-        metadata = scene.get("prompt_meta_json")
-        design = scene.get("camera_design") or (metadata.get("camera_design") if isinstance(metadata, dict) else None)
-        motion = normalize_camera_design(design).get("foreground_motion")
+        motion = design.get("foreground_motion")
         if motion:
             lines.append(f"Движение перед камерой. {motion}")
         if scene.get("day_story_foley"):

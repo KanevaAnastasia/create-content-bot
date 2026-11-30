@@ -501,7 +501,7 @@ def test_story_scene_plan_requires_and_enforces_varied_camera_directions(monkeyp
     assert [scene["camera_direction"] for scene in scenes] == [
         "slow optical zoom-in within the existing frame",
         "tracking shot",
-        "POV shot",
+        "slow horizontal pan inside the existing frame",
     ]
     assert "камера: slow optical zoom-in within the existing frame" in result["text_plan"]
 

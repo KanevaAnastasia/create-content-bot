@@ -20,7 +20,7 @@ from . import inner_boss_mix
 from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, normalize_camera_design
 from .day_story_silent import SILENT_KEY
 from .discipline_modes import (
-    ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
+    ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
     SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
     script_direction, visual_direction,
 )
@@ -68,11 +68,12 @@ STORY_VOICEOVER_MAX_WORDS = 230
 STORY_SAFE_ZOOM_IN_DIRECTION = "slow optical zoom-in within the existing frame"
 STORY_CAMERA_DIRECTION_SEQUENCE = (
     "tracking shot",
-    "POV shot",
+    "slow horizontal pan inside the existing frame",
     STORY_SAFE_ZOOM_IN_DIRECTION,
-    "over-the-shoulder shot",
+    "small lateral slide within the existing framing",
     "gentle orbit shot",
 )
+_FIXED_STORY_CAMERA_MODES = {FLOW, FORK, TWO_LIVES}
 STORY_PRESENT_ENVIRONMENT_SEQUENCE = (
     (
         "уютный домашний кабинет у большого окна",
@@ -1509,8 +1510,8 @@ def _story_camera_direction(
     preserve_requested: bool = False,
 ) -> str:
     """Keep Story camera work explicit and varied even when the planner omits it."""
-    if preserve_requested:
-        return _safe_story_camera_direction(requested, default="locked-off camera")
+    if preserve_requested and str(requested or "").strip():
+        return _safe_story_camera_direction(requested)
     if scene_index == 0:
         return STORY_SAFE_ZOOM_IN_DIRECTION
     value = _safe_story_camera_direction(requested, default="")
@@ -1521,6 +1522,21 @@ def _story_camera_direction(
     if direction.casefold() == str(previous or "").casefold():
         direction = STORY_CAMERA_DIRECTION_SEQUENCE[(fallback_index + 1) % len(STORY_CAMERA_DIRECTION_SEQUENCE)]
     return direction
+
+
+def _planned_story_camera(scene, index, mode, previous, *, approved=False):
+    design = normalize_camera_design(scene.get("camera_design"))
+    if mode in _FIXED_STORY_CAMERA_MODES:
+        design.pop("camera_motion", None)
+        return design, "locked-off camera"
+
+    motion = design.get("camera_motion")
+    requested = motion or scene.get("camera_direction") or scene.get("camera_movement")
+    preserve = bool(approved or motion or design.get("framing") or mode in {*STORY_CAST_MODES, DAY_STORY})
+    direction = _story_camera_direction(index, requested, previous=previous, preserve_requested=preserve)
+    if motion and motion != direction:
+        design.pop("camera_motion")
+    return design, direction
 
 
 _STORY_UNSAFE_VERTICAL_CAMERA_PATTERNS = (
@@ -1822,23 +1838,25 @@ def generate_story_scene_plan(
         "Варьируй действие и позу, сохраняя один главный визуальный факт в кадре. "
         if continuous else
         "Чередуй общий, средний, крупный и макро-планы; сохраняй один главный визуальный факт на кадр. "
-        "В camera_direction обязательно укажи конкретное движение или способ съёмки на английском. "
-        f"Для самого первого clip_visual всегда используй {STORY_SAFE_ZOOM_IN_DIRECTION}. "
+        "В camera_direction укажи запланированное движение на английском, а в camera_design.camera_motion "
+        "опиши его по-русски. Для первого clip_visual может подойти "
+        f"{STORY_SAFE_ZOOM_IN_DIRECTION}, если это помогает показать завязку. "
         "Никогда не используй tilt up, pan up или движение снизу вверх: они заставляют image-to-video дорисовывать область "
         "за исходным кадром, особенно потолок. Любое такое движение заменяй оптическим приближением строго внутри границ исходного изображения. "
-        "В следующих клипах осмысленно чередуй tracking shot, POV shot, optical zoom-in within the existing frame, "
-        "over-the-shoulder shot, gentle orbit shot и другие подходящие кинематографичные варианты. "
+        "В следующих клипах осмысленно чередуй tracking shot, горизонтальную панораму, приближение и короткую дугу. "
+        "POV shot и over-the-shoulder shot задают точку зрения, у них тоже может быть движение. "
         "Не повторяй одно и то же движение камеры в соседних клипах и не выбирай приём, который противоречит действию сцены."
     )
-    if short_format and not continuous and narrative_format not in FLEXIBLE_SHOT_MODES:
+    if narrative_format == FORK:
         camera_instruction = (
-            "Выбери крупность по действию и ремаркам, внутри клипа camera_direction=locked-off camera. "
-            "Не чередуй случайные движения камеры. Смена плана между клипами только по смыслу. "
+            "Обе панели «Двух исходов» сохраняют один ракурс и видимую границу. "
+            "Внутри клипа camera_direction=locked-off camera, camera_motion пусто. "
         )
     if narrative_format in {*STORY_CAST_MODES, DAY_STORY}:
         camera_instruction = (
             "Крупный план реакции и предметная деталь приветствуются. Выбирай крупность по смыслу. "
-            "Внутри клипа максимум одно мотивированное движение камеры, допустима неподвижная камера. "
+            "В большинстве клипов одно мотивированное движение камеры. "
+            "Неподвижная камера уместна для паузы, точной склейки или читаемого титра. "
             "Сохраняй направление взгляда и ось действия, не навязывай случайное вращение или смену движения. "
             "Опиши camera_direction на английском; оптический наезд внутри кадра безопаснее раскрытия неизвестного пространства. "
         )
@@ -1945,10 +1963,7 @@ def generate_story_scene_plan(
             "В последнем плане Вася закрывает ноутбук, последние две секунды остаются спокойными для монтажного титра.\n"
             + prompt
         )
-    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + (
-        "Для каждого clip_visual верни camera_design с полями framing (статика на 0:00) и "
-        "foreground_motion (что, куда и когда движется перед героем; пусто, если движения нет).\n"
-    ) + prompt
+    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     generated_character_bible = _normalize_story_character_bible(data.get("characters"))
@@ -2060,13 +2075,8 @@ def generate_story_scene_plan(
         if narrative_format == DAY_STORY:
             lighting = str(candidate.get('lighting') or '').strip() or lighting
         environment_locks[time_period] = (location, lighting, color_palette)
-        camera_design = normalize_camera_design(candidate.get('camera_design'))
-        preserve_shot = narrative_format in {*STORY_CAST_MODES, DAY_STORY}
-        camera_direction = "locked-off camera" if short_format and not preserve_shot else _story_camera_direction(
-            index,
-            candidate.get("camera_direction") or candidate.get("camera_movement"),
-            previous=previous_camera_direction,
-            preserve_requested=preserve_shot or bool(camera_design.get('framing')),
+        camera_design, camera_direction = _planned_story_camera(
+            candidate, index, narrative_format, previous_camera_direction,
         )
         previous_camera_direction = camera_direction
         if reference_style_only:
@@ -2348,6 +2358,9 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
         if not action:
             continue
         block = f"{index}. {action}"
+        move = normalize_camera_design(scene.get("camera_design")).get("camera_motion")
+        if move:
+            block += f"\nДвижение камеры. {move}"
         match = next_shot_match(scene) if index < len(scenes) else None
         if match:
             kind, pose = match
@@ -2480,12 +2493,8 @@ def generate_story_production(
         scene = dict(source_scene)
         match = next_shot_match(scenes_plan[index - 1]) if index > 0 else None
         scene["opening_match_pose"] = match[1] if match else ""
-        preserve_shot = scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY}
-        scene["camera_direction"] = "locked-off camera" if scene.get(MODE_KEY) in SHORT_FORMATS and not preserve_shot else _story_camera_direction(
-            index,
-            scene.get("camera_direction"),
-            previous=previous_camera_direction,
-            preserve_requested=preserve_shot or bool(normalize_camera_design(scene.get('camera_design')).get('framing')),
+        scene["camera_design"], scene["camera_direction"] = _planned_story_camera(
+            scene, index, scene.get(MODE_KEY), previous_camera_direction, approved=True,
         )
         previous_camera_direction = str(scene["camera_direction"])
         safe_scenes_plan.append(scene)

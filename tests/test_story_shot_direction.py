@@ -37,3 +37,24 @@ def test_shot_direction_survives_plan_restore_and_historical_prompt_compilation(
 def test_old_scenes_need_no_new_fields_and_notes_are_bounded():
     assert shot_direction_text({}) == ''
     assert len(shot_direction_text({'performance_direction': 'x' * 5000})) < 850
+
+
+def test_learning_motion_survives_production_and_fixed_panel_geometry_is_protected(monkeypatch):
+    import json
+
+    from app import discipline_modes as modes, story_generation as story
+
+    move = "Плавный боковой проезд вслед за рукой в пределах утверждённого кадра."
+    scene = {
+        "action": "Вася переставляет карточку.", "duration_sec": 4, "text": "Проверь результат.",
+        "camera_direction": "locked-off camera",
+        "camera_design": {"framing": "Руки видны через плечо.", "camera_motion": move},
+    }
+    monkeypatch.setattr(story, "gemini_generate_sync", lambda *_a, **_k: json.dumps({"prompts": [{}]}))
+    learning = story.generate_story_production([dict(scene, **{modes.MODE_KEY: modes.LEARNING})])["json_plan"][0]
+    panels = story.generate_story_production([dict(scene, **{modes.MODE_KEY: modes.TWO_LIVES})])["json_plan"][0]
+    assert move in learning["video_prompt"]
+    assert "locked-off camera" not in learning["video_prompt"].lower()
+    assert move not in learning["start_frame_prompt"]
+    assert move not in panels["video_prompt"]
+    assert panels["camera_direction"] == "locked-off camera"

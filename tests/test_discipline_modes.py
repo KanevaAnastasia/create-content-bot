@@ -297,7 +297,7 @@ def test_narrative_cast_requires_approved_reference(tmp_path):
 
 
 @pytest.mark.parametrize('mode', [m for m in modes.SHORT_FORMATS if m not in {*modes.STORY_CAST_MODES, modes.DAY_STORY}])
-def test_short_plans_preserve_four_second_clips_and_no_forced_camera(monkeypatch,mode):
+def test_short_plans_preserve_clip_timing_and_follow_mode_camera_rules(monkeypatch,mode):
     from app.discipline_craft import MOTION_RULES
     captured=[]
     def generator(prompt,**kwargs):
@@ -312,9 +312,10 @@ def test_short_plans_preserve_four_second_clips_and_no_forced_camera(monkeypatch
         assert all(0 <= row['duration_sec'] - row['timeline_duration_sec'] < 1.01 for row in plan)
     else:
         assert all(row['duration_sec'] >= 4 for row in plan)
-    assert all(row['camera_direction']=='locked-off camera' for row in plan)
+    fixed_frame = mode in {modes.FLOW, modes.FORK, modes.TWO_LIVES}
+    assert all((row['camera_direction'] == 'locked-off camera') == fixed_frame for row in plan)
     assert sum(row['timeline_duration_sec'] for row in plan)==pytest.approx(12.4)
-    if mode != modes.BOSS:
+    if fixed_frame:
         assert 'Не повторяй одно и то же движение камеры' not in captured[0]
     result=story_generation.generate_story_production(scenes_plan=plan)['json_plan']
     assert all(MOTION_RULES in row['video_prompt'] for row in result)

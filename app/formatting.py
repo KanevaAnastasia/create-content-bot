@@ -239,6 +239,7 @@ def _build_detailed_scene_plan(scenes: list[dict[str, Any]]) -> str:
         if isinstance(camera, dict):
             camera_lines = [(label, _display_text(camera.get(key))) for key, label in (
                 ('technique', 'Операторский приём'), ('purpose', 'Зачем'), ('framing', 'Композиция'),
+                ('camera_motion', 'Движение камеры'),
                 ('foreground_motion', 'Движение перед объективом'),
             ) if camera.get(key)]
             camera_block = ''.join(f'{label}. {value}\n' for label, value in camera_lines)
