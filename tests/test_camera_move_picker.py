@@ -16,6 +16,8 @@ from app.handlers.handlers_media_core import _encode_b64
 def test_catalogue_covers_all_source_variants():
     assert [len(moves) for moves in CAMERA_MOVE_GROUPS.values()] == [7, 6, 9, 11, 2, 5, 6]
     assert len({move.label for move in CAMERA_MOVES.values()}) == len(CAMERA_MOVES) == 46
+    assert len({move.example_url for move in CAMERA_MOVES.values()}) == 46
+    assert all(move.description_ru for move in CAMERA_MOVES.values())
 
 
 @pytest.mark.parametrize("provider", ["kling", "veo"])
@@ -110,6 +112,13 @@ def test_shared_picker_changes_scene_without_submitting_video(monkeypatch, has_v
                 update, None, chat_id=1, session=session, text=choice,
             )
             assert handlers_state_media.scene_media_keyboard_snapshot(session).state == "scene_media.video.camera_picker"
+        preview = update.message.reply_text.await_args
+        pan_left = CAMERA_MOVES["pan_left"]
+        assert pan_left.description_ru in preview.args[0]
+        assert '<a href="https://aicameramovements.com/#shot-02b">Смотреть пример</a>' in preview.args[0]
+        assert preview.kwargs["parse_mode"] == "HTML"
+        assert preview.kwargs["link_preview_options"].is_disabled
+        assert "camera_design" not in scene
         assert await handlers_state_media._handle_waiting_scene_media_state(
             update, None, chat_id=1, session=session, text=CAMERA_MOVES["pan_left"].label,
         )
@@ -163,8 +172,13 @@ def test_inner_boss_camera_change_opens_review_with_previous_video_intact(monkey
     update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
 
     async def choose():
-        for choice in (CAMERA_MOVE_BUTTON, next(iter(CAMERA_MOVE_GROUPS)), CAMERA_MOVES["pan_left"].label):
+        for choice in (CAMERA_MOVE_BUTTON, next(iter(CAMERA_MOVE_GROUPS))):
             await inner_boss_workflow.handle_text(update, session, choice)
+        preview = update.message.reply_text.await_args
+        assert CAMERA_MOVES["pan_left"].description_ru in preview.args[0]
+        assert "https://aicameramovements.com/#shot-02b" in preview.args[0]
+        assert "camera_design" not in scene
+        await inner_boss_workflow.handle_text(update, session, CAMERA_MOVES["pan_left"].label)
 
     asyncio.run(choose())
     video.assert_not_awaited()

@@ -16,7 +16,7 @@ from ..camera_direction import (
     CAMERA_MOVE_LABEL, kling_scene_motion_prompt, select_camera_move, selected_camera_move,
     stage_start_frame_prompt, strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
 )
-from .camera_move_picker import camera_menu_action, camera_menu_markup
+from .camera_move_picker import camera_menu_action, camera_menu_markup, show_camera_menu
 from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, SILENT_KEY, end_title_scene, prepare_end_caption_audio,
@@ -10763,11 +10763,8 @@ async def _handle_waiting_scene_media_state(
         scope = f"scene-media:{idx}"
         if camera_action := camera_menu_action(session, scope, text):
             if camera_action == "menu":
-                current = selected_camera_move(scene)
-                await _reply_text_with_optional_markup(
-                    update,
-                    f"Камера сцены {idx + 1}. Сейчас: {current.label if current else 'по сценарию'}.",
-                    reply_markup=camera_menu_markup(session, scope),
+                await show_camera_menu(
+                    update.message, session, scope, scene_number=idx + 1, current=selected_camera_move(scene),
                 )
             elif camera_action == "close":
                 await _reply_current_scene_media_keyboard(update, session, "Возвращаюсь к сцене.")

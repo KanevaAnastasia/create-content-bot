@@ -21,7 +21,7 @@ from ..inner_boss_scenes import (
     TITLE_POSITION_LABEL, effect_events, frame_actions, parse_script, render_final_master, render_scene, speech_lead,
     title_position,
 )
-from .camera_move_picker import camera_menu_action, camera_menu_markup
+from .camera_move_picker import camera_menu_action, camera_menu_markup, show_camera_menu
 
 STATE = "waiting_inner_boss_scene_workflow"
 KEY = "inner_boss_scene_workflow"
@@ -1091,11 +1091,9 @@ async def _handle_camera_move_picker(update, session, text):
         return False
     scene = data["scenes"][index]
     if action == "menu":
-        current = selected_camera_move(scene)
         _save(update, session)
-        await update.message.reply_text(
-            f"Камера сцены {index + 1}. Сейчас: {current.label if current else 'по сценарию'}.",
-            reply_markup=camera_menu_markup(data, scope),
+        await show_camera_menu(
+            update.message, data, scope, scene_number=index + 1, current=selected_camera_move(scene),
         )
         return True
     if action != "close":
