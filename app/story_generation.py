@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Any
 
 from . import inner_boss_mix
-from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, normalize_camera_design
+from .camera_direction import (
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design,
+    effective_camera_move, prefix_camera_move, scene_camera_design, selected_camera_move,
+)
 from .day_story_silent import SILENT_KEY
 from .discipline_modes import (
     ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
@@ -1525,12 +1528,20 @@ def _story_camera_direction(
 
 
 def _planned_story_camera(scene, index, mode, previous, *, approved=False):
-    design = normalize_camera_design(scene.get("camera_design"))
+    design = scene_camera_design(scene)
     if mode in _FIXED_STORY_CAMERA_MODES:
         design.pop("camera_motion", None)
+        design["planned_move"] = "static"
         return design, "locked-off camera"
 
     motion = design.get("camera_motion")
+    if preset := design.get("planned_move"):
+        if preset == "tilt_up" and not scene.get("story_camera_reveal_requested"):
+            design["planned_move"] = "slow_zoom_in"
+            design.pop("camera_motion", None)
+            return design, STORY_SAFE_ZOOM_IN_DIRECTION
+        # A preset owns the trajectory. The plan may still describe its cue.
+        return design, "locked-off camera" if preset == "static" else preset.replace("_", " ")
     requested = motion or scene.get("camera_direction") or scene.get("camera_movement")
     preserve = bool(approved or motion or design.get("framing") or mode in {*STORY_CAST_MODES, DAY_STORY})
     direction = _story_camera_direction(index, requested, previous=previous, preserve_requested=preserve)
@@ -1834,12 +1845,12 @@ def generate_story_scene_plan(
         )
     camera_instruction = (
         "Всю историю снимай в одной декорации неподвижной камерой с одной точки. "
-        "В camera_direction каждого клипа указывай locked-off camera. Положение, свет и палитра постоянны. "
+        "В camera_direction каждого клипа указывай locked-off camera и в camera_design.planned_move указывай static. "
+        "Положение, свет и палитра постоянны. "
         "Варьируй действие и позу, сохраняя один главный визуальный факт в кадре. "
         if continuous else
         "Чередуй общий, средний, крупный и макро-планы; сохраняй один главный визуальный факт на кадр. "
-        "В camera_direction укажи запланированное движение на английском, а в camera_design.camera_motion "
-        "опиши его по-русски. Для первого clip_visual может подойти "
+        "В camera_direction назови выбранный приём на английском. Для первого clip_visual может подойти "
         f"{STORY_SAFE_ZOOM_IN_DIRECTION}, если это помогает показать завязку. "
         "Никогда не используй tilt up, pan up или движение снизу вверх: они заставляют image-to-video дорисовывать область "
         "за исходным кадром, особенно потолок. Любое такое движение заменяй оптическим приближением строго внутри границ исходного изображения. "
@@ -1850,7 +1861,7 @@ def generate_story_scene_plan(
     if narrative_format == FORK:
         camera_instruction = (
             "Обе панели «Двух исходов» сохраняют один ракурс и видимую границу. "
-            "Внутри клипа camera_direction=locked-off camera, camera_motion пусто. "
+            "Внутри клипа camera_direction=locked-off camera, camera_design.planned_move=static. "
         )
     if narrative_format in {*STORY_CAST_MODES, DAY_STORY}:
         camera_instruction = (
@@ -1862,7 +1873,7 @@ def generate_story_scene_plan(
         )
     if narrative_format == TWO_LIVES:
         camera_instruction = (
-            "Две фиксированные горизонтальные панели. Во всех клипах camera_direction=locked-off camera. "
+            "Две фиксированные горизонтальные панели. Во всех клипах camera_direction=locked-off camera и camera_design.planned_move=static. "
             "Ракурс и граница панелей неизменны. Время сверху и снизу может расходиться по сценарию. "
             "Переходы по совпадающей позе, без случайных приближений и перемещения камеры. "
         )
@@ -2358,7 +2369,8 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
         if not action:
             continue
         block = f"{index}. {action}"
-        move = normalize_camera_design(scene.get("camera_design")).get("camera_motion")
+        preset = effective_camera_move(scene)
+        move = preset.label if preset else scene_camera_design(scene).get("camera_motion")
         if move:
             block += f"\nДвижение камеры. {move}"
         match = next_shot_match(scene) if index < len(scenes) else None
@@ -2456,12 +2468,13 @@ def _fallback_start_prompt(scene: dict[str, Any]) -> str:
 
 def _fallback_video_prompt(scene: dict[str, Any]) -> str:
     camera_direction = str(scene.get("camera_direction") or "subtle cinematic camera motion").strip()
+    camera = "" if effective_camera_move(scene) else f"Camera direction: {camera_direction}. "
     duration = int(round(float(scene.get("generation_duration_sec") or scene.get("duration_sec") or 3.0)))
     duration = max(3, min(15, duration)) if scene.get(MODE_KEY) in FLEXIBLE_SHOT_MODES else (4 if duration >= 4 else 3)
     return (
         f"{duration}-second Kling 3.0 image-to-video shot. No audio. No dialogue, no speech, no lip sync, no music, "
         "no ambient sound, no on-screen text, no subtitles, no logos, no watermark. "
-        f"Camera direction: {camera_direction}. "
+        f"{camera}"
         f"Animate only this visual beat: {scene.get('action')}. "
         "Use subtle natural body, fabric and environmental motion; use only the specified camera direction; preserve every character identity, object, era, "
         "location, lighting, color palette and composition from the start frame."
@@ -2533,14 +2546,17 @@ def generate_story_production(
         "carry the prop's movement across the boundary and preserve its direction, pace and screen position. "
         "No reframing, cuts or dissolves. Both project characters stay on model. "
         if continuous else
-        "Use each scene's camera_direction literally in its video prompt. "
+        "When a camera preset is missing, use the scene's camera_direction literally. "
         "Never use tilt up, pan up or any bottom-to-top camera travel. Replace it with a slow optical zoom-in that remains strictly "
         "inside the existing source-image boundaries and never reveals or generates space outside the frame, especially the ceiling. "
         "Later clips may use the approved varied tracking shot, POV shot, optical zoom-in, over-the-shoulder shot, gentle orbit shot "
         "or another planned camera technique that stays within the source frame. "
     )
     if any(scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} for scene in safe_scenes_plan):
-        camera_instruction = "Use each approved camera_direction literally, including a locked-off first shot. Do not add an unplanned zoom or camera move. Stay inside the source-image boundaries. "
+        camera_instruction = (
+            "Respect each approved camera preset, or camera_direction if there is no preset. "
+            "Do not add an unplanned zoom or camera move. Stay inside the source-image boundaries. "
+        )
     prompt = (
         "Create production prompts for an approved narrated story timeline. Return only a JSON object with key prompts, "
         "one item per input scene in exactly the same order. Each item has start_frame_prompt_ru, video_prompt_en, "
@@ -2627,15 +2643,19 @@ def generate_story_production(
             video_prompt += " " + shot_direction + " Execute only this clip's action; the boundary describes an edit, not a location morph inside this clip."
         if not user_feedback:
             start_prompt, video_prompt = apply_camera_design(scene, start_prompt, video_prompt)
-        video_prompt = _ensure_story_camera_direction(
-            video_prompt,
-            scene.get("camera_direction"),
-            duration_sec=generation_duration,
-        )
-        video_prompt = ensure_story_video_camera_safety(video_prompt, allow_reveal=bool(scene.get("story_camera_reveal_requested")))
+        if not effective_camera_move(scene):
+            video_prompt = _ensure_story_camera_direction(
+                video_prompt,
+                scene.get("camera_direction"),
+                duration_sec=generation_duration,
+            )
+        video_prompt = ensure_story_video_camera_safety(video_prompt, allow_reveal=bool(
+            selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
+        ))
         if arriving:
             video_prompt = video_prompt.replace("Kling 3.0 image-to-video", "Kling 3.0 Keyframes", 1)
             video_prompt += " Begin with the approved opening cast. Introduce the remaining characters at the scripted moment; use the approved ending frame."
+        video_prompt = prefix_camera_move(scene, video_prompt)
         excerpt = str(scene.get("narration_excerpt") or scene.get("text") or "").strip()
         scene_out = dict(scene)
         scene_out.update(

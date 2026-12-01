@@ -13,7 +13,7 @@ from uuid import UUID, uuid4, uuid5
 
 from telegram import ReplyKeyboardMarkup
 
-from ..camera_direction import prefix_selected_camera_move, select_camera_move, selected_camera_move
+from ..camera_direction import CAMERA_PRESET_IDS, effective_camera_move, prefix_camera_move, select_camera_move
 from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import BOSS, BOSS_VOICE_ID, MALE_VOICE_ID
 from ..inner_boss_scenes import (
@@ -144,7 +144,9 @@ def draft_script(idea: str) -> str:
             CAMERA_STAGING_RULES + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
             "Все заголовки строго «Сцена N. Название · 7 секунд», подставь длительность от 3 до 15 секунд. "
             "Внутри сцены чередуй описания действия и отдельные реплики в порядке монтажа. "
-            "Движение камеры в большинстве сцен пиши отдельной строкой «Движение камеры:» после описания действия. "
+            "После описания действия пиши отдельной строкой «Движение камеры: код». "
+            f"Выбери один код по смыслу из списка: {CAMERA_PRESET_IDS}. "
+            "Для фиксированного ракурса укажи static. Соблюдай стороны кадра и стык с предыдущей сценой. "
             "Если перед объективом движется деталь, укажи её траекторию отдельной строкой «Движение перед камерой:». "
             "Речь оформляй только Босс: «реплика» или Герой: «реплика». Не используй имена в диалоге. "
             "Звуковые эффекты пиши отдельной строкой «Звук:». Надписи без озвучки пиши строками «Титр:». "
@@ -739,7 +741,7 @@ def _video_prompt_for_review(scene):
     from ..syntax_telethon_fallback import _prepare_prompt_for_syntax, _syntax_prompt_max_chars
 
     text = enforce_video_prompt_visual_source_rule(_video_prompt(scene, _duration(scene), *frame_actions(scene)))
-    text = prefix_selected_camera_move(scene, text)
+    text = prefix_camera_move(scene, text, allow_planned=not scene.get("video_prompt_override"))
     limit = _syntax_prompt_max_chars()
     if not text or len(text) > limit:
         raise ValueError(f"Пришли текст видеопромпта длиной до {limit} символов.")
@@ -785,7 +787,7 @@ async def _video(update, data, scene, *, approved_prompt=None):
         raise ValueError("Для Kling Keyframes нужны два опорных кадра. Сначала открой и утверди конечный кадр.")
     end_image = Path(scene["boss_image"]).read_bytes() if needs_end else None
     prompt = approved_prompt if approved_prompt is not None else _video_prompt(scene, duration, opening, appearance)
-    prompt = prefix_selected_camera_move(scene, prompt)
+    prompt = prefix_camera_move(scene, prompt, allow_planned=not scene.get("video_prompt_override"))
     raw = await _generate_video_bytes_with_high_load_retry(
         update, prompt=prompt, model="kling_3_0", duration_sec=duration,
         start_image=start_image, end_image=end_image,
@@ -1093,7 +1095,7 @@ async def _handle_camera_move_picker(update, session, text):
     if action == "menu":
         _save(update, session)
         await show_camera_menu(
-            update.message, data, scope, scene_number=index + 1, current=selected_camera_move(scene),
+            update.message, data, scope, scene_number=index + 1, current=effective_camera_move(scene),
         )
         return True
     if action != "close":

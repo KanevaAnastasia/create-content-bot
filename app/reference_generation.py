@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .camera_direction import CAMERA_PRESET_IDS, prefix_camera_move
 from .character_catalog import CHARACTER_CATALOG, character_prompt_catalog
 from .generation_modes import GENERATION_MODE_REFERENCE
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, TEXT_MODEL_PROFILE_SHORT, gemini_generate_sync
@@ -171,12 +172,13 @@ def generate_reference_video_prompt(
         "Use the visible foreground, subject plane and background to retain depth. Keep the doorway edge or shoulder in view "
         "if present and preserve the subject's sightline. When supported by the image, specify timed "
         "wind movement, falling snow or a leaf crossing between lens and subject. Keep the main action readable. "
-        "Plan one restrained camera move that helps the main action. "
-        "Describe its start, timing, path and stopping point inside the supplied view. Keep the audio to natural room "
-        "ambience and action sounds. No speech, narration, captions, logos or music. Return only the final Veo prompt.\n\n"
+        f"Choose one restrained camera preset from: {CAMERA_PRESET_IDS}. Use static if motion does not help the action. "
+        "Return the first line as Camera preset: <code> and the rest as the final Veo prompt. "
+        "Keep any scene-specific camera timing and target inside the supplied view. The preset supplies the trajectory. "
+        "Keep the audio to natural room ambience and action sounds. No speech, narration, captions, logos or music.\n\n"
         f"CAST: {cast}"
     )
-    return str(
+    result = str(
         gemini_generate_sync(
             prompt,
             images=[frame_bytes],
@@ -184,6 +186,11 @@ def generate_reference_video_prompt(
         )
         or ""
     ).strip()
+    preset, separator, body = result.partition("\n")
+    key = re.fullmatch(r"Camera preset:\s*([a-z0-9_]+)\s*", preset, re.IGNORECASE)
+    if key and separator and body.strip():
+        return prefix_camera_move({"camera_design": {"planned_move": key[1]}}, body.strip())
+    return result
 
 
 def _clean_description(value: str) -> str:

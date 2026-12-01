@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from . import inner_boss_mix
+from .camera_moves import CAMERA_MOVES
 
 SCRIPT_HEADER = re.compile(r"(?im)^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?сцена\s+(\d+)\b[^\n]*")
 DAY_MARKER = re.compile(
@@ -106,6 +107,9 @@ def parse_script(text: str) -> list[dict]:
                 ('движение камеры', 'camera_motion'), ('движение перед камерой', 'foreground_motion'),
             ) if labels.get(label)
         }
+        if (preset := camera_design.get("camera_motion", "").casefold()) in CAMERA_MOVES:
+            camera_design["planned_move"] = preset
+            del camera_design["camera_motion"]
         if camera_design:
             scenes[-1]['camera_design'] = camera_design
         if style := TITLE_STYLES.get(labels.get("стиль титра", [""])[-1].casefold()):

@@ -30,7 +30,9 @@ from .cache import (
     set_scenes_plan,
     set_viral_concept_brief,
 )
-from .camera_direction import CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design
+from .camera_direction import (
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
+)
 from .assets import ASSETS
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from .constants import ELEVENLABS_VOICE_ID_ENV_NAME
@@ -69,7 +71,9 @@ from .scene_utils import (
 )
 from .viral_retention import enrich_scenes_with_retention, normalize_viral_concept_brief, review_first_phrase
 from .visual_props import append_visual_prop_descriptions
-from .grandma_scene_contract import SINGLE_TAKE_RULE, lock_episode_props, append_episode_prop_locks
+from .grandma_scene_contract import (
+    SINGLE_TAKE_MOTION_RULE, SINGLE_TAKE_RULE, append_episode_prop_locks, lock_episode_props, single_take_rule,
+)
 from .scene_plan_revision import exclusive_scene_number, preserve_other_scenes
 
 logger = logging.getLogger("bot")
@@ -594,9 +598,12 @@ def append_veo3_video_framing_constraints(
         return vp
     out = vp
     single_take = bool(scene and scene.get("single_take"))
-    if single_take and SINGLE_TAKE_RULE not in out:
-        out = re.sub(r"\s*veo3_framing:.*?(?=\. |\.$|$)", "", out, flags=re.IGNORECASE | re.DOTALL).strip()
-        out = f"{out} {SINGLE_TAKE_RULE}".strip()
+    if single_take:
+        framing_rule = single_take_rule(scene)
+        if framing_rule not in out:
+            out = out.replace(SINGLE_TAKE_RULE, "").replace(SINGLE_TAKE_MOTION_RULE, "")
+            out = re.sub(r"\s*veo3_framing:.*?(?=\. |\.$|$)", "", out, flags=re.IGNORECASE | re.DOTALL).strip()
+            out = f"{out} {framing_rule}".strip()
     low = out.lower()
     if not single_take and "veo3_framing:" in low and "close-up shot only" not in low:
         out = re.sub(r"\s*veo3_framing:\s*[^.]*\.?", "", out, count=1, flags=re.IGNORECASE).strip()
@@ -2893,7 +2900,7 @@ def _fallback_video_prompt_from_scene(scene: dict[str, Any]) -> str:
     continuity_state = sanitize_character_names_and_keys(str(scene.get("continuity_state") or "").strip())
     prompt = (
         f"{duration}-second cozy cartoon cooking clip, tight food-first waist-up framing, "
-        f"grandmother framed waist-up and cartoon cat recognizable, {SINGLE_TAKE_RULE if scene.get('single_take') else 'gentle camera evolution'}, accurate lip sync, "
+        f"grandmother framed waist-up and cartoon cat recognizable, {single_take_rule(scene) if scene.get('single_take') else 'gentle camera evolution'}, accurate lip sync, "
         f"no on-screen text, no subtitles, no background music. Main action: {action}."
     )
     if anchors_text:
@@ -3081,6 +3088,7 @@ async def _generate_silence_full_production(
         "Use dish_visual_brief to keep the food accurate and appetizing.\n\n"
         "If feedback is present, apply it literally to the requested scene. "
         "If targeted_final_scene_feedback is non-empty, the LAST scene start_frame_prompt_ru and video_prompt_en must visibly contain that requested food/composition.\n\n"
+        + CAMERA_PROMPT_RULES
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
     raw = await asyncio.to_thread(gemini_generate_sync, prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
@@ -3139,7 +3147,7 @@ async def _generate_silence_full_production(
         )
         scene_out["start_frame_prompt"] = append_episode_prop_locks(str(scene_out.get("start_frame_prompt") or ""), scene_out)
         enriched.append(scene_out)
-    return {"json_plan": enriched}
+    return {"json_plan": apply_production_camera_moves(enriched)}
 
 
 def _production_model_for_scene(scene: dict[str, Any], mode: str) -> str:
@@ -3310,12 +3318,17 @@ async def generate_full_production(
     if mode in {GENERATION_MODE_NORMAL, GENERATION_MODE_ADVICE}:
         comment = GRANDMA_PRODUCTION_RULES + comment
         scenes = lock_episode_props(scenes)
-    production_framing_rule = SINGLE_TAKE_RULE if any(s.get("single_take") for s in scenes) else VEO3_FAST_VIDEO_FRAMING_RULE
+    single_take_scenes = [scene for scene in scenes if scene.get("single_take")]
+    production_framing_rule = (
+        SINGLE_TAKE_MOTION_RULE
+        if any(single_take_rule(scene) == SINGLE_TAKE_MOTION_RULE for scene in single_take_scenes)
+        else SINGLE_TAKE_RULE if single_take_scenes else VEO3_FAST_VIDEO_FRAMING_RULE
+    )
     recipe_coverage_rule = (
         "Show each recipe ingredient in the correct prepared state. preparation_offscreen describes "
         "steps completed BETWEEN scenes, not actions to animate. In this shot animate only the one "
         "approved main action; no montage or time jumps to repeat preparation."
-        if any(s.get("single_take") for s in scenes) else MANDATORY_RECIPE_COVERAGE_RULE
+        if single_take_scenes else MANDATORY_RECIPE_COVERAGE_RULE
     )
     if mode == GENERATION_MODE_ADVICE:
         comment = (comment + "\n\n" + ADVICE_SCENE_RULE).strip()
@@ -3636,7 +3649,7 @@ async def generate_full_production(
             }
             scene_out["start_frame_prompt"] = append_episode_prop_locks(str(scene_out.get("start_frame_prompt") or ""), scene_out)
             enriched.append(scene_out)
-        return {"json_plan": enriched}
+        return {"json_plan": apply_production_camera_moves(enriched)}
 
     payload = {
             "scenes_in_order": _strip_location_context_for_llm(scenes),
@@ -3906,7 +3919,7 @@ async def generate_full_production(
         }
         scene_out["start_frame_prompt"] = append_episode_prop_locks(str(scene_out.get("start_frame_prompt") or ""), scene_out)
         enriched.append(scene_out)
-    return {"json_plan": enriched}
+    return {"json_plan": apply_production_camera_moves(enriched)}
 
 
 async def generate_script(text: str) -> dict[str, Any]:

@@ -142,8 +142,8 @@ Generate no on-screen text, captions, subtitles, ingredient labels or end cards.
 Frame grandma waist-up with her face intact, hands and food large in the foreground.
 Keep the cat recognizable; lower bodies may be outside the frame. Never pull
 back to show legs, floor, furniture legs or all holiday decorations. Background
-furnishings remain consistent even when outside the crop. Vary the visual focus
-between scenes, never the camera during a scene.
+furnishings remain consistent even when outside the crop. Keep the approved
+initial composition and the main action readable throughout the shot.
 Generate no music, songs or jingles. Only approved dialogue and quiet natural
 action sounds. Reuse the exact canonical voice profile for each speaking
 character in every scene; never invent a new voice description for grandma.
@@ -152,9 +152,11 @@ improve. Preserve every word and speaker. Keep editorial analysis out of spoken
 lines. Use only the approved cast. A product-label illustration or a negative
 mention does not add a live character. Stage the first frame BEFORE the main
 action, then show a small, physically executable sequence within the duration.
-Each scene is ONE continuous locked-camera shot with ONE simple main action.
-No cuts, inserts, montage, time jumps, time lapse, zoom, pan, tracking, reframing
-or angle changes inside a scene. Preparation and elapsed time happen BETWEEN
+Use one continuous locked-camera shot with one simple main action by default.
+When the scene has a non-static camera preset, use only that planned movement
+from the approved start frame. Keep the subject and critical actions visible.
+No cuts, inserts, montage, time jumps or time lapse inside a recipe scene.
+Preparation and elapsed time happen BETWEEN
 scenes, off camera; start the next scene with the specified prepared state.
 For recipe coverage, preparation_offscreen and visible prepared ingredients
 establish prior steps. Do not animate those steps again inside the current shot.

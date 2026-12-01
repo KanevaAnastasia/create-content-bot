@@ -207,6 +207,21 @@ def test_reference_video_prompt_uses_approved_frame(monkeypatch):
     assert "CAST:" in captured["prompt"]
 
 
+def test_reference_video_prompt_resolves_camera_preset_from_catalogue(monkeypatch):
+    from app.camera_moves import CAMERA_MOVES
+
+    def fake_generate(prompt, **kwargs):
+        assert "Camera preset: <code>" in prompt
+        assert "dolly_in" in prompt
+        assert CAMERA_MOVES["dolly_in"].command not in prompt
+        return "Camera preset: dolly_in\nAt 1s: the hero opens the door."
+
+    monkeypatch.setattr(reference, "gemini_generate_sync", fake_generate)
+
+    result = reference.generate_reference_video_prompt(b"approved-frame")
+    assert result == f"Approved camera movement: {CAMERA_MOVES['dolly_in'].command}\nAt 1s: the hero opens the door."
+
+
 def test_legacy_reference_video_prompt_drops_automatic_voice_and_lip_sync():
     from app.handlers.handlers_state_media import _compose_locked_video_prompt
     from app.pipeline import VEO3_FAST_VIDEO_FRAMING_RULE, VOICE_CONTINUITY_RULE

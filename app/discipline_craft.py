@@ -1,6 +1,6 @@
 """Editorial vocabulary and generation constraints; not a virality scoring model."""
 from textwrap import shorten
-from .camera_direction import MATCH_CUT_LABELS, scene_camera_design, selected_camera_move
+from .camera_direction import MATCH_CUT_LABELS, effective_camera_move, scene_camera_design
 
 TECHNIQUES = {
     'attention': (
@@ -142,7 +142,7 @@ def format_story_camera_plan(scene: dict) -> str:
         return ''
 
     design = scene_camera_design(scene)
-    chosen_move = selected_camera_move(scene)
+    chosen_move = effective_camera_move(scene)
     motion = chosen_move.label if chosen_move else design.get('camera_motion')
     shot = shorten(str(scene.get('shot_type') or ''), width=75, placeholder='…')
     camera = '' if motion else shorten(str(scene.get('camera_direction') or ''), width=140, placeholder='…')

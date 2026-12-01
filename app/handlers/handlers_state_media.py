@@ -13,7 +13,8 @@ from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from ..character_catalog import sanitize_character_names_and_keys
 from ..camera_direction import (
-    CAMERA_MOVE_LABEL, kling_scene_motion_prompt, select_camera_move, selected_camera_move,
+    CAMERA_MOVE_LABEL, effective_camera_move, kling_scene_motion_prompt, prefix_camera_move,
+    select_camera_move, selected_camera_move,
     stage_start_frame_prompt, strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
 )
 from .camera_move_picker import camera_menu_action, camera_menu_markup, show_camera_menu
@@ -5570,10 +5571,10 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
             base = re.sub(r"^\s*lang\s*[:=]\s*[a-z]{2}\s+", "", base, flags=re.IGNORECASE)
         speech = _scene_speech_for_language(scene, language)
         if speech and speech != _speech_from_video_prompt(base):
-            return _sync_scene_text_into_video_prompt(base, speech)
-        return base.strip()
+            base = _sync_scene_text_into_video_prompt(base, speech)
+        return prefix_camera_move(scene, base.strip())
     if _is_speechless_video_scene(scene):
-        return _compose_speechless_video_prompt(scene, language, prompt)
+        return prefix_camera_move(scene, _compose_speechless_video_prompt(scene, language, prompt))
     prompt_dialogue = _manual_dialogue_from_video_prompt(prompt)
     base_prompt = append_prompt_timing_hints(sanitize_character_names_and_keys(prompt), None, duration_sec=0.0)
     out = enforce_video_prompt_voice_requirements(base_prompt, scene, target_language=language)
@@ -5589,7 +5590,7 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
     plan = _speech_plan_for_locked_video_prompt(scene, language, speech, out)
     out = append_prompt_timing_hints(out, plan, duration_sec=float(scene.get("duration_sec") or 0.0))
     out = _ensure_advertising_product_video_lock(scene, out)
-    return _prefix_video_prompt_with_language(out, language)
+    return prefix_camera_move(scene, _prefix_video_prompt_with_language(out, language))
 
 
 def _ensure_advertising_product_video_lock(scene: dict, prompt: str) -> str:
@@ -10764,7 +10765,7 @@ async def _handle_waiting_scene_media_state(
         if camera_action := camera_menu_action(session, scope, text):
             if camera_action == "menu":
                 await show_camera_menu(
-                    update.message, session, scope, scene_number=idx + 1, current=selected_camera_move(scene),
+                    update.message, session, scope, scene_number=idx + 1, current=effective_camera_move(scene),
                 )
             elif camera_action == "close":
                 await _reply_current_scene_media_keyboard(update, session, "Возвращаюсь к сцене.")

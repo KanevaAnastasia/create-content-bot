@@ -506,6 +506,31 @@ def test_story_scene_plan_requires_and_enforces_varied_camera_directions(monkeyp
     assert "камера: slow optical zoom-in within the existing frame" in result["text_plan"]
 
 
+def test_story_planner_can_return_short_camera_catalogue_keys(monkeypatch):
+    from app.camera_moves import CAMERA_MOVES
+
+    def fake_gemini(prompt, **_kwargs):
+        assert "camera_design.planned_move" in prompt
+        assert all(key in prompt for key in CAMERA_MOVES)
+        assert CAMERA_MOVES["dolly_in"].command not in prompt
+        return json.dumps({"scenes": [
+            {"visual": "Герой открывает книгу.", "camera_design": {"planned_move": "dolly_in"}},
+            {"visual": "Герой перелистывает страницу.", "camera_design": {"planned_move": "static"}},
+            {"visual": "Герой смотрит в окно.", "camera_design": {"planned_move": "pan_right"}},
+        ]}, ensure_ascii=False)
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", fake_gemini)
+    result = story_generation.generate_story_scene_plan(
+        source_story="История",
+        voiceover_text="Герой открывает книгу. Он листает страницы. Затем он смотрит в окно.",
+        duration_sec=9,
+        alignment={},
+    )
+    assert [scene["camera_design"]["planned_move"] for scene in result["json_plan"]] == [
+        "dolly_in", "static", "pan_right",
+    ]
+
+
 def test_story_scene_plan_keeps_location_until_a_meaningful_transition(monkeypatch):
     captured_prompt = ""
 

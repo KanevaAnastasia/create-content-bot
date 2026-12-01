@@ -11,7 +11,8 @@ from typing import Any
 from .advertising_speech import AdviceDialogueReviewRequired, regenerate_advice_dialogue, validate_scene_speech
 from .grandma_editorial import GRANDMA_STORY_RULES, GRANDMA_PRODUCTION_RULES
 from .camera_direction import (
-    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, normalize_camera_design,
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
+    normalize_camera_design, scene_camera_design,
 )
 from .grandma_scene_contract import lock_episode_props, append_episode_prop_locks
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
@@ -439,7 +440,7 @@ def generate_advertising_scene_plan(
         "(например, чистка мебели или кроссовок) или небольшой историей. Верни только строгий JSON-объект с ключами title, "
         "content_type и scenes. content_type: recipe, how_to или story. scenes: от 3 до 6 последовательных сцен по 8 секунд для Veo 3 Fast.\n"
         "Выбирай количество сцен по сюжету: достаточно 3 — не растягивай до 6. Каждая сцена обязана иметь: scene, speech_ru, action, visual_description, shot_type, characters, product_use, "
-        "continuity_anchors, retention_function, micro_events, camera_design (framing, camera_motion, foreground_motion). "
+        "continuity_anchors, retention_function, micro_events, camera_design (framing, planned_move=static, foreground_motion). "
         f"{speech_rule}"
         "Если это рецепт: хук/результат, ключевые шаги, финальная подача. Если how_to: проблема, подготовка, 2–3 понятных действия, "
         "видимый результат до/после. Если story: хук, завязка, развитие, поворот и финальный вывод. Не превращай нерецептурный источник в готовку.\n"
@@ -501,7 +502,7 @@ def generate_advertising_scene_plan(
                 "display_action": action,
                 "visual_description": f"{_clean_text(candidate.get('visual_description') or action, 1000)} {product_lock_ru}",
                 "shot_type": _clean_text(candidate.get("shot_type"), 120) or "close-up",
-                "camera_design": normalize_camera_design(candidate.get('camera_design')),
+                "camera_design": {**normalize_camera_design(candidate.get("camera_design")), "planned_move": "static"},
                 "start_frame_state": _clean_text(candidate.get("start_frame_state"), 600),
                 "performance_direction": _clean_text(candidate.get("performance_direction"), 500),
                 "cut_to_next": _clean_text(candidate.get("cut_to_next"), 500),
@@ -579,6 +580,8 @@ def generate_advertising_production(
     # invariant here too, so resumed legacy sessions cannot request an EN render.
     languages = ["ru"]
     scenes_plan = lock_episode_props([dict(scene) for scene in scenes_plan])
+    for scene in scenes_plan:
+        scene["camera_design"] = {**scene_camera_design(scene), "planned_move": "static"}
     payload = {
         "scenes": [_production_scene_payload(scene) for scene in scenes_plan],
         "product_brief": product_brief,
@@ -701,4 +704,4 @@ def generate_advertising_production(
         scene_out["video_prompt"] = scene_out["video_prompt_by_lang"]["ru"]
         scene_out["start_frame_prompt"] = append_episode_prop_locks(scene_out["start_frame_prompt"], scene_out)
         enriched.append(scene_out)
-    return {"json_plan": enriched}
+    return {"json_plan": apply_production_camera_moves(enriched)}

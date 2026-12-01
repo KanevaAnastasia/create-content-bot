@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,9 +9,12 @@ from app.camera_direction import kling_scene_motion_prompt, scene_camera_design,
 from app.camera_moves import CAMERA_MOVE_BUTTON, CAMERA_MOVE_GROUPS, CAMERA_MOVES
 from app.discipline_craft import format_story_camera_plan
 from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+from app import pipeline, story_generation
+from app.discipline_modes import MODE_KEY, TWO_LIVES
 from app.handlers import handlers_state_media, inner_boss_workflow
 from app.handlers.camera_move_picker import GROUP_BACK, MENU_CLOSE, camera_menu_action
 from app.handlers.handlers_media_core import _encode_b64
+from app.inner_boss_scenes import parse_script
 
 
 def test_catalogue_covers_all_source_variants():
@@ -59,6 +63,64 @@ def test_camera_selection_survives_scene_snapshot():
     assert scene_camera_design(restored) == {"camera_motion": "Pan right.", "selected_move": "crane_up"}
     assert CAMERA_MOVES["crane_up"].label in format_story_camera_plan(restored)
     assert "Pan right." not in format_story_camera_plan(restored)
+
+
+def test_planned_preset_is_used_for_veo_and_can_be_replaced():
+    scene = {"camera_design": {"planned_move": "dolly_in"}}
+    action = "lang:ru\nAt 1s: the hero opens the door."
+    preview = kling_scene_motion_prompt(scene, "ru", action, provider="veo")
+    assert preview.splitlines()[1] == f"Approved camera movement: {CAMERA_MOVES['dolly_in'].command}"
+    assert preview.endswith("At 1s: the hero opens the door.")
+    select_camera_move(scene, "static")
+    revised = kling_scene_motion_prompt(scene, "ru", preview, provider="veo")
+    assert CAMERA_MOVES["static"].command in revised
+    assert CAMERA_MOVES["dolly_in"].command not in revised
+
+
+def test_planned_preset_respects_exact_manual_video_prompt():
+    scene = {"camera_design": {"planned_move": "dolly_in"}, "video_prompt_raw_by_lang": {"en": True}}
+    action = "Keep the camera static while the hero opens the door."
+    assert kling_scene_motion_prompt(scene, "en", action, provider="veo") == action
+
+
+def test_production_carries_planned_camera_to_saved_video_prompt(monkeypatch):
+    gemini = Mock(return_value=json.dumps({"prompts": [{"video_prompt_en": "She lifts the lid."}]}))
+    monkeypatch.setattr(pipeline, "gemini_generate_sync", gemini)
+    scenes = [{"scene": 1, "duration_sec": 8, "model": "veo3_fast", "text": "Поднимаю крышку.",
+               "camera_design": {"planned_move": "dolly_in"}}]
+    frames = [{"start_frame_prompt_ru": "Кастрюля на столе", "end_frame_prompt_ru": "пусто"}]
+    result = asyncio.run(pipeline.generate_full_production(scenes, frames, target_languages=["ru"]))["json_plan"][0]
+    gemini.assert_called_once()
+    assert '"planned_move":"dolly_in"' in gemini.call_args.args[0]
+    assert result["video_prompt"].startswith(f"Approved camera movement: {CAMERA_MOVES['dolly_in'].command}\n")
+    assert "locked-camera shot" not in result["video_prompt"]
+    assert result["video_prompt_by_lang"]["ru"] == result["video_prompt"]
+    assert CAMERA_MOVES["dolly_in"].command not in result["start_frame_prompt"]
+    framing = pipeline.append_veo3_video_framing_constraints(result["video_prompt"], result)
+    assert "only the approved camera movement" in framing
+    assert "hands, utensils and food never obscure her face" in framing
+
+
+@pytest.mark.parametrize(("mode", "chosen", "expected"), [
+    (None, "dolly_in", "dolly_in"),
+    (None, "tilt_up", "slow_zoom_in"),
+    (TWO_LIVES, "dolly_in", "static"),
+])
+def test_story_production_respects_mode_and_source_frame(monkeypatch, mode, chosen, expected):
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", Mock(return_value='{"prompts": []}'))
+    scene = {"action": "Герой закрывает книгу.", "camera_design": {"planned_move": chosen}, MODE_KEY: mode}
+    built = story_generation.generate_story_production([scene])["json_plan"][0]
+    assert built["camera_design"]["planned_move"] == expected
+    assert built["video_prompt"].startswith(f"Approved camera movement: {CAMERA_MOVES[expected].command}\n")
+    assert "Camera direction:" not in built["video_prompt"]
+
+
+def test_inner_boss_reads_catalogue_key_from_script():
+    scene = parse_script("Сцена 1. Рассвет · 5 секунд\nГерой открывает окно.\nДвижение камеры: dolly_in")[0]
+    assert scene["camera_design"] == {"planned_move": "dolly_in"}
+    prompt = inner_boss_workflow._video_prompt_for_review(scene)
+    assert prompt.startswith(f"Approved camera movement: {CAMERA_MOVES['dolly_in'].command}\n")
+    assert "dolly_in" not in prompt
 
 
 def test_syntax_shortening_keeps_selected_camera_ahead_of_scene(monkeypatch):

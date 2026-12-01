@@ -1,9 +1,8 @@
 """Per-episode camera and prop continuity for grandmother scenes."""
+from .camera_direction import effective_camera_move
 from .grandma_kitchen import canonical_kitchen_prop
 
-SINGLE_TAKE_RULE = (
-    "veo3_framing: one continuous locked-camera shot, fixed angle and framing; "
-    "no cuts, montage, time jumps, zoom, pan, tracking or reframing; one simple main action; "
+_SINGLE_TAKE_COMPOSITION = (
     "frame grandma waist-up with her face intact, hands and food large in the foreground; "
     "grandma's entire face and head remain visible in EVERY frame, including silent moments; "
     "hands, utensils and food never obscure her face; no face-free inserts or rear views; "
@@ -12,6 +11,23 @@ SINGLE_TAKE_RULE = (
     "strongly stylized rounded cartoon grandma and cartoon cat, never photorealistic; "
     "the cat never eats, licks or touches human food."
 )
+SINGLE_TAKE_RULE = (
+    "veo3_framing: one continuous locked-camera shot, fixed angle and framing; "
+    "no cuts, montage, time jumps, zoom, pan, tracking or reframing; one simple main action; "
+    + _SINGLE_TAKE_COMPOSITION
+)
+SINGLE_TAKE_MOTION_RULE = (
+    "veo3_framing: one continuous shot with only the approved camera movement; "
+    "no cuts, montage or time jumps; one simple main action; "
+    + _SINGLE_TAKE_COMPOSITION
+)
+
+
+def single_take_rule(scene: dict) -> str:
+    move = effective_camera_move(scene)
+    if move and move.key != "static":
+        return SINGLE_TAKE_MOTION_RULE
+    return SINGLE_TAKE_RULE
 
 
 def lock_episode_props(scenes: list[dict]) -> list[dict]:
