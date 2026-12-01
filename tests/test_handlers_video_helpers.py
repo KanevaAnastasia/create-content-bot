@@ -8830,6 +8830,10 @@ def test_scene_media_keyboard_snapshot_covers_each_visible_state(monkeypatch):
             _session({"video_prompt_by_lang": {"ru": "ru", "en": "en"}}),
         ),
         (
+            "scene_media.video.camera_picker",
+            _session({}, scene_camera_move_picker={"scope": "scene-media:0"}),
+        ),
+        (
             "scene_media.video.provider_choice",
             _session(
                 {

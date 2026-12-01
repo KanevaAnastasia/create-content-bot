@@ -12,7 +12,11 @@ from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from ..character_catalog import sanitize_character_names_and_keys
-from ..camera_direction import kling_scene_motion_prompt, stage_start_frame_prompt, update_kling_camera_design_from_feedback
+from ..camera_direction import (
+    CAMERA_MOVE_LABEL, kling_scene_motion_prompt, select_camera_move, selected_camera_move,
+    stage_start_frame_prompt, strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
+)
+from .camera_move_picker import camera_menu_action, camera_menu_markup
 from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, SILENT_KEY, end_title_scene, prepare_end_caption_audio,
@@ -357,6 +361,7 @@ SCENE_MEDIA_KEYBOARD_STATE_NAMES = frozenset(
         "scene_media.end.prompt",
         "scene_media.end.image_approval",
         "scene_media.video.prompt",
+        "scene_media.video.camera_picker",
         "scene_media.video.provider_choice",
         "scene_media.video.syntax_confirmation",
         "scene_media.image.model_choice",
@@ -541,6 +546,9 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
             )
 
     substep = str(session.get("scene_media_substep") or SCENE_MEDIA_SUBSTEP_START)
+    if substep == SCENE_MEDIA_SUBSTEP_VIDEO:
+        if camera_markup := camera_menu_markup(session, f"scene-media:{idx}"):
+            return _keyboard_snapshot("scene_media.video.camera_picker", camera_markup)
     if substep == SCENE_MEDIA_SUBSTEP_START:
         return _keyboard_snapshot(
             "scene_media.start.prompt",
@@ -4713,7 +4721,9 @@ def _scene_video_prompt_for_language(scene: dict, language: str) -> str:
     value = str(mapping.get(language, "")).strip()
     if value:
         if str(scene.get("generation_mode") or "").strip().lower() == "story":
-            value = ensure_story_video_camera_safety(value, allow_reveal=bool(scene.get("story_camera_reveal_requested")))
+            value = ensure_story_video_camera_safety(value, allow_reveal=bool(
+                selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
+            ))
         if not isinstance(scene.get("video_prompt_by_lang"), dict) or str(scene["video_prompt_by_lang"].get(language, "")).strip() != value:
             scene["video_prompt_by_lang"] = {**(scene.get("video_prompt_by_lang") if isinstance(scene.get("video_prompt_by_lang"), dict) else {}), language: value}
             if language == "ru" or not str(scene.get("video_prompt") or "").strip():
@@ -4721,7 +4731,9 @@ def _scene_video_prompt_for_language(scene: dict, language: str) -> str:
         return kling_scene_motion_prompt(scene, language, value)
     value = str(scene.get("video_prompt", "")).strip()
     if value and str(scene.get("generation_mode") or "").strip().lower() == "story":
-        value = ensure_story_video_camera_safety(value, allow_reveal=bool(scene.get("story_camera_reveal_requested")))
+        value = ensure_story_video_camera_safety(value, allow_reveal=bool(
+            selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
+        ))
         scene["video_prompt"] = value
     return kling_scene_motion_prompt(scene, language, value)
 
@@ -5544,6 +5556,7 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
 
     Prompt edits (`ПРОМПТ`/`ФИДБЕК`) must not alter spoken phrase.
     """
+    prompt = strip_camera_move_for_composition(scene, prompt)
     if is_reference_generation(scene):
         # Older reference prompts have a trailing cooking/voice policy block.
         # Keep the authored shot and any explicit dialogue, including ambient audio.
@@ -10746,6 +10759,30 @@ async def _handle_waiting_scene_media_state(
     low_text = text.lower().strip()
     is_ok = low_text in {"ок", "ok", "okay", "approve", "да", "yes", "y"}
     is_ok_all = low_text in {"ок все", "ok all", "approve all"}
+    if sub == SCENE_MEDIA_SUBSTEP_VIDEO:
+        scope = f"scene-media:{idx}"
+        if camera_action := camera_menu_action(session, scope, text):
+            if camera_action == "menu":
+                current = selected_camera_move(scene)
+                await _reply_text_with_optional_markup(
+                    update,
+                    f"Камера сцены {idx + 1}. Сейчас: {current.label if current else 'по сценарию'}.",
+                    reply_markup=camera_menu_markup(session, scope),
+                )
+            elif camera_action == "close":
+                await _reply_current_scene_media_keyboard(update, session, "Возвращаюсь к сцене.")
+            else:
+                move = select_camera_move(scene, camera_action)
+                languages = _scene_target_languages(session, scene)
+                if _all_scene_languages_have_video(scene, languages):
+                    next_step = "Для новой версии выбери «ПЕРЕГЕНЕРИРОВАТЬ» с нужным языком."
+                else:
+                    next_step = "Проверь команду и нажми «ОК», когда будешь готова к генерации."
+                await _reply_current_scene_media_keyboard(
+                    update, session,
+                    f"{move.label}\n\nНачало видеопромпта\n{CAMERA_MOVE_LABEL}: {move.command}\n\n{next_step}",
+                )
+            return True
     if sub == SCENE_MEDIA_SUBSTEP_VIDEO:
         prompt_map_for_start_guard = _video_prompt_by_lang_with_candidate_fallback(scene)
         if not prompt_map_for_start_guard:

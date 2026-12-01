@@ -13,12 +13,15 @@ from uuid import UUID, uuid4, uuid5
 
 from telegram import ReplyKeyboardMarkup
 
+from ..camera_direction import prefix_selected_camera_move, select_camera_move, selected_camera_move
+from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import BOSS, BOSS_VOICE_ID, MALE_VOICE_ID
 from ..inner_boss_scenes import (
     CONTINUE_PREVIOUS, CONTINUITY_DIRECTIVE, DIRECTIVE, PILOT_SCRIPT, SCRIPT_HEADER, TITLE_POSITION_HINT,
     TITLE_POSITION_LABEL, effect_events, frame_actions, parse_script, render_final_master, render_scene, speech_lead,
     title_position,
 )
+from .camera_move_picker import camera_menu_action, camera_menu_markup
 
 STATE = "waiting_inner_boss_scene_workflow"
 KEY = "inner_boss_scene_workflow"
@@ -29,6 +32,7 @@ CONTINUATION_STAGES = IMAGE_STAGES | {"scene", "audio", "video_prompt"}
 SPEECH_TIMING_BUTTON = "Сдвинуть озвучку"
 SPEECH_TIMING_HINT = "Укажи, когда должна начаться речь от начала сцены. Например: 4,4 или 00:04.4."
 VIDEO_PROMPT_BUTTON = "Видеопромпт"
+CAMERA_EDIT_STAGES = {"video_prompt", "video", "edit"}
 PREVIOUS_STEP_BUTTON = "Предыдущий шаг"
 SCENE_EDIT_BUTTON = "Править сцену"
 SCENE_EDIT_STAGES = IMAGE_STAGES | {"scene", "translation", "audio", "video_prompt", "video", "edit"}
@@ -76,6 +80,9 @@ def keyboard(session):
         return ReplyKeyboardMarkup([*rows, ["Готово", "Отмена"], [PREVIOUS_STEP_BUTTON]], resize_keyboard=True)
     if stage in SCENE_EDIT_STAGES and data.get("scene_edit_index") == data["index"]:
         return ReplyKeyboardMarkup([[FRAME_SETUP_BUTTON], ["Отмена"], [PREVIOUS_STEP_BUTTON]], resize_keyboard=True)
+    if stage in CAMERA_EDIT_STAGES:
+        if camera_markup := camera_menu_markup(data, f"boss:{data['index']}:{stage}"):
+            return camera_markup
     if stage == "music":
         rows = [["Без музыки"], ["Показать сцену"]]
         if data.get("music_plan"):
@@ -91,14 +98,14 @@ def keyboard(session):
         if stage in IMAGE_STAGES and not data["scenes"][data["index"]].get("continue_previous"):
             rows.extend([["ИЗМЕНИТЬ"], ["ФИДБЕК"], ["ПЕРЕГЕНЕРИРОВАТЬ"]])
         elif stage == "video_prompt":
-            rows.extend([["ПРОМПТ:", "ФИДБЕК"]])
+            rows.extend([[CAMERA_MOVE_BUTTON], ["ПРОМПТ:", "ФИДБЕК"]])
             review = data.get("video_prompt_review") or {}
             if review.get("return_stage") or review.get("pending_input"):
                 rows.append(["Отмена"])
         elif stage in {"audio", "video", "edit"}:
             rows.append(["Перегенерировать"])
             if stage in {"video", "edit"}:
-                rows.append([VIDEO_PROMPT_BUTTON])
+                rows.extend([[VIDEO_PROMPT_BUTTON], [CAMERA_MOVE_BUTTON]])
             if stage == "edit" and data["scenes"][data["index"]].get("audio"):
                 rows.append([SPEECH_TIMING_BUTTON])
                 if data.get("speech_timing_input_scene") == data["index"]:
@@ -732,6 +739,7 @@ def _video_prompt_for_review(scene):
     from ..syntax_telethon_fallback import _prepare_prompt_for_syntax, _syntax_prompt_max_chars
 
     text = enforce_video_prompt_visual_source_rule(_video_prompt(scene, _duration(scene), *frame_actions(scene)))
+    text = prefix_selected_camera_move(scene, text)
     limit = _syntax_prompt_max_chars()
     if not text or len(text) > limit:
         raise ValueError(f"Пришли текст видеопромпта длиной до {limit} символов.")
@@ -777,6 +785,7 @@ async def _video(update, data, scene, *, approved_prompt=None):
         raise ValueError("Для Kling Keyframes нужны два опорных кадра. Сначала открой и утверди конечный кадр.")
     end_image = Path(scene["boss_image"]).read_bytes() if needs_end else None
     prompt = approved_prompt if approved_prompt is not None else _video_prompt(scene, duration, opening, appearance)
+    prompt = prefix_selected_camera_move(scene, prompt)
     raw = await _generate_video_bytes_with_high_load_retry(
         update, prompt=prompt, model="kling_3_0", duration_sec=duration,
         start_image=start_image, end_image=end_image,
@@ -1071,6 +1080,35 @@ async def _handle_video_prompt_review(update, session, text):
     return True
 
 
+async def _handle_camera_move_picker(update, session, text):
+    data = session[KEY]
+    stage, index = data["stage"], data["index"]
+    if stage not in CAMERA_EDIT_STAGES:
+        return False
+    scope = f"boss:{index}:{stage}"
+    action = camera_menu_action(data, scope, text)
+    if not action:
+        return False
+    scene = data["scenes"][index]
+    if action == "menu":
+        current = selected_camera_move(scene)
+        _save(update, session)
+        await update.message.reply_text(
+            f"Камера сцены {index + 1}. Сейчас: {current.label if current else 'по сценарию'}.",
+            reply_markup=camera_menu_markup(data, scope),
+        )
+        return True
+    if action != "close":
+        revised = dict(scene)
+        select_camera_move(revised, action)
+        return_stage = (data.get("video_prompt_review") or {}).get("return_stage") if stage == "video_prompt" else stage
+        _open_video_prompt(data, revised, return_stage=return_stage)
+        scene["camera_design"] = revised["camera_design"]
+    _save(update, session)
+    await _show(update, session)
+    return True
+
+
 async def _show(update, session):
     data = session[KEY]
     stage = data["stage"]
@@ -1202,6 +1240,8 @@ async def handle_text(update, session, text):
         if await _handle_speech_timing(update, session, text):
             return
         if await _handle_title_position(update, session, text):
+            return
+        if await _handle_camera_move_picker(update, session, text):
             return
         if await _handle_video_prompt_review(update, session, text):
             return

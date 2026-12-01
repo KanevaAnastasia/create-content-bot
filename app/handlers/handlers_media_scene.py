@@ -16,6 +16,7 @@ from ..assets import ASSETS
 from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
 from ..camera_direction import format_scene_review, kling_scene_motion_prompt, stage_start_frame_prompt
+from ..camera_moves import CAMERA_MOVE_BUTTON
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
 from .handlers_media_core import (
     _decode_b64,
@@ -159,6 +160,7 @@ def scene_video_approval_markup(
     rows = [
         ["ОК"],
         _scene_media_mode_row(session),
+        [CAMERA_MOVE_BUTTON],
         [SCENE_MEDIA_CHANGE_SPEED_BUTTON],
         ["ПРОМПТ:"],
         ["ФИДБЕК:"],
@@ -213,6 +215,7 @@ def scene_language_approval_markup(languages: list[str], *, session: dict | None
     rows: list[list[str]] = [["ОК все"], _scene_media_mode_row(session)]
     for lang in langs:
         rows.append([f"ОК {lang}"])
+    rows.append([CAMERA_MOVE_BUTTON])
     rows.append([SCENE_MEDIA_CHANGE_SPEED_BUTTON])
     rows.append(["ФИДБЕК:"])
     for lang in langs:
@@ -228,6 +231,7 @@ def video_policy_retry_markup(*, include_restart_hint: bool, session: dict | Non
     """Кнопки для policy-retry video prompt."""
     rows = [
         ["ОК"],
+        [CAMERA_MOVE_BUTTON],
         ["ПРОМПТ:"],
         ["ФОРМАТ:"],
         ["ФИДБЕК:"],

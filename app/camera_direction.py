@@ -1,7 +1,9 @@
 """Shared staging language for still frames and motion prompts."""
 
+import re
 from textwrap import shorten
 
+from .camera_moves import CAMERA_MOVES, CameraMove
 from .generation_modes import SYNTAX_PROVIDER_KLING, is_story_generation, syntax_provider_for_scene_generation
 
 CAMERA_STAGING_RULES = (
@@ -80,11 +82,60 @@ MOTION_CAMERA_GUIDANCE = (
 def normalize_camera_design(value):
     if not isinstance(value, dict):
         return {}
-    return {key: value[key].strip()[:500] for key in ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en')
-            if isinstance(value.get(key), str) and value[key].strip()}
+    fields = ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en', 'selected_move')
+    return {
+        key: value[key].strip()[:500]
+        for key in fields if isinstance(value.get(key), str) and value[key].strip()
+    }
 
 
 CAMERA_MOTION_LABELS = (('camera_motion', 'Approved camera movement'), ('foreground_motion', 'Foreground motion'))
+CAMERA_MOVE_LABEL = CAMERA_MOTION_LABELS[0][1]
+_LANG_PREFIX = re.compile(r'^lang\s*[:=]\s*[a-z]{2,8}(?=\s|$)', re.IGNORECASE)
+
+
+def selected_camera_move(scene: dict) -> CameraMove | None:
+    return CAMERA_MOVES.get(scene_camera_design(scene).get("selected_move"))
+
+
+def select_camera_move(scene: dict, key: str) -> CameraMove:
+    move = CAMERA_MOVES[key]
+    scene["camera_design"] = {**scene_camera_design(scene), "selected_move": key}
+    return move
+
+
+def _strip_camera_move_lines(scene: dict, prompt: str) -> str:
+    design = scene_camera_design(scene)
+    # Older prompts sometimes embedded the camera annotation after the action
+    # on the same line. Exact matches keep the surrounding prose intact.
+    commands = [move.command for move in CAMERA_MOVES.values()]
+    commands.extend(' '.join(design.get(key, '').split()) for key in ("camera_motion", "camera_prompt_en"))
+    for command in sorted(filter(None, commands), key=len, reverse=True):
+        prompt = prompt.replace(f"{CAMERA_MOVE_LABEL}: {command}", "")
+    return re.sub(
+        r"^[ \t]*(?:Approved camera movement|Camera movement|Camera motion):[^\r\n]*(?:\r?\n|$)",
+        "", prompt, flags=re.MULTILINE | re.IGNORECASE,
+    ).strip()
+
+
+def strip_camera_move_for_composition(scene: dict, prompt: str) -> str:
+    """Make re-composition safe for prompts that already have a camera prefix."""
+    if not selected_camera_move(scene):
+        return prompt
+    prompt = prompt.strip()
+    token = _LANG_PREFIX.match(prompt)
+    body = _strip_camera_move_lines(scene, prompt[token.end():].lstrip() if token else prompt)
+    return "\n".join(filter(None, (token[0] if token else "", body)))
+
+
+def prefix_selected_camera_move(scene: dict, prompt: str) -> str:
+    move = selected_camera_move(scene)
+    if not move or not prompt.strip():
+        return prompt
+    clean = strip_camera_move_for_composition(scene, prompt)
+    token = _LANG_PREFIX.match(clean)
+    body = clean[token.end():].lstrip() if token else clean
+    return "\n".join(filter(None, (token[0] if token else "", f"{CAMERA_MOVE_LABEL}: {move.command}", body)))
 
 
 def append_approved_motion(scene: dict, prompt: str) -> str:
@@ -92,6 +143,8 @@ def append_approved_motion(scene: dict, prompt: str) -> str:
         return prompt
     design = scene_camera_design(scene)
     for key, label in CAMERA_MOTION_LABELS:
+        if key == 'camera_motion' and design.get('selected_move') in CAMERA_MOVES:
+            continue
         motion = ' '.join(design.get(key, '').split())
         if motion:
             line = f'{label}: {motion}'
@@ -100,10 +153,12 @@ def append_approved_motion(scene: dict, prompt: str) -> str:
                 part for part in prompt.replace(line, '').splitlines() if not part.strip().startswith(f'{label}: ')
             )
             prompt = '\n'.join(filter(None, (prompt.strip(), line)))
-    return prompt
+    return prefix_selected_camera_move(scene, prompt)
 
 
 def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provider: str | None = None) -> str:
+    if selected_camera_move(scene):
+        return prefix_selected_camera_move(scene, prompt)
     if provider is None:
         provider = SYNTAX_PROVIDER_KLING if is_story_generation(scene) else syntax_provider_for_scene_generation(scene, scene)
     overrides = scene.get('video_prompt_raw_by_lang')
@@ -147,7 +202,7 @@ def update_kling_camera_design_from_feedback(scene: dict, prompt: str) -> None:
             changes[key] = value.strip()
     if changes:
         design = scene_camera_design(scene)
-        if changes.get('camera_motion') == design.get('camera_prompt_en'):
+        if design.get('selected_move') in CAMERA_MOVES or changes.get('camera_motion') == design.get('camera_prompt_en'):
             changes.pop('camera_motion')
         elif changes.get('camera_motion'):
             design.pop('camera_prompt_en', None)
@@ -210,7 +265,8 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     following = scenes[index + 1] if index + 1 < len(scenes) else {}
     design = scene_camera_design(scene)
     framing = design.get("framing")
-    camera_motion = design.get("camera_motion")
+    move = selected_camera_move(scene)
+    camera_motion = move.label if move else design.get("camera_motion")
     camera = _scene_note(scene, "camera_direction", "shot_type")
     action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step", width=360)
     direction = _scene_note(scene, "performance_direction", width=360)

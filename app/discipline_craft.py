@@ -1,6 +1,6 @@
 """Editorial vocabulary and generation constraints; not a virality scoring model."""
 from textwrap import shorten
-from .camera_direction import MATCH_CUT_LABELS, normalize_camera_design
+from .camera_direction import MATCH_CUT_LABELS, scene_camera_design, selected_camera_move
 
 TECHNIQUES = {
     'attention': (
@@ -141,9 +141,11 @@ def format_story_camera_plan(scene: dict) -> str:
     if scene.get('generation_mode') != 'story':
         return ''
 
-    design = normalize_camera_design(scene.get('camera_design'))
+    design = scene_camera_design(scene)
+    chosen_move = selected_camera_move(scene)
+    motion = chosen_move.label if chosen_move else design.get('camera_motion')
     shot = shorten(str(scene.get('shot_type') or ''), width=75, placeholder='…')
-    camera = '' if design.get('camera_motion') else shorten(str(scene.get('camera_direction') or ''), width=140, placeholder='…')
+    camera = '' if motion else shorten(str(scene.get('camera_direction') or ''), width=140, placeholder='…')
     framing = '. '.join(
         label for label in (_SHOT_LABELS.get(shot.lower(), shot), _CAMERA_LABELS.get(camera.lower(), camera))
         if label
@@ -152,7 +154,7 @@ def format_story_camera_plan(scene: dict) -> str:
     match = next_shot_match(scene)
     details = (
         ('Композиция', design.get('framing')),
-        ('Движение камеры', design.get('camera_motion')),
+        ('Движение камеры', motion),
         ('Движение перед объективом', design.get('foreground_motion')),
         ('В начале', scene.get('opening_match_pose')),
         ('В кадре', scene.get('performance_direction') or scene.get('display_action') or scene.get('action')),
