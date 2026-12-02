@@ -383,6 +383,54 @@ def test_story_dynamic_character_reference_does_not_force_grandma(tmp_path):
     assert _load_scene_reference_images(scene) == [b"antonin-reference"]
 
 
+def test_storyboard_prompt_omits_repeated_clip_text_and_previous_media(monkeypatch):
+    calls = []
+
+    def generate(prompt, **kwargs):
+        calls.append((prompt, kwargs))
+        return '{"scenes":[{"visual":"Она кладёт ключ на стол."}]}'
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", generate)
+    voiceover = "Она кладёт ключ на стол."
+    result = story_generation.generate_story_scene_plan(
+        source_story=voiceover + "\n(Перед этим она входит в комнату.)",
+        voiceover_text=voiceover, duration_sec=3, alignment={},
+        previous_scenes=[{"visual": "Утверждённое действие", "start_frame_image_b64": "opaque-media"}],
+    )
+
+    [(prompt, kwargs)] = calls
+    payload = json.loads(prompt[prompt.index('\n{"source_story"') + 1:])
+    assert payload["source_story"] == "(Перед этим она входит в комнату.)"
+    assert payload["approved_voiceover"] == voiceover
+    assert payload["semantic_beats"][0]["narration_excerpt"] == voiceover
+    assert "narration_excerpt" not in payload["three_second_clips"][0]
+    assert payload["previous_scenes"] == [{"visual": "Утверждённое действие"}]
+    assert result["json_plan"][0]["narration_excerpt"] == voiceover
+    assert kwargs["retry_transport"] is False
+    assert kwargs["read_timeout_sec"] > 150
+
+
+def test_storyboard_keeps_a_clip_excerpt_that_spans_more_than_its_own_beat(monkeypatch):
+    beats = [
+        {"beat": 1, "start_sec": 0, "end_sec": 2.5, "narration_excerpt": "Она вошла."},
+        {"beat": 2, "start_sec": 2.5, "end_sec": 5, "narration_excerpt": "На столе лежал ключ."},
+    ]
+    monkeypatch.setattr(story_generation, "build_semantic_narration_beats", lambda *_: beats)
+    calls = []
+
+    def generate(prompt, **kwargs):
+        calls.append(json.loads(prompt[prompt.index('\n{"source_story"') + 1:]))
+        return '{"characters":[{"id":"maya","description":"Писательница"}],"scenes":[{"characters":["maya"]}]}'
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", generate)
+    story_generation.generate_story_scene_plan(
+        source_story="Работа над рукописью", voiceover_text="Она вошла. На столе лежал ключ.",
+        duration_sec=5, alignment={}, project_slug="discipline", discipline_mode="lives_archive",
+    )
+    [payload] = calls
+    assert payload["semantic_clips"][0]["narration_excerpt"] == "Она вошла. На столе лежал ключ."
+
+
 def test_story_scene_plan_keeps_exact_windows_and_forces_cat_majority(monkeypatch):
     def fake_gemini(_prompt, **_kwargs):
         return json.dumps(

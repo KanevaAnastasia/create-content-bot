@@ -58,14 +58,34 @@ def remember_notes(session, text):
     if saved: session[SESSION_KEY] = saved
 
 
-def direction_for_session(session):
+def direction_for_session(session, *, inline_source=None):
     import json
-    notes = list(session.get(SESSION_KEY) or [])
+    notes = []
+    for saved_note in session.get(SESSION_KEY) or []:
+        if saved_note not in notes:
+            notes.append(saved_note)
     for key in ('user_input', 'story_source_text', 'advertising_source_text'):
         for note in split_notes(session.get(key))[1]:
             if note not in notes: notes.append(note)
+    if inline_source is not None:
+        inline_notes = split_notes(inline_source)[1]
+        notes = [note for note in notes if note not in inline_notes]
     from .series_theme import HOLIDAY_DIRECTION, HOLIDAY_THEME, theme_from_session
-    direction = RULE + json.dumps(notes, ensure_ascii=False) if notes else ''
+    prefix = RULE if inline_source is None else 'Дополнительные режиссёрские ремарки:\n'
+    direction = prefix + json.dumps(notes, ensure_ascii=False) if notes else ''
     if theme_from_session(session) == HOLIDAY_THEME:
         direction += '\n' + HOLIDAY_DIRECTION
     return direction
+
+
+def story_source_for_scene_plan(session):
+    """Keep embedded directions in place and append only notes from other inputs."""
+    source = str(session.get('story_source_text') or '')
+    cleaned = re.sub(
+        r'(?ms)^(?P<opening>\(?)Камера[ \t]*\n(?P<direction>.+?)\n(?:[ \t]*\n)?'
+        r'Операторское решение[ \t]*\n(?P=direction)(?=\n|\)|$)',
+        r'\g<opening>Камера\n\g<direction>',
+        source,
+    )
+    direction = direction_for_session(session, inline_source=source)
+    return '\n'.join(filter(None, (cleaned, direction)))

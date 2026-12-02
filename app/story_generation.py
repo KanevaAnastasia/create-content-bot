@@ -28,6 +28,7 @@ from .discipline_modes import (
     script_direction, visual_direction,
 )
 from .generation_modes import kling_start_frame_cast
+from .llm_payload import scene_context
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
 from .story_visual_text import STORY_VISUAL_TEXT_RULES
 
@@ -66,6 +67,7 @@ STATE_WAITING_STORY_CHARACTER_APPROVAL = "waiting_story_character_approval"
 STORY_MAX_DURATION_SEC = 120.0
 STORY_TARGET_DURATION_SEC = 110.0
 STORY_CLIP_DURATION_SEC = 3.0
+STORY_SCENE_PLAN_READ_TIMEOUT_SEC = 270
 STORY_VOICEOVER_MAX_CHARS = 1520
 STORY_VOICEOVER_MAX_WORDS = 230
 STORY_SAFE_ZOOM_IN_DIRECTION = "slow optical zoom-in within the existing frame"
@@ -1767,12 +1769,21 @@ def generate_story_scene_plan(
     if normalized_generation_mode == "visualization":
         windows = _apply_visualization_final_clip_policy(windows, visualization_output_policy)
     clips_key = "semantic_clips" if narrative_format in FLEXIBLE_SHOT_MODES else "continuous_clips" if continuous else ("four_second_clips" if short_format else "three_second_clips")
+    beat_excerpts = {beat["beat"]: beat.get("narration_excerpt") for beat in semantic_beats}
+    prompt_clips = []
+    for window in windows:
+        clip = dict(window)
+        if clip.get("narration_excerpt") == beat_excerpts.get(clip["semantic_beat"]):
+            clip.pop("narration_excerpt", None)
+        prompt_clips.append(clip)
+    if source_story == voiceover_text or source_story.startswith(voiceover_text + "\n"):
+        source_story = source_story.removeprefix(voiceover_text).lstrip("\n")
     payload = {
         "source_story": source_story,
         "approved_voiceover": voiceover_text,
         "semantic_beats": semantic_beats,
-        clips_key: windows,
-        "previous_scenes": previous_scenes or [],
+        clips_key: prompt_clips,
+        "previous_scenes": scene_context(previous_scenes or []),
         "user_feedback": str(user_feedback or "").strip(),
         "modern_epilogue_character": next((c for c in (project_characters or []) if _is_vasily_identity(c)), None) if narrative_format == ARCHIVE else None,
         "project_characters": fixed_project_characters,
@@ -1792,8 +1803,7 @@ def generate_story_scene_plan(
     style_direction = ""
     if not reference_style_only:
         style_direction = (
-            f"Пользователь выбрал единый стиль ВСЕХ кадров и всех персонажей — "
-            f"{style_config['label']}: {selected_visual_style}. "
+            "Применяй выбранный пользователем selected_visual_style ко всем кадрам и персонажам. "
             "Применяй одинаковый материал, фактуру, рендер и палитру и к прошлому, и к настоящему; "
             "эпоху передавай одеждой, причёсками, архитектурой и реквизитом, а не сменой художественного стиля. "
         )
@@ -1921,6 +1931,7 @@ def generate_story_scene_plan(
         "Ты режиссёр короткой немой визуальной истории под уже утверждённую закадровую дорожку. "
         "Верни только JSON-объект с ключами characters, props, scenario_environment, historical_environment и beats. "
         "Один beat строго на каждый semantic_beats. "
+        "approved_voiceover содержит утверждённую речь, source_story дополняет её исходными деталями и ремарками. "
         "Не дроби и не переписывай фразу озвучки внутри смыслового эпизода.\n"
         "characters — библия всех повторяющихся или сюжетно важных людей. Персонажи из project_characters уже утверждены: "
         "не меняй их id, внешность и роль, включи их в characters и используй подходящих из них в сценах. "
@@ -1935,7 +1946,8 @@ def generate_story_scene_plan(
         f"{STORY_VISUAL_TEXT_RULES}\n"
         "В каждом clip_visual добавь props: точные id только видимых в этом кадре предметов из props. "
         f"Каждый beat: beat, visual_concept, clip_visuals. Число clip_visuals равно числу {clips_key} "
-        "этого semantic_beat. Каждый clip_visual: visual, shot_type, camera_direction, location, lighting, color_palette, "
+        "этого semantic_beat. Если в клипе нет narration_excerpt, возьми его из указанного semantic_beat. "
+        "Каждый clip_visual: visual, shot_type, camera_direction, location, lighting, color_palette, "
         "grandma_age (young/current/none), cat_present, time_period (present/past), "
         "characters (grandma, cat и/или id из characters), continuity_anchors, location_segment, "
         "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
@@ -1962,20 +1974,25 @@ def generate_story_scene_plan(
         +
         "Никакого текста, логотипов, субтитров или говорящих губ в кадре. Вертикальная композиция 9:16.\n"
         "Если дан feedback, измени previous_scenes по нему, не меняя утверждённый voiceover и тайминг окон.\n\n"
-        + json.dumps(payload, ensure_ascii=False, indent=2)
+        + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
     from .directorial_notes import RULE
     from .discipline_craft import SHOT_DIRECTION_RULES
     if visual_beats:
         prompt = (
-            "История без голоса и субтитров. В semantic_beats и semantic_clips поле narration_excerpt содержит только "
+            "История без голоса и субтитров. Поле narration_excerpt содержит только "
             "видимое действие, а approved_voiceover пуст. Вырази каждый такт поступком и взглядом. Сохрани все действия "
             "из исходника, цифры на часах как часть предмета. Не добавляй устную речь или титр в кадры. "
             "В последнем плане Вася закрывает ноутбук, последние две секунды остаются спокойными для монтажного титра.\n"
             + prompt
         )
     prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + prompt
-    raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
+    raw = gemini_generate_sync(
+        prompt,
+        model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
+        read_timeout_sec=STORY_SCENE_PLAN_READ_TIMEOUT_SEC,
+        retry_transport=False,
+    )
     data = extract_json_object(raw)
     generated_character_bible = _normalize_story_character_bible(data.get("characters"))
     character_bible = [*fixed_project_characters]

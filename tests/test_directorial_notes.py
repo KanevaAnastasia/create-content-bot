@@ -5,6 +5,39 @@ from app.discipline_modes import reframe_title_cues
 from app.post_production import _extra_title_cues
 
 
+def test_storyboard_source_keeps_inline_direction_once_and_preserves_external_notes():
+    from app import directorial_notes
+
+    source = (
+        'Майя открывает дверь.\n\nОна садится писать.\n'
+        '(Руки видны.\n\nКамера\nСмотрим из коридора.\n'
+        'Операторское решение\nСмотрим из коридора.)'
+    )
+    session = {'story_source_text': source, 'user_input': source}
+    remember_notes(session, 'Отдельная правка [Оставить пустую стену].')
+
+    prepared = directorial_notes.story_source_for_scene_plan(session)
+
+    assert prepared.startswith('Майя открывает дверь.\n\nОна садится писать.')
+    assert prepared.count('Руки видны.') == prepared.count('Смотрим из коридора.') == 1
+    assert prepared.count('Оставить пустую стену') == 1
+    assert session['story_source_text'] == source
+
+
+def test_storyboard_source_keeps_distinct_camera_decisions():
+    from app import directorial_notes
+
+    source = '(Камера\nСмотрим из коридора.\nОператорское решение\nСклейка по листу.)'
+    assert directorial_notes.story_source_for_scene_plan({'story_source_text': source}) == source
+
+
+def test_storyboard_source_compacts_a_camera_note_at_the_start_of_parentheses():
+    from app import directorial_notes
+
+    source = 'Она вошла.\n(Камера\nИз коридора.\n\nОператорское решение\nИз коридора.)'
+    assert directorial_notes.story_source_for_scene_plan({'story_source_text': source}) == 'Она вошла.\n(Камера\nИз коридора.)'
+
+
 def test_nested_notes_have_anchor_but_are_not_spoken():
     text='У меня нет энергии (герой у окна (камера сзади)). Листаю телефон [камера входит в экран].'
     voice, notes=split_notes(text)

@@ -122,6 +122,7 @@ _CHAT_SESSION_CACHE_KEYS = {
     "story_audio_alignment_en",
     "story_audio_versions_en",
     "story_visual_duration_sec",
+    "story_scene_plan_status_message_id",
     "day_story_silent",
     "day_story_end_title_layout",
     "day_story_end_title_approved",

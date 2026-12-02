@@ -297,6 +297,7 @@ def safe_llm_call(
     max_attempts: int = LLM_RATE_LIMIT_MAX_ATTEMPTS,
     backoff_initial_sec: float = LLM_BACKOFF_INITIAL_SEC,
     backoff_max_sec: float = LLM_BACKOFF_MAX_SEC,
+    retry_transport: bool = True,
 ) -> T:
     """
     Выполняет ``fn`` через ``submit_llm``.
@@ -307,6 +308,7 @@ def safe_llm_call(
     При **429 / rate limit**: до ``max_attempts`` попыток с **экспоненциальным backoff**
     (``backoff_initial_sec * 2^attempt``, не выше ``backoff_max_sec``), плюс джиттер и подсказка из ответа API.
 
+    ``retry_transport=False`` не отправляет запрос повторно после ошибки связи с неизвестным результатом.
     Выполнение ``fn`` ставится в глобальную LLM-очередь: параллельных обращений к API нет.
     """
     last_err: BaseException | None = None
@@ -338,7 +340,8 @@ def safe_llm_call(
                 raise GeminiQuotaError(GEMINI_RATE_LIMIT_EXHAUSTED_USER_MESSAGE) from e
             if _is_transient_transport_retryable(e):
                 transport_attempt += 1
-                if transport_attempt < LLM_TRANSPORT_MAX_ATTEMPTS:
+                if (retry_transport and attempt < max_attempts - 1
+                        and transport_attempt < LLM_TRANSPORT_MAX_ATTEMPTS):
                     wait_sec = _backoff_delay_before_retry(
                         transport_attempt - 1,
                         e,
@@ -755,6 +758,8 @@ def openai_generate_sync(
     model_profile: str | None = None,
     response_schema: dict[str, Any] | None = None,
     max_output_tokens: int | None = None,
+    read_timeout_sec: float | None = None,
+    retry_transport: bool = True,
 ) -> str:
     """Generate text through Responses API and the shared bounded retry queue."""
     api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
@@ -772,6 +777,11 @@ def openai_generate_sync(
 
     payload = text_request(prompt, model=model, profile=model_profile, images=content,
                            response_schema=response_schema, max_output_tokens=max_output_tokens)
+    connect_timeout = 15
+    # Leave room for connection setup before the shared worker's deadline.
+    read_timeout = 150 if read_timeout_sec is None else min(
+        read_timeout_sec, resolve_llm_generate_timeout_sec() - connect_timeout - 1,
+    )
 
     def _call() -> str:
         logger.info("OpenAI text generation model=%s profile=%s", model, model_profile)
@@ -780,7 +790,7 @@ def openai_generate_sync(
             headers={"Authorization": f"Bearer {api_key}"},
             json=payload,
             allow_redirects=False,
-            timeout=(15, 150),
+            timeout=(connect_timeout, read_timeout),
         ) as response:
             if not response.ok:
                 # Never expose upstream messages: auth errors may echo a credential.
@@ -811,6 +821,8 @@ def openai_generate_sync(
         return text
 
     kwargs = {} if rate_limit_max_attempts is None else {"max_attempts": rate_limit_max_attempts}
+    if not retry_transport:
+        kwargs["retry_transport"] = False
     return safe_llm_call(_call, **kwargs)
 
 
@@ -823,6 +835,8 @@ def gemini_generate_sync(
     editorial_plain_text: bool = False,
     response_schema: dict[str, Any] | None = None,
     max_output_tokens: int | None = None,
+    read_timeout_sec: float | None = None,
+    retry_transport: bool = True,
 ) -> str:
     """Compatibility entry point for all text generation, routed by TEXT_LLM_PROVIDER.
 
@@ -832,11 +846,15 @@ def gemini_generate_sync(
     model call that rewrites the generated result.
     """
     kwargs = dict(images=images, rate_limit_max_attempts=rate_limit_max_attempts, model_profile=model_profile)
+    if not retry_transport:
+        kwargs['retry_transport'] = False
     if text_llm_provider() == "openai":
         if response_schema is not None:
             kwargs['response_schema'] = response_schema
         if max_output_tokens is not None:
             kwargs['max_output_tokens'] = max_output_tokens
+        if read_timeout_sec is not None:
+            kwargs['read_timeout_sec'] = read_timeout_sec
         return openai_generate_sync(prompt, **kwargs)
     # Gemini keeps its existing request format; callers still validate the JSON.
     return _gemini_generate_sync(prompt, **kwargs)
@@ -848,6 +866,7 @@ def _gemini_generate_sync(
     images: list[bytes] | None = None,
     rate_limit_max_attempts: int | None = None,
     model_profile: str | None = None,
+    retry_transport: bool = True,
 ) -> str:
     """
     Синхронный вызов Gemini (исполняется из async-кода через ``asyncio.to_thread``).
@@ -921,7 +940,7 @@ def _gemini_generate_sync(
                 try:
                     resp = model.generate_content(request, safety_settings=safety_settings, **generation_kwargs)
                 except Exception as error:
-                    if model_id == "gemini-2.5-flash" and _is_transient_transport_retryable(error):
+                    if retry_transport and model_id == "gemini-2.5-flash" and _is_transient_transport_retryable(error):
                         disable_thinking_after_disconnect = True
                         logger.warning("Gemini Flash transport failed; next attempt will use thinking_budget=0")
                     raise
@@ -944,6 +963,8 @@ def _gemini_generate_sync(
                 kwargs = {}
                 if rate_limit_max_attempts is not None:
                     kwargs["max_attempts"] = max(1, int(rate_limit_max_attempts))
+                if not retry_transport:
+                    kwargs["retry_transport"] = False
                 return safe_llm_call(_call, **kwargs)
             except GeminiQuotaError as e:
                 line = f"transport={transport_note} model={model_id}: quota/rate limit exhausted"
@@ -952,6 +973,8 @@ def _gemini_generate_sync(
                 last_quota_error = e
                 continue
             except Exception as e:
+                if not retry_transport and (isinstance(e, LLMCallTimeoutError) or _is_transient_transport_retryable(e)):
+                    raise
                 if _is_html_access_denied(e):
                     logger.warning("Vertex endpoint returned HTML 403; stopping model fallback")
                     raise GeminiAccessError(

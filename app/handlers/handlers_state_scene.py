@@ -103,7 +103,7 @@ from .handlers_keyboards import (
     safe_reply_photo,
     safe_reply_text,
 )
-from ..directorial_notes import direction_for_session, remember_notes
+from ..directorial_notes import direction_for_session, remember_notes, story_source_for_scene_plan
 from ..assets import ASSETS
 from ..drafts import (
     DRAFTS_PAGE_SIZE,
@@ -397,6 +397,7 @@ _STEP_GUIDED_FEEDBACK_KEY = "guided_step_feedback"
 _STEP_ADD_BUTTONS = {"добавь", "add"}
 _STEP_FIX_BUTTONS = {"исправь", "fix"}
 _STEP_OK_BUTTONS = {"ок", "ok", "okay", "approve"}
+_STORY_SCENE_PLAN_STATUS_MESSAGE_ID = "story_scene_plan_status_message_id"
 _FRAME_PROMPT_REFERENCE_ADD_BUTTON = "Добавить"
 _FRAME_PROMPT_REFERENCE_IMAGES_SESSION_KEY = "frame_prompt_reference_images"
 _STATE_WAITING_FRAME_PROMPT_REFERENCES = "state_waiting_frame_prompt_references"
@@ -3194,6 +3195,13 @@ def _apply_archive_subject_overlay_titles(
     return True
 
 
+async def _reply_story_scene_plan_status(update, session, text, *, reply_markup=None):
+    message = await safe_reply_text(update.message, text, reply_markup=reply_markup)
+    presented_id = getattr(message, "message_id", None)
+    if isinstance(presented_id, int):
+        session[_STORY_SCENE_PLAN_STATUS_MESSAGE_ID] = presented_id
+
+
 async def _approve_story_audio_and_build_scenes(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -3325,7 +3333,7 @@ async def _approve_story_audio_and_build_scenes(
             "generate_story_scene_plan",
             lambda: asyncio.to_thread(
                 generate_story_scene_plan,
-                source_story=source + "\n" + direction_for_session(session),
+                source_story=story_source_for_scene_plan(session),
                 voiceover_text=voiceover,
                 duration_sec=visual_duration,
                 alignment=alignment if isinstance(alignment, dict) else {},
@@ -3339,15 +3347,21 @@ async def _approve_story_audio_and_build_scenes(
             ),
         )
     except ServiceUnavailableRetriesExhaustedError as e:
-        await update.message.reply_text(str(e))
+        await _reply_story_scene_plan_status(update, session, str(e), reply_markup=keyboard_for_session_state(session))
         return True
     except Exception as e:
         logger.exception("story scene plan failed")
-        await update.message.reply_text(f"Ошибка подготовки видеоряда: {_user_error_message(e)}")
+        await _reply_story_scene_plan_status(
+            update, session, f"Ошибка подготовки видеоряда: {_user_error_message(e)}",
+            reply_markup=keyboard_for_session_state(session),
+        )
         return True
     plan = scenes.get("json_plan") if isinstance(scenes, dict) else None
     if not isinstance(plan, list) or not plan:
-        await update.message.reply_text("Gemini не вернул план видеоряда. Попробуйте ещё раз.")
+        await _reply_story_scene_plan_status(
+            update, session, "Модель вернула пустой план. Попробуйте построить видеоряд ещё раз.",
+            reply_markup=keyboard_for_session_state(session),
+        )
         return True
     session["scenes_plan"] = plan
     session["scenes_text"] = format_story_visual_overview(plan)
@@ -3472,8 +3486,8 @@ async def _approve_story_audio_and_build_scenes(
         session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] = "editorial_scene_approval"
         return await _ask_overlay_title_style_approval(update, session, context)
     await _reply_text_chunked(update, session["scenes_text"])
-    await _reply_text_with_optional_markup(
-        update,
+    await _reply_story_scene_plan_status(
+        update, session,
         "Если видеоряд подходит, нажмите «ОК», чтобы подготовить кадры. Если есть замечания, пришлите правку.",
         reply_markup=ok_only_markup(),
     )
@@ -6033,7 +6047,10 @@ async def _handle_waiting_overlay_title_style_approval_state(
             session["state"] = STATE_WAITING_SCENE_APPROVAL
             SESSIONS[chat_id] = session
             await _reply_text_chunked(update, str(session.get("scenes_text") or ""))
-            await _reply_text_with_optional_markup(update, "Проверьте сцены: «ОК» — подготовить кадры; иначе пришлите правку.", reply_markup=ok_only_markup())
+            await _reply_story_scene_plan_status(
+                update, session, "Проверьте сцены: «ОК» — подготовить кадры; иначе пришлите правку.",
+                reply_markup=ok_only_markup(),
+            )
             return True
         if next_step == OVERLAY_TITLE_NEXT_SERIES_CHOICE:
             await _ask_series_choice(update, session)
@@ -6168,7 +6185,7 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
                 "refine_story_scene_plan",
                 lambda: asyncio.to_thread(
                     generate_story_scene_plan,
-                    source_story=str(session.get(STORY_SOURCE_SESSION_KEY) or "") + "\n" + direction_for_session(session),
+                    source_story=story_source_for_scene_plan(session),
                     voiceover_text=str(session.get(STORY_VOICEOVER_SESSION_KEY) or ""),
                     duration_sec=max(
                         float(session.get(STORY_AUDIO_DURATION_SESSION_KEY) or 0.0),
@@ -6193,13 +6210,15 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
                 ),
             )
         except ServiceUnavailableRetriesExhaustedError as e:
-            await update.message.reply_text(str(e))
             session["state"] = STATE_WAITING_SCENE_APPROVAL
+            await _reply_story_scene_plan_status(update, session, str(e), reply_markup=ok_only_markup())
             return True
         except Exception as e:
             logger.exception("story scene refinement failed")
-            await update.message.reply_text(f"Ошибка доработки видеоряда: {_user_error_message(e)}")
             session["state"] = STATE_WAITING_SCENE_APPROVAL
+            await _reply_story_scene_plan_status(
+                update, session, f"Ошибка доработки видеоряда: {_user_error_message(e)}", reply_markup=ok_only_markup(),
+            )
             return True
         session["state"] = STATE_WAITING_SCENE_APPROVAL
         session["scenes_plan"] = scenes["json_plan"]
@@ -6215,8 +6234,8 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
         SESSIONS[chat_id] = session
         await update.message.reply_text("Обновила видеоряд по правке, озвучка и её тайминг сохранены:")
         await _reply_text_chunked(update, session["scenes_text"])
-        await _reply_text_with_optional_markup(
-            update,
+        await _reply_story_scene_plan_status(
+            update, session,
             "Если всё совпадает с озвучкой — нажмите «ОК». Иначе пришлите следующую правку.",
             reply_markup=ok_only_markup(),
         )
@@ -8875,6 +8894,11 @@ async def _on_text_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.message is None:
         return
     session = session or SESSIONS.get(chat_id) or {}
+    presented_id = session.get(_STORY_SCENE_PLAN_STATUS_MESSAGE_ID)
+    incoming_id = getattr(update.message, "message_id", None)
+    if (text.lower() in _STEP_OK_BUTTONS and isinstance(presented_id, int)
+            and isinstance(incoming_id, int) and incoming_id <= presented_id):
+        return
     # Repair sessions stranded by the old generic recipe back-navigation.
     if is_advertising_generation(session) and session.get("state") in {
         STATE_WAITING_RECIPE_APPROVAL, STATE_REFINING_RECIPE, STATE_WAITING_CONCEPT, STATE_REFINING_CONCEPT,

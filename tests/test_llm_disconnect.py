@@ -30,3 +30,41 @@ def test_transport_retries_are_bounded(monkeypatch):
     with pytest.raises(ConnectionError):
         llm_utils.safe_llm_call(lambda: None, max_attempts=5)
     assert submit.call_count == 2
+
+
+def test_storyboard_openai_waits_longer_without_resubmitting_read_timeout(monkeypatch):
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
+    monkeypatch.setenv('TEXT_LLM_PROVIDER', 'openai')
+    monkeypatch.setattr(llm_utils, 'resolve_llm_generate_timeout_sec', lambda: 300)
+    monkeypatch.setattr(llm_utils, 'submit_llm', lambda fn: fn())
+    monkeypatch.setattr(llm_utils.time, 'sleep', Mock())
+    post = Mock(side_effect=ReadTimeout('read timeout'))
+    monkeypatch.setattr(llm_utils.requests, 'post', post)
+
+    with pytest.raises(ReadTimeout):
+        llm_utils.gemini_generate_sync('storyboard', read_timeout_sec=270, retry_transport=False)
+
+    post.assert_called_once()
+    assert post.call_args.kwargs['timeout'] == (15, 270)
+    llm_utils.time.sleep.assert_not_called()
+
+
+def test_storyboard_gemini_does_not_repeat_or_switch_model_on_transport_error(monkeypatch):
+    monkeypatch.setenv('TEXT_LLM_PROVIDER', 'gemini')
+    monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'test')
+    monkeypatch.setattr(llm_utils, 'selected_text_model', lambda: None)
+    monkeypatch.setattr(llm_utils, '_load_vertex_generative_sdk', lambda: (None, None))
+    monkeypatch.setattr(llm_utils, '_model_ids_for_profile', lambda _: ['first', 'second'])
+    monkeypatch.setattr(llm_utils, 'get_vertex_safety_settings', lambda: [])
+    monkeypatch.setattr(llm_utils, 'submit_llm', lambda fn: fn())
+    monkeypatch.setattr(llm_utils.time, 'sleep', Mock())
+    model = Mock()
+    model.generate_content.side_effect = ReadTimeout('read timeout')
+    get_model = Mock(return_value=model)
+    monkeypatch.setattr(llm_utils, 'get_vertex_generative_model', get_model)
+
+    with pytest.raises(ReadTimeout):
+        llm_utils.gemini_generate_sync('storyboard', retry_transport=False)
+
+    model.generate_content.assert_called_once()
+    get_model.assert_called_once()

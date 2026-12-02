@@ -3,6 +3,7 @@
 import asyncio
 import io
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import create_engine
@@ -1380,6 +1381,34 @@ def test_approved_ru_story_audio_starts_english_text_before_scene_plan(monkeypat
     )
 
     assert captured == ["english"]
+
+
+@pytest.mark.parametrize("state, approval_handler", [
+    ("STATE_WAITING_STORY_ENGLISH_AUDIO_APPROVAL", "_handle_waiting_story_english_audio_approval_state"),
+    ("STATE_WAITING_SCENE_APPROVAL", "_handle_waiting_scene_approval_state"),
+])
+def test_queued_ok_for_storyboard_cannot_retry_or_approve_next_step(monkeypatch, state, approval_handler):
+    from app.handlers import handlers_state_scene as handler
+    from app.session_store import _chat_session_cache_payload
+
+    session = {"state": getattr(handler, state)}
+    status_update = SimpleNamespace(message=SimpleNamespace(
+        reply_text=AsyncMock(return_value=SimpleNamespace(message_id=120)),
+    ))
+    asyncio.run(handler._reply_story_scene_plan_status(status_update, session, "Раскадровка готова."))
+    assert _chat_session_cache_payload(session)["story_scene_plan_status_message_id"] == 120
+
+    monkeypatch.setattr(handler, "_debounced_session", AsyncMock(return_value=(47, session, "ОК")))
+    monkeypatch.setattr(handler, "load_session_if_possible", lambda _: None)
+    approve = AsyncMock()
+    monkeypatch.setattr(handler, approval_handler, approve)
+    stale = SimpleNamespace(message=SimpleNamespace(message_id=119))
+    asyncio.run(handler._on_text_impl(stale, None))
+    approve.assert_not_awaited()
+
+    fresh = SimpleNamespace(message=SimpleNamespace(message_id=121))
+    asyncio.run(handler._on_text_impl(fresh, None))
+    approve.assert_awaited_once()
 
 
 def test_story_text_versions_can_be_listed_and_restored_without_generation(monkeypatch):
