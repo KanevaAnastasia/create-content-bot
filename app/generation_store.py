@@ -80,6 +80,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "advertising_product_lock_en",
     "narration_excerpt",
     "performance_direction",
+    "motion_timing",
     "cut_to_next",
     "match_cut",
     "next_start_pose",

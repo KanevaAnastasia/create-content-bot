@@ -102,6 +102,7 @@ def normalize_camera_design(value):
 
 CAMERA_MOTION_LABELS = (('camera_motion', 'Approved camera movement'), ('foreground_motion', 'Foreground motion'))
 CAMERA_MOVE_LABEL = CAMERA_MOTION_LABELS[0][1]
+VIDEO_ACTION_TIMING_LABEL = 'Action timing'
 _LANG_PREFIX = re.compile(r'^lang\s*[:=]\s*[a-z]{2,8}(?=\s|$)', re.IGNORECASE)
 
 

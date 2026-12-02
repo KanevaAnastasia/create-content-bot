@@ -18,7 +18,7 @@ from typing import Any
 
 from . import inner_boss_mix
 from .camera_direction import (
-    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design,
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL, apply_camera_design,
     effective_camera_move, prefix_camera_move, scene_camera_design, selected_camera_move,
 )
 from .day_story_silent import SILENT_KEY
@@ -2155,6 +2155,7 @@ def generate_story_scene_plan(
                 "camera_design": camera_design,
                 "start_frame_state": str(candidate.get("start_frame_state") or "").strip()[:600],
                 "performance_direction": str(candidate.get("performance_direction") or "").strip()[:800],
+                "motion_timing": candidate.get("motion_timing"),
                 "cut_to_next": str(candidate.get("cut_to_next") or "").strip()[:800],
                 "match_cut": str(candidate.get("match_cut") or "").strip().lower()[:20],
                 "next_start_pose": str(candidate.get("next_start_pose") or "").strip()[:500],
@@ -2483,11 +2484,75 @@ def _fallback_start_prompt(scene: dict[str, Any]) -> str:
     return _ensure_story_environment_in_start_prompt(prompt, scene)
 
 
+def story_video_generation_duration(scene: dict[str, Any]) -> int:
+    try:
+        duration = float(scene.get("generation_duration_sec") or scene.get("duration_sec") or STORY_CLIP_DURATION_SEC)
+    except (TypeError, ValueError, OverflowError):
+        duration = STORY_CLIP_DURATION_SEC
+    if not math.isfinite(duration):
+        duration = STORY_CLIP_DURATION_SEC
+    if scene.get(MODE_KEY) in FLEXIBLE_SHOT_MODES:
+        return max(3, min(15, math.ceil(duration)))
+    return 4 if round(duration) >= 4 else 3
+
+
+def motion_timing_for_story_scene(scene: dict[str, Any], duration_sec: int) -> list[dict[str, Any]]:
+    raw_timing = scene.get("motion_timing")
+    timing = []
+    if isinstance(raw_timing, list) and 1 <= len(raw_timing) <= 6:
+        previous_end = 0.0
+        for item in raw_timing:
+            try:
+                start = round(float(item["start_sec"]), 2)
+                end = round(float(item["end_sec"]), 2)
+                action = " ".join(str(item.get("action") or "").split())
+            except (KeyError, TypeError, ValueError):
+                break
+            if start != previous_end or not start < end <= 15 or not action or len(action) > 230:
+                break
+            timing.append({"start_sec": start, "end_sec": end, "action": action})
+            previous_end = end
+        else:
+            scale = duration_sec / previous_end
+            for item in timing:
+                item["start_sec"] = round(item["start_sec"] * scale, 2)
+                item["end_sec"] = round(item["end_sec"] * scale, 2)
+            if all(item["end_sec"] > item["start_sec"] for item in timing):
+                return timing
+    action = " ".join(str(scene.get("action") or "Perform the approved motion.").split())
+    hold_start = duration_sec - 0.75
+    return [
+        {"start_sec": 0, "end_sec": hold_start, "action": "Start the approved action immediately: " + action},
+        {"start_sec": hold_start, "end_sec": duration_sec, "action": "Settle briefly on the result of the action."},
+    ]
+
+
+def apply_story_motion_timing(
+    scene: dict[str, Any], prompt: str, *, duration_sec: int, replace_existing: bool = True,
+) -> str:
+    if not prompt.strip():
+        return prompt
+    timing_prefix = VIDEO_ACTION_TIMING_LABEL + ":"
+    lines, existing = [], []
+    for line in prompt.splitlines():
+        if line.strip().casefold().startswith(timing_prefix.casefold()):
+            existing.append(line.strip())
+        else:
+            lines.append(line)
+    body = re.sub(r"\b\d+(?:\.\d+)?-second (?=Kling\b)", f"{duration_sec}-second ", "\n".join(lines).strip(), count=1)
+    if existing and not replace_existing:
+        return f"{body}\n{existing[-1]}"
+    intervals = " | ".join(
+        f"{item['start_sec']:g}-{item['end_sec']:g} s: {item['action']}"
+        for item in motion_timing_for_story_scene(scene, duration_sec)
+    )
+    return f"{body}\n{timing_prefix} {intervals}"
+
+
 def _fallback_video_prompt(scene: dict[str, Any]) -> str:
     camera_direction = str(scene.get("camera_direction") or "subtle cinematic camera motion").strip()
     camera = "" if effective_camera_move(scene) else f"Camera direction: {camera_direction}. "
-    duration = int(round(float(scene.get("generation_duration_sec") or scene.get("duration_sec") or 3.0)))
-    duration = max(3, min(15, duration)) if scene.get(MODE_KEY) in FLEXIBLE_SHOT_MODES else (4 if duration >= 4 else 3)
+    duration = story_video_generation_duration(scene)
     return (
         f"{duration}-second Kling 3.0 image-to-video shot. No audio. No dialogue, no speech, no lip sync, no music, "
         "no ambient sound, no on-screen text, no subtitles, no logos, no watermark. "
@@ -2601,6 +2666,7 @@ def generate_story_production(
         f"{camera_instruction}"
         "Begin exactly in the supplied START composition and pose at time zero. Then animate the approved visual beat in order; "
         "preserve the start-frame character identity, age, era, objects and composition. "
+        "Follow each scene's motion_timing; the exact intervals are appended to VIDEO automatically. "
         "If feedback is present, revise previous_prompts literally without changing scene count, order, generation_duration_sec or narration excerpts.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
@@ -2611,9 +2677,7 @@ def generate_story_production(
     prompts = data.get("prompts") if isinstance(data.get("prompts"), list) else []
     enriched: list[dict[str, Any]] = []
     for index, scene in enumerate(safe_scenes_plan):
-        generation_duration = float(scene.get("generation_duration_sec") or scene.get("duration_sec") or STORY_CLIP_DURATION_SEC)
-        generation_duration = (float(max(3, min(15, math.ceil(generation_duration)))) if scene.get(MODE_KEY) in FLEXIBLE_SHOT_MODES
-                               else (4.0 if int(round(generation_duration)) >= 4 else 3.0))
+        generation_duration = story_video_generation_duration(scene)
         required_prefix = f"{int(generation_duration)}-second Kling 3.0 image-to-video shot. No audio."
         candidate = prompts[index] if index < len(prompts) and isinstance(prompts[index], dict) else {}
         start_prompt = (
@@ -2673,6 +2737,8 @@ def generate_story_production(
             video_prompt = video_prompt.replace("Kling 3.0 image-to-video", "Kling 3.0 Keyframes", 1)
             video_prompt += " Begin with the approved opening cast. Introduce the remaining characters at the scripted moment; use the approved ending frame."
         video_prompt = prefix_camera_move(scene, video_prompt)
+        scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
+        video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)
         excerpt = str(scene.get("narration_excerpt") or scene.get("text") or "").strip()
         scene_out = dict(scene)
         scene_out.update(

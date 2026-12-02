@@ -722,6 +722,46 @@ def test_story_clips_request_end_frame_only_for_a_later_entrance(monkeypatch):
     assert "Keyframes" in second["video_prompt"] and "Ещё не появились: knopka" in second["start_frame_prompt"]
 
 
+def test_story_production_keeps_approved_action_timing_in_cast_led_video_prompt(monkeypatch):
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", lambda *_args, **_kwargs: '{"prompts":[{}]}')
+    scene = {
+        "discipline_narrative_mode": "lives_archive", "duration_sec": 5,
+        "action": "Майя открывает дверь.",
+        "motion_timing": [
+            {"start_sec": 0, "end_sec": 1, "action": "Turn the key and open the door."},
+            {"start_sec": 1, "end_sec": 5, "action": "Move through the doorway and hold on the bed."},
+        ],
+    }
+    planned = story_generation.generate_story_production([scene])["json_plan"][0]
+    assert planned["motion_timing"] == scene["motion_timing"]
+    assert "Action timing: 0-1 s: Turn the key" in planned["video_prompt_by_lang"]["ru"]
+    assert "1-5 s: Move through the doorway" in planned["video_prompt_by_lang"]["ru"]
+    assert "Action timing:" not in planned["start_frame_prompt"]
+
+
+def test_story_motion_timing_is_idempotent_and_matches_generation_duration():
+    scene = {"action": "Майя открывает дверь.", "motion_timing": [
+        {"start_sec": 0, "end_sec": 1, "action": "Turn the key."},
+        {"start_sec": 1, "end_sec": 5, "action": "Open the door."},
+    ]}
+    prompt = "lang:ru\n4-second Kling 3.0 image-to-video shot. No audio.\nAction timing: stale"
+    updated = story_generation.apply_story_motion_timing(scene, prompt, duration_sec=5)
+    assert "5-second Kling" in updated and "4-second Kling" not in updated
+    assert updated.count("Action timing:") == 1 and "stale" not in updated
+    assert story_generation.apply_story_motion_timing(scene, updated, duration_sec=5) == updated
+    assert story_generation.motion_timing_for_story_scene(scene, 4)[-1]["end_sec"] == 4
+
+
+def test_paid_story_clip_uses_approved_generation_length_after_a_legacy_duration_override():
+    from app.handlers.handlers_state_media import _scene_video_launch_duration
+
+    scene = {"generation_mode": "story", "discipline_narrative_mode": "lives_archive",
+             "duration_sec": 4, "generation_duration_sec": 5}
+    assert _scene_video_launch_duration(scene, {}, "kling", True, default=6) == 5
+    assert _scene_video_launch_duration({"duration_sec": 8}, {}, "kling", True, default=6) == 4
+    assert _scene_video_launch_duration({"duration_sec": 8, "day_story_silent": True}, {}, "kling", True, default=6) == 8
+
+
 def test_story_historical_scene_drops_conflicting_contemporary_style(monkeypatch):
     def fake_gemini(_prompt, **_kwargs):
         return json.dumps(

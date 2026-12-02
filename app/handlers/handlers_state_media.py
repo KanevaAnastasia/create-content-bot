@@ -76,7 +76,11 @@ from ..reference_generation import (
 )
 from ..pipeline_history import restore_scene_prompt_fields_from_history
 from ..story_image_postprocess import finish_story_historical_frame
-from ..story_generation import ensure_story_video_camera_safety
+from ..story_generation import (
+    apply_story_motion_timing,
+    ensure_story_video_camera_safety,
+    story_video_generation_duration,
+)
 from ..scheduled_comments import scheduled_generation_every_start_prompt_comment
 from .handlers_state_deps import (
     ContextTypes,
@@ -5268,6 +5272,21 @@ def _scene_video_runtime_policy(scene: dict, session: dict) -> tuple[str, str, b
     return model, provider, provider != SYNTAX_PROVIDER_KLING
 
 
+def _scene_video_launch_duration(scene: dict, session: dict, provider: str, speechless: bool, *, default: int) -> int:
+    if provider == SYNTAX_PROVIDER_VEO:
+        return 8
+    if (provider == SYNTAX_PROVIDER_KLING and scene.get("generation_duration_sec")
+            and (is_story_generation(scene) or is_story_generation(session))):
+        from ..discipline_modes import MODE_KEY
+
+        return story_video_generation_duration({**scene, MODE_KEY: scene.get(MODE_KEY) or session.get(MODE_KEY)})
+    try:
+        duration = int(scene.get("duration_sec", default))
+    except (TypeError, ValueError, OverflowError):
+        duration = default
+    return max(3, min(4, duration)) if speechless and not scene.get(SILENT_KEY) else duration
+
+
 def _normalize_scene_aspect_ratio_value(value: object) -> str:
     raw = str(value or "").strip()
     return raw if raw in {"9:16", "16:9"} else ""
@@ -8410,16 +8429,9 @@ async def _scene_media_video_ok(
     aspect_ratio = _scene_aspect_ratio(scene, session)
     scene["aspect_ratio"] = aspect_ratio
     video_quality = "720" if str(session.get("generation_mode") or "").strip().lower() == "silence" else "1080"
-    try:
-        duration_sec = int(scene.get("duration_sec", 6))
-    except Exception:
-        duration_sec = 6
     speechless_video = _is_speechless_video_scene(scene, session)
-    if syntax_provider == SYNTAX_PROVIDER_VEO:
-        duration_sec = 8
-        scene["duration_sec"] = duration_sec
-    if speechless_video and syntax_provider != SYNTAX_PROVIDER_VEO and not scene.get(SILENT_KEY):
-        duration_sec = max(3, min(4, duration_sec))
+    duration_sec = _scene_video_launch_duration(scene, session, syntax_provider, speechless_video, default=6)
+    if syntax_provider == SYNTAX_PROVIDER_VEO or speechless_video:
         scene["duration_sec"] = duration_sec
     if not speechless_video and "ru" in pending_languages and not _scene_video_prompt_raw(scene, "ru") and await _maybe_shorten_scene_speech_for_video_budget(
         update,
@@ -8433,15 +8445,8 @@ async def _scene_media_video_ok(
         if scoped_regenerate_language:
             session[SCENE_SPEECH_PENDING_KEY]["regenerate_language"] = scoped_regenerate_language
         return True
-    try:
-        duration_sec = int(scene.get("duration_sec", duration_sec))
-    except Exception:
-        pass
-    if syntax_provider == SYNTAX_PROVIDER_VEO:
-        duration_sec = 8
-        scene["duration_sec"] = duration_sec
-    if speechless_video and syntax_provider != SYNTAX_PROVIDER_VEO and not scene.get(SILENT_KEY):
-        duration_sec = max(3, min(4, duration_sec))
+    duration_sec = _scene_video_launch_duration(scene, session, syntax_provider, speechless_video, default=duration_sec)
+    if syntax_provider == SYNTAX_PROVIDER_VEO or speechless_video:
         scene["duration_sec"] = duration_sec
     if not speechless_video and "en" in pending_languages and not _scene_video_prompt_raw(scene, "en"):
         should_stop = await _maybe_adjust_english_speech_for_video_budget(
@@ -8481,6 +8486,9 @@ async def _scene_media_video_ok(
         if not is_reference_generation(scene):
             prompt_local = _force_video_prompt_aspect_ratio(prompt_local, aspect_ratio)
         prompt_local = kling_scene_motion_prompt(scene, language, prompt_local, provider=syntax_provider)
+        if (syntax_provider == SYNTAX_PROVIDER_KLING and (is_story_generation(scene) or is_story_generation(session))
+                and not _scene_video_prompt_raw(scene, language)):
+            prompt_local = apply_story_motion_timing(scene, prompt_local, duration_sec=duration_sec, replace_existing=False)
         _set_scene_video_prompt_for_language(scene, language, prompt_local)
         prompts_by_language[language] = prompt_local
 

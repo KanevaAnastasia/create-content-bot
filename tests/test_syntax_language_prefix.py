@@ -21,3 +21,10 @@ def test_scene_cache_restores_language(monkeypatch):
     scene={media.SYNTAX_PROMPT_BY_LANG_KEY:{'en':{'source_hash':media._syntax_prompt_hash(source),'prompt':'scene','shortened':True}}}
     assert media._scene_syntax_prompt_for_language(scene,'en',source)=='lang:en scene'
     assert scene[media.SYNTAX_PROMPT_BY_LANG_KEY]['en']['prompt']=='lang:en scene'
+
+
+def test_syntax_shortening_preserves_the_action_timing_verbatim(monkeypatch):
+    monkeypatch.setattr(syntax, '_shorten_prompt_for_syntax_with_gemini_sync', lambda *_a, **_kw: 'short scene')
+    timing = 'Action timing: 0-0.5 s: Turn the key. | 0.5-2 s: Push the door open.'
+    result, shortened = syntax._prepare_prompt_for_syntax('lang:ru\n' + timing + '\n' + 'scene ' * 100, max_len=125)
+    assert shortened and timing in result and len(result) <= 125
