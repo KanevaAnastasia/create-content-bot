@@ -5,7 +5,7 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -521,8 +521,8 @@ def test_topics_reject_narrow_misclassified_or_unreadable_cards(setup, monkeypat
 
 
 def test_article_and_teaser_are_generated_once_with_previous_approved_copy(setup, monkeypatch):
-    text = "Полезный совет. " * 50
-    raw = {"text": text + "Это просто.", "teaser": "Каша без комочков", "image_prompt": "Grandmother — warm light"}
+    text = "**Почему каша с комочками?**\n\n" + "Полезный совет. " * 50
+    raw = {"text": text + "Крупу всыпайте постепенно.", "teaser": "Почему каша с комочками?", "image_prompt": "Бабушка помешивает кашу"}
     prompts = []
     def generate(prompt):
         prompts.append(prompt)
@@ -533,7 +533,22 @@ def test_article_and_teaser_are_generated_once_with_previous_approved_copy(setup
     assert "Предыдущий анонс" in prompts[0]
     assert "**3. Подберите размер крошки**" in prompts[0]
     assert "каждый короткий подзаголовок шага выделяй жирным" in prompts[0]
+    assert "Не заканчивай статью вопросом." in prompts[0]
     assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("ending", ["А как вы варите кашу?", "«А как вы варите кашу?» 🍲"])
+def test_draft_rejects_a_closing_question_without_rewriting(setup, monkeypatch, ending):
+    generate = Mock(return_value=json.dumps({
+        "text": "Полезный совет. " * 50 + "\n\n" + ending,
+        "teaser": "Каша без комочков",
+        "image_prompt": "Бабушка помешивает кашу",
+    }))
+    monkeypatch.setattr(gen, "openai_generate_sync", generate)
+
+    with pytest.raises(ValueError, match="вопросом"):
+        gen.draft(store.snapshot(), {"topic": {"title": "Каша"}})
+    generate.assert_called_once()
 
 
 def test_article_request_uses_responses_api_with_full_policy_and_no_second_pass(setup, monkeypatch):
