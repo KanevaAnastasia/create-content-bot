@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import threading
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -250,6 +251,90 @@ def test_resume_delivers_video_without_rewriting_phrase_or_prompt(store, monkeyp
     asyncio.run(durable.resume_scene_job(scope.update, None, scope))
     assert calls == [('deliver', 'en'), ('advance', 0)]
     assert durable.read_json(scope.envelope)['delivered'] == ['en']
+
+
+def test_scene_batch_dispatch_failure_is_reported_without_replacing_existing_videos(monkeypatch):
+    from app.handlers import handlers_state_media as media
+    from app.handlers.handlers_media_core import SyntaxFallbackDispatchError
+
+    scene = {
+        'model': 'veo3_fast',
+        'duration_sec': 6,
+        'video_prompt_by_lang': {'ru': 'lang:ru prompt', 'en': 'lang:en prompt'},
+        'start_frame_image_b64': media._encode_b64(b'frame'),
+        'video_results_by_lang': {'ru': {'video_b64': media._encode_b64(b'old-ru')},
+                                  'en': {'video_b64': media._encode_b64(b'old-en')}},
+        'video_approvals_by_lang': {'ru': True, 'en': True},
+        media.SCENE_VIDEO_REGEN_REQUESTED_KEY: {'ru': True, 'en': True},
+    }
+    session = {
+        'state': 'waiting_scene_media',
+        'scene_media_substep': media.SCENE_MEDIA_SUBSTEP_VIDEO,
+        'target_languages': ['ru', 'en'],
+        'production': {'json_plan': [scene]},
+        'image_scene_index': 0,
+    }
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock(), reply_video=AsyncMock()),
+                             effective_chat=SimpleNamespace(id=456))
+    batch = AsyncMock(side_effect=SyntaxFallbackDispatchError('Промпт превышает лимит Syntax.'))
+    fallback = AsyncMock()
+    monkeypatch.setattr(media, '_attempt_scheduled_syntax_batch', batch)
+    monkeypatch.setattr(media, '_generate_video_bytes_with_high_load_retry', fallback)
+    monkeypatch.setattr(media, '_scene_syntax_prompt_for_language',
+                        lambda scene, language, prompt, **kwargs: prompt)
+
+    assert asyncio.run(media._scene_media_video_ok(
+        update, session=session, scene=scene, idx=0, total=1,
+    )) is True
+
+    batch.assert_awaited_once()
+    fallback.assert_not_awaited()
+    update.message.reply_video.assert_not_awaited()
+    message = update.message.reply_text.await_args.args[0]
+    assert 'сцена 1/1' in message.lower()
+    assert 'RU, EN' in message
+    assert 'Промпт превышает лимит Syntax.' in message
+    assert session['image_scene_index'] == 0
+    assert scene['video_approvals_by_lang'] == {'ru': True, 'en': True}
+    assert scene['video_results_by_lang']['ru']['video_b64'] == media._encode_b64(b'old-ru')
+    assert scene['video_results_by_lang']['en']['video_b64'] == media._encode_b64(b'old-en')
+    assert scene[media.SCENE_VIDEO_REGEN_REQUESTED_KEY] == {'ru': True, 'en': True}
+
+
+def test_resume_reports_saved_dispatch_failure_without_retry(store, monkeypatch):
+    from app import session_store, state
+    from app.handlers import handlers_state_media as media
+
+    scope = fake_scope(store, recovered=True)
+    path = job(store)
+    failure = FallbackResult(False, None, None,
+                             'Syntax prompt is longer than 2000 chars, and Gemini could not shorten it.', 'failed')
+    durable.write_json(path / 'results.json', {'en': durable.encode_result(failure)})
+    durable.write_json(path / 'state.json', {'state': 'complete'})
+    durable.write_json(scope.envelope, dict(pending=True, active_job='job', ordinal=0))
+    scene = {'video_prompt_by_lang': {'en': 'Approved prompt'}}
+    session = dict(production={'json_plan': [scene]}, image_scene_index=0,
+                   target_languages=['en'], scene_media_substep=media.SCENE_MEDIA_SUBSTEP_VIDEO)
+    monkeypatch.setattr(state, 'SESSIONS', {456: session})
+    monkeypatch.setattr(session_store, 'save_session', lambda *args: None)
+    monkeypatch.setattr(durable, 'launch_worker', lambda *args: pytest.fail('duplicate paid request'))
+    reply = AsyncMock()
+    monkeypatch.setattr(media, '_reply_current_scene_media_keyboard', reply)
+    token = durable._CURRENT.set(scope)
+    try:
+        asyncio.run(durable.resume_scene_job(scope.update, None, scope))
+        durable.finish_dialogue(scope)
+    finally:
+        durable._CURRENT.reset(token)
+
+    reply.assert_awaited_once()
+    message = reply.await_args.args[2]
+    assert 'сцена 1/1' in message.lower()
+    assert 'EN' in message
+    assert 'лимит Syntax' in message
+    assert 'video_provider_choice_pending' not in scene
+    assert scene['video_prompt_by_lang'] == {'en': 'Approved prompt'}
+    assert durable.read_json(scope.envelope)['pending'] is False
 
 
 def test_startup_does_not_read_archived_media_snapshots(store, monkeypatch):

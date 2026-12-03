@@ -1158,6 +1158,17 @@ def _syntax_failure_happened_before_dispatch(provider_message: str) -> bool:
     )
 
 
+def _syntax_batch_dispatch_error(requests: list[BatchFallbackRequest], results: dict[str, Any]) -> str | None:
+    reasons: list[str] = []
+    for request in requests:
+        result = results.get(str(request.key))
+        message = str(getattr(result, "provider_message", ""))
+        if result is None or result.success or not _syntax_failure_happened_before_dispatch(message):
+            return None
+        reasons.append(_syntax_dispatch_error_user_message(message))
+    return "\n".join(dict.fromkeys(reasons)) or None
+
+
 def _syntax_dispatch_error_user_message(provider_message: str) -> str:
     low = str(provider_message or "").lower()
     if "syntax prompt is empty" in low:
@@ -1294,13 +1305,8 @@ async def _attempt_syntax_video_fallback_batch(
         normalized_key = str(key)
         payload_hashes[digest] = normalized_key
         output[normalized_key] = payload
-    if not output and results and all(
-        not getattr(result, "success", False)
-        and _syntax_failure_happened_before_dispatch(str(getattr(result, "provider_message", "")))
-        for result in results.values()
-    ):
-        first = next(iter(results.values()))
-        raise SyntaxFallbackDispatchError(_syntax_dispatch_error_user_message(first.provider_message))
+    if not output and (dispatch_error := _syntax_batch_dispatch_error(requests, results)):
+        raise SyntaxFallbackDispatchError(dispatch_error)
     return output
 
 

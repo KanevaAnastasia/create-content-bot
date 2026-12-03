@@ -282,6 +282,7 @@ async def resume_scene_job(update, context, scope: Dialogue) -> None:
     from .syntax_video_fallback import BatchFallbackRequest
     from .syntax_fallback_output import video_bytes_from_fallback_result
     from .handlers import handlers_state_media as media
+    from .handlers.handlers_media_core import _syntax_batch_dispatch_error
     envelope = read_json(scope.envelope)
     if not envelope.get("active_job"):
         raise RuntimeError("Syntx checkpoint has no submitted job; refusing to replay an approval")
@@ -298,6 +299,12 @@ async def resume_scene_job(update, context, scope: Dialogue) -> None:
     results = await run_batch(requests=requests, **payload["options"])
     envelope = read_json(scope.envelope)
     delivered = set(envelope.get("delivered", []))
+    if not delivered and (dispatch_error := _syntax_batch_dispatch_error(requests, results)):
+        await media._reply_scene_video_dispatch_failure(
+            update, session, idx=idx, total=len(scenes),
+            languages=[request.key for request in requests], reason=dispatch_error,
+        )
+        return
     for request in requests:
         result = results.get(request.key)
         if request.key in delivered or result is None or not result.success:

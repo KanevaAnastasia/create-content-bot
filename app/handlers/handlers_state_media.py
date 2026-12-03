@@ -87,6 +87,7 @@ from .handlers_media_scene import (
     SCENE_START_CHARACTER_ADDITIONS_KEY,
     append_selected_start_characters,
 )
+from .handlers_media_core import SyntaxFallbackDispatchError
 from .handlers_state_deps import (
     ContextTypes,
     SESSIONS,
@@ -646,6 +647,15 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
 async def _reply_current_scene_media_keyboard(update: Update, session: dict, text: str) -> None:
     snapshot = scene_media_keyboard_snapshot(session)
     await _reply_text_with_optional_markup(update, text, reply_markup=snapshot.markup)
+
+
+async def _reply_scene_video_dispatch_failure(
+    update: Update, session: dict, *, idx: int, total: int, languages: list[str], reason: str,
+) -> None:
+    labels = ", ".join(language.upper() for language in languages)
+    await _reply_current_scene_media_keyboard(
+        update, session, f"Не удалось запустить видео в Syntax. Сцена {idx + 1}/{total}, {labels}.\n{reason}",
+    )
 
 
 async def _handle_scene_character_picker(update: Update, session: dict, scene: dict, *, idx: int, text: str) -> bool:
@@ -8724,6 +8734,12 @@ async def _scene_media_video_ok(
                     )
                 except Exception as e:
                     if not scheduled_syntax_mode:
+                        if isinstance(e, SyntaxFallbackDispatchError):
+                            await _reply_scene_video_dispatch_failure(
+                                update, session, idx=idx, total=total,
+                                languages=[request.key for request in batch_requests], reason=str(e),
+                            )
+                            return True
                         raise
                     batch_result = {}
                     syntax_batch_errors.append(_user_error_message(e, domain="video"))
