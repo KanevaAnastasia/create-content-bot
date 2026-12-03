@@ -231,10 +231,22 @@ async def handle_audio(update, session, audio: bytes | None):
     await ask_audio(update.message, session)
 
 
+async def send_master(message, output: Path, language: str):
+    from .handlers_state_media import _safe_send
+
+    async def send():
+        with output.open('rb') as video:
+            return await message.reply_document(
+                document=video, caption=f'Пустой стул · {language.upper()} · 4K с субтитрами', write_timeout=120,
+            )
+
+    return await _safe_send(send, label=f'empty_chair_4k_{language}')
+
+
 async def finish_delivery(update, session, outputs):
     from ..artifact_store import file_uri, persist_generation_artifact
     from ..session_store import save_session_if_possible
-    from .handlers_state_media import _safe_reply_video, _start_reference_description_approval
+    from .handlers_state_media import _start_reference_description_approval
 
     languages = session.get('target_languages') or ['ru']
     if set(outputs) != set(languages) or not all(path.is_file() for path in outputs.values()):
@@ -250,10 +262,7 @@ async def finish_delivery(update, session, outputs):
         ):
             raise RuntimeError('Empty Chair master could not be indexed')
         if language not in delivered:
-            with output.open('rb') as video:
-                await _safe_reply_video(
-                    update.message, video=video, caption=f'Пустой стул · {language.upper()} · 4K с субтитрами',
-                )
+            await send_master(update.message, output, language)
             delivered.append(language)
             save_session_if_possible(chat_id, session)
     await _start_reference_description_approval(update, session)

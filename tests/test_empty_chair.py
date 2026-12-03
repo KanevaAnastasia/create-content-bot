@@ -222,13 +222,12 @@ def test_delivered_4k_masters_open_description_approval_without_finishing_run(mo
 
     start_approval = AsyncMock()
     monkeypatch.setattr(handlers_state_media, '_start_reference_description_approval', start_approval)
-    monkeypatch.setattr(handlers_state_media, '_safe_reply_video', AsyncMock())
     monkeypatch.setattr(session_store, 'save_session_if_possible', lambda *args: None)
     persisted = []
     monkeypatch.setattr(artifact_store, 'persist_generation_artifact',
                         lambda session, **artifact: persisted.append(artifact) or 'artifact')
     session = {'state': empty_chair.AUDIO_STATE, 'target_languages': ['ru', 'en']}
-    update = SimpleNamespace(effective_chat=SimpleNamespace(id=1), message=SimpleNamespace())
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=1), message=SimpleNamespace(reply_document=AsyncMock()))
     outputs = {lang: tmp_path / f'{lang}.mp4' for lang in ('ru', 'en')}
     for output in outputs.values():
         output.write_bytes(b'video')
@@ -236,6 +235,7 @@ def test_delivered_4k_masters_open_description_approval_without_finishing_run(mo
     asyncio.run(empty_chair_workflow.finish_delivery(update, session, outputs))
 
     start_approval.assert_awaited_once_with(update, session)
+    assert update.message.reply_document.await_count == 2
     assert session[empty_chair_workflow.DELIVERED_KEY] == ['ru', 'en']
     assert [a['language'] for a in persisted] == ['ru', 'en']
     assert all(a['payload']['subtitles_burned'] and a['payload']['height'] == 3840 for a in persisted)
