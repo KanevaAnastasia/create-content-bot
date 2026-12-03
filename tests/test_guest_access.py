@@ -106,6 +106,7 @@ def test_guest_main_menu_contract_is_russian_and_minimal():
     rows = [[button.text for button in row] for row in guest_handlers.guest_main_menu_markup().keyboard]
     assert rows == [
         ["Добавить персонажа"],
+        ["Удалить персонажа"],
         ["Генерация изображения"],
         ["Генерация видео"],
         ["Генерация мультфильма"],
@@ -150,6 +151,7 @@ def test_guest_final_review_offers_fix_and_add_scene():
         ["ОК"],
         ["Исправить сцены"],
         ["Добавить сцену"],
+        ["Удалить сцену"],
         ["Пересобрать мультфильм"],
         ["В меню"],
     ]
@@ -271,6 +273,7 @@ def test_cartoon_video_keyboard_can_return_to_image():
         ["Другой промпт"],
         ["Изменить персонажей"],
         ["Вернуться к генерации изображения"],
+        ["Удалить сцену"],
         ["В меню"],
     ]
 
@@ -479,7 +482,7 @@ def test_continue_scene_uses_last_video_frame_without_vertex(guest_db, monkeypat
     assert session["guest_data"]["selected_character_ids"] == [str(character_id)]
     assert any(item[0] == "photo" for item in message.sent)
     rows = [[button.text for button in row] for row in guest_handlers.guest_keyboard_for_session(session).keyboard]
-    assert rows == [["ОК"], ["Сгенерировать изображение"], ["Изменить персонажей"], ["В меню"]]
+    assert rows == [["ОК"], ["Сгенерировать изображение"], ["Изменить персонажей"], ["Удалить сцену"], ["В меню"]]
 
 
 def test_unsuitable_continuation_frame_returns_to_vertex_prompt(guest_db, monkeypatch):
@@ -595,6 +598,153 @@ def _guest_session_with_project(guest_db):
         "project_id": str(project.id),
         "guest_data": {},
     }, project.id
+
+
+@pytest.fixture
+def guest_dialogue(guest_db, monkeypatch):
+    session, project_id = _guest_session_with_project(guest_db)
+    chat_id = 606
+    identity = guest_access.BotIdentity(
+        user_id=uuid.UUID(session["bot_user_id"]),
+        telegram_id=chat_id,
+        normalized_username="guest606",
+        display_name="Гость",
+        role="guest",
+        is_active=True,
+        project_id=project_id,
+    )
+    monkeypatch.setattr(guest_handlers, "SESSIONS", {chat_id: session})
+    monkeypatch.setattr(
+        guest_handlers, "save_loaded_session_if_possible",
+        lambda chat_id: session_store.save_session(chat_id, session),
+    )
+    message = _Message()
+    update = SimpleNamespace(message=message, effective_chat=SimpleNamespace(id=chat_id))
+
+    def send(text):
+        message.text = text
+        asyncio.run(guest_handlers.guest_on_text(update, SimpleNamespace(), identity))
+        return message.sent[-1]
+
+    return session, identity, send
+
+
+def test_guest_can_remove_a_character_from_only_their_project(guest_db, guest_dialogue):
+    session, identity, send = guest_dialogue
+    with guest_db() as db:
+        other = Project(slug="another-project", title="Другой проект")
+        hero = Character(name="Кот", is_active=True)
+        db.add_all([other, hero])
+        db.flush()
+        db.add_all([
+            ProjectCharacter(project_id=project_id, character_id=hero.id, asset_uri="file:///cat.png")
+            for project_id in (identity.project_id, other.id)
+        ])
+        db.commit()
+        other_id, hero_id = other.id, hero.id
+
+    send("Удалить персонажа")
+    send("1. Кот")
+    assert guest_handlers._list_project_characters(identity.project_id)
+    send("Отмена")
+    assert guest_handlers._list_project_characters(identity.project_id)
+    send("1. Кот")
+    send("Удалить")
+
+    assert session["state"] == guest_handlers.STATE_MENU
+    assert not guest_handlers._list_project_characters(identity.project_id)
+    assert [row.id for row in guest_handlers._list_project_characters(other_id)] == [hero_id]
+
+
+@pytest.mark.parametrize("scene_count", [1, 3])
+def test_guest_scene_deletion_persists_order_and_keeps_other_candidates(
+    guest_db, guest_dialogue, monkeypatch, tmp_path, scene_count
+):
+    session, identity, send = guest_dialogue
+    monkeypatch.setenv("SCENE_MEDIA_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    run_id, _ = guest_handlers._new_run(session, "cartoon", title="Мультфильм")
+    data = session["guest_data"]
+    approved = data["approved_scenes"] = []
+    for index in range(scene_count):
+        if index:
+            guest_handlers._append_cartoon_scene(session)
+        guest_handlers._persist_video_candidate(session, b"scene-video", prompt=f"Сцена {index + 1}")
+        guest_handlers._approve_video_candidate(session)
+        approved.append(guest_handlers._finish_scene_payload(session))
+    scene_ids = dict(session["scene_db_ids_by_index"])
+    session.update(state=guest_handlers.STATE_CARTOON_FINAL_REVIEW, production={"json_plan": approved})
+    index = min(1, scene_count - 1)
+
+    send("Удалить сцену")
+    send(f"Сцена {index + 1}")
+    with guest_db() as db:
+        assert db.get(Scene, uuid.UUID(scene_ids[index])) is not None
+    send("Удалить")
+
+    expected_ids = [scene_id for i, scene_id in scene_ids.items() if i != index]
+    with guest_db() as db:
+        assert db.get(Scene, uuid.UUID(scene_ids[index])) is None
+        rows = db.execute(select(Scene).where(Scene.run_id == run_id).order_by(Scene.scene_order)).scalars().all()
+        if expected_ids:
+            assert [(str(row.id), row.scene_order) for row in rows] == list(
+                zip(expected_ids, range(1, scene_count))
+            )
+            assert [len(row.video_candidates) for row in rows] == [1, 1]
+        else:
+            assert len(rows) == 1
+            assert rows[0].video_candidates == []
+
+    assert session["state"] == (
+        guest_handlers.STATE_CARTOON_EDIT_SCENE_DONE if expected_ids else guest_handlers.STATE_CARTOON_CHARACTERS
+    )
+    snapshot = session_store.load_guest_run_snapshot(run_id)
+    assert [row["scene"] for row in snapshot["guest_data"]["approved_scenes"]] == list(range(1, scene_count))
+    assert guest_handlers._scene_index_map(snapshot) == session["scene_db_ids_by_index"]
+    if expected_ids:
+        restored, _, _ = guest_handlers._rebuild_guest_session_from_run(identity, str(run_id))
+        assert guest_handlers._scene_index_map(restored) == dict(enumerate(expected_ids))
+
+
+def test_guest_can_discard_unapproved_scene_after_a_cancelled_attempt(guest_db, guest_dialogue):
+    session, _, send = guest_dialogue
+    _, scene_id = guest_handlers._new_run(session, "cartoon", title="Мультфильм")
+    session["state"] = guest_handlers.STATE_CARTOON_FRAME_APPROVAL
+
+    send("Удалить сцену")
+    send("Отмена")
+    assert session["state"] == guest_handlers.STATE_CARTOON_FRAME_APPROVAL
+    send("Удалить сцену")
+    send("Удалить")
+
+    with guest_db() as db:
+        assert db.get(Scene, scene_id) is None
+    assert session["state"] == guest_handlers.STATE_CARTOON_CHARACTERS
+
+
+def test_guest_scene_deletion_waits_for_pending_final_build(guest_db, guest_dialogue):
+    session, _, send = guest_dialogue
+    run_id, scene_id = guest_handlers._new_run(session, "cartoon", title="Мультфильм")
+    session["guest_data"]["approved_scenes"] = [{"scene": 1}]
+    session["state"] = guest_handlers.STATE_CARTOON_FINAL_REVIEW
+    with guest_db() as db:
+        status = GenerationArtifact(
+            run_id=run_id, artifact_type="final_build_status", label="Сборка", uri="db://final/clean",
+            payload_json={"variant": "clean", "status": "pending"},
+        )
+        db.add(status)
+        db.commit()
+        status_id = status.id
+    send("Удалить сцену")
+    send("Сцена 1")
+    assert "Дождитесь её завершения" in send("Удалить")[1]
+    with guest_db() as db:
+        assert db.get(Scene, scene_id) is not None
+        db.get(GenerationArtifact, status_id).payload_json = {"variant": "clean", "status": "success"}
+        db.commit()
+    send("Удалить")
+    with guest_db() as db:
+        assert db.get(Scene, scene_id) is None
+        assert db.get(GenerationArtifact, status_id) is None
 
 
 def test_guest_video_creation_asks_format_and_keeps_vertical_choice(guest_db, monkeypatch):

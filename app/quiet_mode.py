@@ -27,6 +27,7 @@ QUIET_MODE_GENERATION_MAX = 14
 QUIET_MODE_GENERATION_MIN_FROM_NOVEMBER_15 = 14
 QUIET_MODE_GENERATION_MAX_FROM_NOVEMBER_15 = 18
 QUIET_MODE_LIMIT_CHANGE_DATE = date(2026, 11, 15)
+MAX_GENERATION_TARGET = 2_147_483_647
 
 logger = logging.getLogger("bot.quiet_mode")
 
@@ -207,6 +208,38 @@ def record_automatic_quiet_mode_generation(
         closed,
     )
     return {"counted": True, "count": count, "target": target, "closed": closed}
+
+
+def adjust_automatic_quiet_mode_target(
+    identity: object,
+    delta: int,
+    *,
+    now: datetime | None = None,
+    session_factory=None,
+) -> None:
+    """Adjust today's quota while keeping the number of used generations."""
+    if not is_quiet_mode_owner(identity) or not delta:
+        return
+    factory = session_factory or SessionLocal
+    cycle_date = _moscow_date(now)
+    with factory() as db:
+        row = _owner_row(db, lock=True)
+        if row is None or row.id != getattr(identity, "user_id", None) or not row.quiet_mode_auto_enabled:
+            return
+        if row.quiet_mode_auto_cycle_date != cycle_date:
+            _reset_cycle_row(row, cycle_date=cycle_date)
+        count = int(row.quiet_mode_auto_generation_count or 0)
+        target = int(row.quiet_mode_auto_generation_target or 0)
+        new_target = max(count, target + delta)
+        if new_target > MAX_GENERATION_TARGET:
+            return
+        row.quiet_mode_auto_generation_target = new_target
+        if new_target == count:
+            row.quiet_mode_enabled = True
+        elif target <= count:
+            row.quiet_mode_enabled = False
+        db.commit()
+    logger.info("quiet_mode.auto_target_adjusted date=%s count=%s target=%s", cycle_date, count, new_target)
 
 
 def is_quiet_mode_owner(identity: object | None) -> bool:

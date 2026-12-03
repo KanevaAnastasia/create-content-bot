@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -143,3 +144,49 @@ def test_daily_minimum_increases_from_ten_to_fourteen_at_moscow_midnight(monkeyp
     quiet_mode.reset_automatic_quiet_mode_cycle(now=before, session_factory=factory)
     assert quiet_mode.automatic_quiet_mode_status(now=before, session_factory=factory)["generation_target"] == 10
     assert quiet_mode.automatic_quiet_mode_status(now=after, session_factory=factory)["generation_target"] == 14
+
+
+def test_adjust_daily_limit_keeps_usage_and_reopens_only_after_exhaustion():
+    factory = _factory()
+    now = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    owner = SimpleNamespace(
+        user_id=_owner(factory).id, role="admin",
+        normalized_username=quiet_mode.QUIET_MODE_OWNER_USERNAME,
+    )
+    quiet_mode.enable_automatic_quiet_mode_from_next_midnight(now=now, session_factory=factory)
+    quiet_mode.reset_automatic_quiet_mode_cycle(now=now, target=14, session_factory=factory)
+    quiet_mode.record_automatic_quiet_mode_generation(now=now, session_factory=factory)
+
+    adjust = quiet_mode.adjust_automatic_quiet_mode_target
+    adjust(owner, -30, now=now, session_factory=factory)
+    row = _owner(factory)
+    assert (row.quiet_mode_auto_generation_count, row.quiet_mode_auto_generation_target) == (1, 1)
+    assert row.quiet_mode_enabled is True
+
+    adjust(owner, 5, now=now, session_factory=factory)
+    row = _owner(factory)
+    assert (row.quiet_mode_auto_generation_count, row.quiet_mode_auto_generation_target) == (1, 6)
+    assert row.quiet_mode_enabled is False
+
+    with factory() as db:
+        db.get(BotUser, owner.user_id).quiet_mode_enabled = True
+        db.commit()
+    adjust(owner, 2, now=now, session_factory=factory)
+    row = _owner(factory)
+    assert row.quiet_mode_auto_generation_target == 8
+    assert row.quiet_mode_enabled is True
+
+
+def test_adjust_daily_limit_at_midnight_is_preserved_by_automatic_check(monkeypatch):
+    factory = _factory()
+    before = datetime(2026, 12, 2, 20, 59, tzinfo=timezone.utc)
+    after = datetime(2026, 12, 2, 21, tzinfo=timezone.utc)
+    owner = SimpleNamespace(
+        user_id=_owner(factory).id, role="admin",
+        normalized_username=quiet_mode.QUIET_MODE_OWNER_USERNAME,
+    )
+    quiet_mode.enable_automatic_quiet_mode_from_next_midnight(now=before, session_factory=factory)
+    monkeypatch.setattr(quiet_mode.random, "randint", lambda minimum, maximum: minimum)
+    quiet_mode.adjust_automatic_quiet_mode_target(owner, 3, now=after, session_factory=factory)
+    assert not quiet_mode.ensure_automatic_quiet_mode_cycle(now=after, session_factory=factory)
+    assert _owner(factory).quiet_mode_auto_generation_target == 17

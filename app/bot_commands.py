@@ -30,6 +30,8 @@ OWNER_COMMANDS = (
     BotCommand("start_quiet", "Включить тихий режим"),
     BotCommand("stop_quiet", "Выключить тихий режим"),
     BotCommand("status_quiet", "Проверить тихий режим"),
+    BotCommand("add", "Добавить n гостевых генераций на сегодня"),
+    BotCommand("minus", "Убавить n гостевых генераций на сегодня"),
     BotCommand("check_env", "Проверить настройки бота"),
 )
 

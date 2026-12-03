@@ -531,59 +531,64 @@ def save_session(chat_id: int, session: dict[str, Any]) -> None:
         _sync_pending_inputs_to_artifacts(session, run_id_str)
     except Exception:
         logger.exception("session_store.persist_pending_inputs_failed chat_id=%s", chat_id)
+    with SessionLocal() as db:
+        persist_session_rows(db, chat_id, session, run_id_str)
+        db.commit()
+
+
+def persist_session_rows(db, chat_id: int, session: dict[str, Any], run_id_str: str | None) -> None:
+    """Write the chat cache and checkpoints within the caller's transaction."""
     if run_id_str:
         payload = _serialize_value(_chat_session_cache_payload(session))
     else:
         payload = _serialize_value(_strip_inline_media_payloads(session))
-    with SessionLocal() as db:
-        row = db.execute(select(ChatSession).where(ChatSession.chat_id == int(chat_id))).scalar_one_or_none()
-        if row is None:
-            row = ChatSession(chat_id=int(chat_id), session_json={})
-            db.add(row)
-        row.state = str(session.get("state") or "").strip() or None
-        row.session_json = payload
-        row.generation_run_id = uuid.UUID(run_id_str) if run_id_str else None
-        if row.generation_run_id is not None:
-            persist_dialogue_snapshot(db, chat_id, row.generation_run_id, session)
-            run = db.get(GenerationRun, row.generation_run_id)
-            if run is not None:
-                try:
-                    run.current_scene_index = int(session.get("image_scene_index"))
-                except (TypeError, ValueError):
-                    run.current_scene_index = None
-                substep = str(session.get("scene_media_substep") or "").strip()
-                run.current_media_substep = substep or None
-                try:
-                    run.current_media_language_index = int(session.get("scene_media_language_index"))
-                except (TypeError, ValueError):
-                    run.current_media_language_index = None
-            if session.get("guest_mode") is True and str(session.get("state") or "") != "guest_generation_history":
-                snapshot = (
-                    db.execute(
-                        select(GenerationArtifact)
-                        .where(
-                            GenerationArtifact.run_id == row.generation_run_id,
-                            GenerationArtifact.artifact_type == GUEST_RUN_SNAPSHOT_ARTIFACT_TYPE,
-                        )
-                        .order_by(GenerationArtifact.created_at.desc())
+    row = db.execute(select(ChatSession).where(ChatSession.chat_id == int(chat_id))).scalar_one_or_none()
+    if row is None:
+        row = ChatSession(chat_id=int(chat_id), session_json={})
+        db.add(row)
+    row.state = str(session.get("state") or "").strip() or None
+    row.session_json = payload
+    row.generation_run_id = uuid.UUID(run_id_str) if run_id_str else None
+    if row.generation_run_id is not None:
+        persist_dialogue_snapshot(db, chat_id, row.generation_run_id, session)
+        run = db.get(GenerationRun, row.generation_run_id)
+        if run is not None:
+            try:
+                run.current_scene_index = int(session.get("image_scene_index"))
+            except (TypeError, ValueError):
+                run.current_scene_index = None
+            substep = str(session.get("scene_media_substep") or "").strip()
+            run.current_media_substep = substep or None
+            try:
+                run.current_media_language_index = int(session.get("scene_media_language_index"))
+            except (TypeError, ValueError):
+                run.current_media_language_index = None
+        if session.get("guest_mode") is True and str(session.get("state") or "") != "guest_generation_history":
+            snapshot = (
+                db.execute(
+                    select(GenerationArtifact)
+                    .where(
+                        GenerationArtifact.run_id == row.generation_run_id,
+                        GenerationArtifact.artifact_type == GUEST_RUN_SNAPSHOT_ARTIFACT_TYPE,
                     )
-                    .scalars()
-                    .first()
+                    .order_by(GenerationArtifact.created_at.desc())
                 )
-                snapshot_payload = _serialize_value(_chat_session_cache_payload(session))
-                if snapshot is None:
-                    snapshot = GenerationArtifact(
-                        run_id=row.generation_run_id,
-                        artifact_type=GUEST_RUN_SNAPSHOT_ARTIFACT_TYPE,
-                        label="Состояние гостевой генерации",
-                        uri=f"db://generation_runs/{row.generation_run_id}/guest_session",
-                        mime_type="application/json",
-                        payload_json={"session": snapshot_payload},
-                    )
-                    db.add(snapshot)
-                else:
-                    snapshot.payload_json = {"session": snapshot_payload}
-        db.commit()
+                .scalars()
+                .first()
+            )
+            snapshot_payload = _serialize_value(_chat_session_cache_payload(session))
+            if snapshot is None:
+                snapshot = GenerationArtifact(
+                    run_id=row.generation_run_id,
+                    artifact_type=GUEST_RUN_SNAPSHOT_ARTIFACT_TYPE,
+                    label="Состояние гостевой генерации",
+                    uri=f"db://generation_runs/{row.generation_run_id}/guest_session",
+                    mime_type="application/json",
+                    payload_json={"session": snapshot_payload},
+                )
+                db.add(snapshot)
+            else:
+                snapshot.payload_json = {"session": snapshot_payload}
 
 
 def load_guest_run_snapshot(run_id: str | uuid.UUID) -> dict[str, Any] | None:

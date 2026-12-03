@@ -182,6 +182,34 @@ def test_quiet_mode_commands_are_silent_for_non_owner(monkeypatch):
     assert sent == []
 
 
+def test_guest_quota_commands_apply_only_valid_owner_changes_without_replies(monkeypatch):
+    owner = SimpleNamespace(user_id="owner-id", role="admin", normalized_username="a_kaneva")
+    changes = []
+    monkeypatch.setattr(bot_app, "adjust_automatic_quiet_mode_target", lambda *args: changes.append(args))
+    monkeypatch.setattr(bot_app, "_identity_for_update", lambda update: update.effective_user)
+    message = SimpleNamespace(reply_text=AsyncMock())
+    context = SimpleNamespace(args=[])
+    update = SimpleNamespace(message=message, effective_message=message, effective_user=owner)
+    for command, args in [
+        ("/add@fabric_bot", ["5"]),
+        ("/minus", ["2"]),
+        ("/minus", []),
+        ("/add", ["-2"]),
+        ("/add", ["0"]),
+        ("/add", ["2", "3"]),
+        ("/add", ["99999999999"]),
+    ]:
+        message.text = " ".join([command, *args])
+        context.args = args
+        asyncio.run(bot_app.guest_quota_command(update, context))
+    update.effective_user = SimpleNamespace(role="admin", normalized_username="other")
+    message.text = "/add 3"
+    context.args = ["3"]
+    asyncio.run(bot_app.guest_quota_command(update, context))
+    assert changes == [(owner, 5), (owner, -2)]
+    message.reply_text.assert_not_awaited()
+
+
 def test_stat_command_reports_guest_generation_usage_to_owner(monkeypatch):
     owner = SimpleNamespace(user_id="owner-id", role="admin", normalized_username="a_kaneva")
     current_markup = object()

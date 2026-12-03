@@ -47,12 +47,13 @@ from .handlers.handlers_state_scene import keyboard_for_session_state
 from .quiet_mode import (
     BUTTON_CLOSE_QUIET_MODE,
     BUTTON_OPEN_QUIET_MODE,
+    MAX_GENERATION_TARGET,
+    adjust_automatic_quiet_mode_target,
     automatic_quiet_mode_status,
     ensure_automatic_quiet_mode_cycle,
     is_quiet_mode_enabled,
     is_quiet_mode_owner,
     quiet_mode_menu_scope,
-    reset_automatic_quiet_mode_cycle,
     seconds_until_next_moscow_midnight,
     set_quiet_mode_enabled,
 )
@@ -240,6 +241,27 @@ async def quiet_mode_stats_command(update, context) -> None:
         text,
         reply_markup=_admin_keyboard_for_current_session(update, identity, enabled),
     )
+
+
+async def guest_quota_command(update, context) -> None:
+    message = update.effective_message
+    args = context.args or []
+    if message is None or not message.text or len(args) != 1:
+        return
+    command = message.text.split(maxsplit=1)[0].split("@", 1)[0].lower()
+    direction = {"/add": 1, "/minus": -1}.get(command)
+    if direction is None or not args[0].isascii() or not args[0].isdecimal() or len(args[0]) > 10:
+        return
+    amount = int(args[0])
+    if not 0 < amount <= MAX_GENERATION_TARGET:
+        return
+    identity = _identity_for_update(update)
+    if not is_quiet_mode_owner(identity):
+        return
+    try:
+        await asyncio.to_thread(adjust_automatic_quiet_mode_target, identity, direction * amount)
+    except Exception:
+        logger.exception("quiet_mode.auto_target_adjust_failed")
 
 
 async def instagram_stats_command(update, context) -> None:
@@ -453,7 +475,7 @@ async def _quiet_mode_midnight_loop() -> None:
     while True:
         await asyncio.sleep(seconds_until_next_moscow_midnight())
         try:
-            await asyncio.to_thread(reset_automatic_quiet_mode_cycle)
+            await asyncio.to_thread(ensure_automatic_quiet_mode_cycle)
         except Exception:
             logger.exception("quiet_mode.midnight_reset_failed")
 
@@ -535,6 +557,7 @@ def build_application(token: str) -> Application:
     app.add_handler(CommandHandler("start_quiet", quiet_mode_command))
     app.add_handler(CommandHandler("stop_quiet", quiet_mode_command))
     app.add_handler(CommandHandler("status_quiet", quiet_mode_command))
+    app.add_handler(CommandHandler(["add", "minus"], guest_quota_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler(["stat", "stats"], quiet_mode_stats_command, block=False))
     app.add_handler(CommandHandler("inst", instagram_stats_command, block=False))
     app.add_handler(CallbackQueryHandler(instagram_stats_callback, pattern=r"^igstat:", block=False))

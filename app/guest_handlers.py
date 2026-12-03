@@ -21,7 +21,11 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from .db import SessionLocal
-from .final_build_queue import queue_final_builds_for_session
+from .final_build_queue import (
+    FINAL_BUILD_ACTIVE_STATUSES,
+    FINAL_BUILD_STATUS_ARTIFACT_TYPE,
+    queue_final_builds_for_session,
+)
 from .guest_access import BotIdentity
 from .text_settings import guest_text_context
 from .media_file_store import (
@@ -47,7 +51,7 @@ from .project_profiles import DISCIPLINE_PROJECT_SLUG, DISCIPLINE_VOICE_ID
 from .generation_modes import GENERATION_MODE_SESSION_KEY, GENERATION_MODE_VISUALIZATION
 from .visualization_generation import STATE_WAITING_VISUALIZATION_MEDIA
 from .state import SESSIONS, save_loaded_session_if_possible
-from .session_store import load_guest_run_snapshot, load_session_if_possible
+from .session_store import load_guest_run_snapshot, load_session_if_possible, persist_session_rows
 from .syntax_fallback_output import video_bytes_from_fallback_result
 from .syntax_video_fallback import try_generate_via_syntax
 from .project_modes import PENDING_MODE_KEY, project_mode_rows, project_mode_labels
@@ -79,6 +83,7 @@ def _record_automatic_quiet_mode_generation_safely() -> None:
         logger.exception("guest.quiet_mode_generation_accounting_failed")
 
 MENU_ADD_CHARACTER = "Добавить персонажа"
+MENU_DELETE_CHARACTER = "Удалить персонажа"
 MENU_IMAGE = "Генерация изображения"
 MENU_VIDEO = "Генерация видео"
 MENU_CARTOON = "Генерация мультфильма"
@@ -102,6 +107,9 @@ BUTTON_CHANGE_CHARACTERS = "Изменить персонажей"
 BUTTON_FIX_SCENES = "Исправить сцены"
 BUTTON_FIX_ANOTHER_SCENE = "Исправить ещё сцену"
 BUTTON_ADD_SCENE = "Добавить сцену"
+BUTTON_DELETE_SCENE = "Удалить сцену"
+BUTTON_DELETE = "Удалить"
+BUTTON_CANCEL_DELETE = "Отмена"
 BUTTON_REBUILD_CARTOON = "Пересобрать мультфильм"
 BUTTON_FROM_IMAGE = "С изображения"
 BUTTON_FROM_VIDEO = "С видео"
@@ -124,6 +132,8 @@ STATE_CHARACTER_UPLOAD_APPROVAL = "guest_character_upload_approval"
 STATE_CHARACTER_APPEARANCE = "guest_character_appearance"
 STATE_CHARACTER_IMAGE_APPROVAL = "guest_character_image_approval"
 STATE_CHARACTER_FEEDBACK = "guest_character_feedback"
+STATE_CHARACTER_DELETE_SELECT = "guest_character_delete_select"
+STATE_CHARACTER_DELETE_CONFIRM = "guest_character_delete_confirm"
 STATE_IMAGE_CHARACTERS = "guest_image_characters"
 STATE_IMAGE_DESCRIPTION = "guest_image_description"
 STATE_IMAGE_APPROVAL = "guest_image_approval"
@@ -149,6 +159,8 @@ STATE_CARTOON_EDIT_SCENE_SELECT = "guest_cartoon_edit_scene_select"
 STATE_CARTOON_EDIT_STAGE_SELECT = "guest_cartoon_edit_stage_select"
 STATE_CARTOON_EDIT_SCENE_DONE = "guest_cartoon_edit_scene_done"
 STATE_CARTOON_INSERT_POSITION = "guest_cartoon_insert_position"
+STATE_CARTOON_DELETE_SELECT = "guest_cartoon_delete_select"
+STATE_CARTOON_DELETE_CONFIRM = "guest_cartoon_delete_confirm"
 STATE_IMAGE_ERROR = "guest_image_error"
 STATE_SYNTAX_PENDING = "guest_syntax_pending"
 STATE_SYNTAX_ERROR = "guest_syntax_error"
@@ -183,6 +195,16 @@ _CARTOON_CHARACTER_EDIT_STATES = {
     STATE_CARTOON_VIDEO_DESCRIPTION,
     STATE_CARTOON_VIDEO_APPROVAL,
     STATE_CARTOON_VIDEO_FEEDBACK,
+}
+_CARTOON_DELETE_SCENE_LIST_STATES = {
+    STATE_CARTOON_SCENE_DONE,
+    STATE_CARTOON_FINAL_REVIEW,
+    STATE_CARTOON_EDIT_SCENE_DONE,
+}
+_CARTOON_DELETE_CURRENT_SCENE_STATES = {
+    STATE_CARTOON_FRAME_APPROVAL,
+    STATE_CARTOON_CONTINUATION_FRAME_APPROVAL,
+    STATE_CARTOON_VIDEO_APPROVAL,
 }
 
 
@@ -238,6 +260,7 @@ def guest_main_menu_markup(session: dict[str, Any] | None = None) -> ReplyKeyboa
         )
     rows = [
         [MENU_ADD_CHARACTER],
+        [MENU_DELETE_CHARACTER],
         [MENU_IMAGE],
         [MENU_VIDEO],
         [MENU_CARTOON],
@@ -267,12 +290,15 @@ def _approval_markup() -> ReplyKeyboardMarkup:
 
 
 def guest_final_review_markup() -> ReplyKeyboardMarkup:
-    return _markup([[BUTTON_OK], [BUTTON_FIX_SCENES], [BUTTON_ADD_SCENE], [BUTTON_REBUILD_CARTOON]])
+    return _markup([[BUTTON_OK], [BUTTON_FIX_SCENES], [BUTTON_ADD_SCENE], [BUTTON_DELETE_SCENE], [BUTTON_REBUILD_CARTOON]])
 
 
 def _cartoon_scene_selection_markup(session: dict[str, Any]) -> ReplyKeyboardMarkup:
     scenes = [item for item in _guest_data(session).get("approved_scenes") or [] if isinstance(item, dict)]
-    return _markup([[f"Сцена {index}"] for index in range(1, len(scenes) + 1)])
+    rows = [[f"Сцена {index}"] for index in range(1, len(scenes) + 1)]
+    if session.get("state") == STATE_CARTOON_DELETE_SELECT:
+        rows.append([BUTTON_CANCEL_DELETE])
+    return _markup(rows)
 
 
 def _cartoon_insert_position_markup(session: dict[str, Any]) -> ReplyKeyboardMarkup:
@@ -988,7 +1014,9 @@ def _list_project_characters(project_id: uuid.UUID) -> list[GuestCharacter]:
 def _character_selection_markup(session: dict[str, Any]) -> ReplyKeyboardMarkup:
     data = _guest_data(session)
     characters = _list_project_characters(_project_uuid(session))
-    selected = {str(value) for value in data.get("selected_character_ids") or []}
+    available = {str(character.id) for character in characters}
+    selected = [str(value) for value in data.get("selected_character_ids") or [] if str(value) in available]
+    data["selected_character_ids"] = selected
     button_map: dict[str, str] = {}
     rows: list[list[str]] = []
     for index, character in enumerate(characters, start=1):
@@ -1001,6 +1029,37 @@ def _character_selection_markup(session: dict[str, Any]) -> ReplyKeyboardMarkup:
         rows.append([BUTTON_CONTINUE_SCENE])
     rows.append([BUTTON_DONE])
     return _markup(rows)
+
+
+def _delete_character_markup(session: dict[str, Any]) -> ReplyKeyboardMarkup:
+    buttons = {
+        f"{index}. {character.name}": str(character.id)
+        for index, character in enumerate(_list_project_characters(_project_uuid(session)), start=1)
+    }
+    _guest_data(session)["delete_character_buttons"] = buttons
+    return _markup([[label] for label in buttons])
+
+
+def _delete_project_character(session: dict[str, Any], character_id: str) -> bool:
+    with SessionLocal() as db:
+        link = db.execute(
+            select(ProjectCharacter)
+            .join(Project, Project.id == ProjectCharacter.project_id)
+            .where(
+                Project.id == _project_uuid(session),
+                Project.owner_user_id == uuid.UUID(str(session["bot_user_id"])),
+                ProjectCharacter.character_id == uuid.UUID(character_id),
+            )
+            .with_for_update(of=ProjectCharacter)
+        ).scalar_one_or_none()
+        if link is None:
+            return False
+        db.delete(link)
+        db.commit()
+    from .character_catalog import _db_character_prompt_catalog
+
+    _db_character_prompt_catalog.cache_clear()
+    return True
 
 
 def _primary_character_markup(session: dict[str, Any]) -> ReplyKeyboardMarkup:
@@ -1153,6 +1212,10 @@ def guest_keyboard_for_session(session: dict[str, Any]) -> object:
         return _generation_history_markup(session)
     if state == STATE_PRIMARY_CHARACTER:
         return _primary_character_markup(session)
+    if state == STATE_CHARACTER_DELETE_SELECT:
+        return _delete_character_markup(session)
+    if state in {STATE_CHARACTER_DELETE_CONFIRM, STATE_CARTOON_DELETE_CONFIRM}:
+        return _markup([[BUTTON_DELETE], [BUTTON_CANCEL_DELETE]])
     if state == STATE_CHARACTER_METHOD:
         return _markup([["Загрузить"], ["Сгенерировать"]])
     if state in {STATE_IMAGE_CHARACTERS, STATE_VIDEO_CHARACTERS, STATE_CARTOON_CHARACTERS}:
@@ -1162,11 +1225,12 @@ def guest_keyboard_for_session(session: dict[str, Any]) -> object:
     if state == STATE_CARTOON_EMPTY_CHARACTERS_CONFIRM:
         return _markup([[BUTTON_WITHOUT_CHARACTERS], [BUTTON_RETURN_TO_SELECTION]])
     if state == STATE_CARTOON_CONTINUATION_FRAME_APPROVAL:
-        return _markup([[BUTTON_OK], [BUTTON_GENERATE_IMAGE], [BUTTON_CHANGE_CHARACTERS]])
+        return _markup([[BUTTON_OK], [BUTTON_GENERATE_IMAGE], [BUTTON_CHANGE_CHARACTERS], [BUTTON_DELETE_SCENE]])
     if state == STATE_CARTOON_FRAME_APPROVAL:
         rows = [[BUTTON_OK], [BUTTON_REGENERATE], [BUTTON_NEW_PROMPT], [BUTTON_CHANGE_CHARACTERS]]
         if _can_continue_cartoon_scene(session):
             rows.append([BUTTON_CONTINUE_SCENE])
+        rows.append([BUTTON_DELETE_SCENE])
         return _markup(rows)
     if state == STATE_CARTOON_VIDEO_APPROVAL:
         return _markup(
@@ -1177,6 +1241,7 @@ def guest_keyboard_for_session(session: dict[str, Any]) -> object:
                 [BUTTON_NEW_PROMPT],
                 [BUTTON_CHANGE_CHARACTERS],
                 [BUTTON_BACK_TO_IMAGE],
+                [BUTTON_DELETE_SCENE],
             ]
         )
     if state in {STATE_CARTOON_VIDEO_DESCRIPTION, STATE_CARTOON_VIDEO_FEEDBACK}:
@@ -1200,17 +1265,17 @@ def guest_keyboard_for_session(session: dict[str, Any]) -> object:
     }:
         return _markup([[BUTTON_CHANGE_CHARACTERS]])
     if state == STATE_CARTOON_SCENE_DONE:
-        return _markup([["Следующая сцена"], [BUTTON_DONE]])
+        return _markup([["Следующая сцена"], [BUTTON_DONE], [BUTTON_DELETE_SCENE]])
     if state == STATE_CARTOON_FINISH_CONFIRM:
         return _markup([["Да, склеить"], ["Нет, продолжить"]])
     if state == STATE_CARTOON_FINAL_REVIEW:
         return guest_final_review_markup()
-    if state == STATE_CARTOON_EDIT_SCENE_SELECT:
+    if state in {STATE_CARTOON_EDIT_SCENE_SELECT, STATE_CARTOON_DELETE_SELECT}:
         return _cartoon_scene_selection_markup(session)
     if state == STATE_CARTOON_EDIT_STAGE_SELECT:
         return _markup([[BUTTON_FROM_IMAGE], [BUTTON_FROM_VIDEO]])
     if state == STATE_CARTOON_EDIT_SCENE_DONE:
-        return _markup([[BUTTON_FIX_ANOTHER_SCENE], [BUTTON_ADD_SCENE], [BUTTON_DONE]])
+        return _markup([[BUTTON_FIX_ANOTHER_SCENE], [BUTTON_ADD_SCENE], [BUTTON_DELETE_SCENE], [BUTTON_DONE]])
     if state == STATE_CARTOON_INSERT_POSITION:
         return _cartoon_insert_position_markup(session)
     if state == STATE_SYNTAX_PENDING:
@@ -2548,6 +2613,97 @@ def _cartoon_scene_index_from_button(session: dict[str, Any], text: str) -> int 
     return index if 0 <= index < len(scenes) else None
 
 
+async def _confirm_cartoon_scene_deletion(
+    update: Update, session: dict[str, Any], scene_id: str, scene_number: int,
+) -> None:
+    _guest_data(session)["delete_scene_id"] = scene_id
+    session["state"] = STATE_CARTOON_DELETE_CONFIRM
+    await _reply(update, f"Удалить сцену {scene_number}?", markup=guest_keyboard_for_session(session))
+
+
+def _delete_cartoon_scene(chat_id: int, session: dict[str, Any]) -> bool:
+    data = _guest_data(session)
+    original = [item for item in data.get("approved_scenes") or [] if isinstance(item, dict)]
+    updated = dict(session)
+    mapping = _reconcile_approved_cartoon_scene_map(updated, original)
+    scene_id = str(data["delete_scene_id"])
+    remaining_ids = []
+    approved = []
+    for index, item in enumerate(original):
+        if mapping[index] != scene_id:
+            remaining_ids.append(mapping[index])
+            approved.append({**item, "scene": len(approved) + 1})
+    if len(remaining_ids) == len(mapping) and scene_id != data.get("scene_id"):
+        raise ValueError("Выбранная сцена не найдена.")
+
+    run_id = _run_uuid(session)
+    with SessionLocal() as db:
+        run = db.execute(
+            select(GenerationRun)
+            .join(Project, Project.id == GenerationRun.project_id)
+            .where(
+                GenerationRun.id == run_id,
+                GenerationRun.workflow_type == "cartoon",
+                Project.id == _project_uuid(session),
+                Project.owner_user_id == uuid.UUID(str(session["bot_user_id"])),
+            )
+            .with_for_update(of=GenerationRun)
+        ).scalar_one_or_none()
+        if run is None:
+            raise PermissionError("Эта генерация недоступна.")
+        final_statuses = db.execute(
+            select(GenerationArtifact).where(
+                GenerationArtifact.run_id == run_id,
+                GenerationArtifact.artifact_type == FINAL_BUILD_STATUS_ARTIFACT_TYPE,
+            )
+        ).scalars().all()
+        if any(
+            isinstance(row.payload_json, dict) and row.payload_json.get("status") in FINAL_BUILD_ACTIVE_STATUSES
+            for row in final_statuses
+        ):
+            return False
+        # A finished build is an earlier cut. Clear its status so it cannot open a new review.
+        for row in final_statuses:
+            db.delete(row)
+        rows = db.execute(
+            select(Scene).where(Scene.run_id == run_id).order_by(Scene.scene_order)
+        ).scalars().all()
+        rows_by_id = {str(row.id): row for row in rows}
+        if scene_id not in rows_by_id or not all(item in rows_by_id for item in remaining_ids):
+            raise ValueError("Выбранная сцена не найдена.")
+        db.delete(rows_by_id.pop(scene_id))
+        ordered_rows = [rows_by_id.pop(item) for item in remaining_ids] + list(rows_by_id.values())
+        # Move rows away from positive positions before renumbering the unique scene orders.
+        for index, row in enumerate(ordered_rows, start=1):
+            row.scene_order = -index
+        db.flush()
+        for index, row in enumerate(ordered_rows, start=1 if approved else 2):
+            row.scene_order = index
+        if not approved:
+            blank = Scene(run_id=run_id, scene_order=1, text="", duration_sec=8.0)
+            db.add(blank)
+            db.flush()
+            remaining_ids.append(str(blank.id))
+
+        updated["scene_db_ids_by_index"] = dict(enumerate(remaining_ids))
+        updated["state"] = STATE_CARTOON_EDIT_SCENE_DONE if approved else STATE_CARTOON_CHARACTERS
+        updated.pop("production", None)
+        updated["guest_data"] = {
+            "approved_scenes": approved,
+            "scene_id": remaining_ids[-1],
+            "scene_index": len(remaining_ids) - 1,
+            "aspect_ratio": (approved[-1].get("aspect_ratio") if approved else None) or _guest_aspect_ratio(session),
+            "rebuilding_after_scene_edit": bool(approved),
+        }
+        run.status = "guest_in_progress"
+        run.is_active = True
+        persist_session_rows(db, chat_id, updated, str(run_id))
+        db.commit()
+    session.update(updated)
+    session.pop("production", None)
+    return True
+
+
 def _cartoon_insert_index_from_button(session: dict[str, Any], text: str) -> int | None:
     if not text.startswith("После сцены "):
         return None
@@ -2845,7 +3001,9 @@ def _refresh_final_review_session_if_needed(
     identity: BotIdentity,
     text: str,
 ) -> dict[str, Any]:
-    if str(session.get("state") or "") != STATE_MENU or text not in {BUTTON_OK, BUTTON_FIX_SCENES, BUTTON_ADD_SCENE}:
+    if str(session.get("state") or "") != STATE_MENU or text not in {
+        BUTTON_OK, BUTTON_FIX_SCENES, BUTTON_ADD_SCENE, BUTTON_DELETE_SCENE,
+    }:
         return session
     persisted = load_session_if_possible(chat_id)
     if not _session_matches_identity(persisted, identity):
@@ -2893,6 +3051,51 @@ async def guest_on_text(update: Update, context: ContextTypes.DEFAULT_TYPE, iden
 
         if text == BUTTON_MENU:
             await _show_menu(update, session)
+            return
+
+        if text == BUTTON_DELETE_SCENE and state in _CARTOON_DELETE_SCENE_LIST_STATES:
+            if not data.get("approved_scenes"):
+                return
+            data["delete_scene_return_state"] = state
+            session["state"] = STATE_CARTOON_DELETE_SELECT
+            await _reply(update, "Какую сцену удалить?", markup=guest_keyboard_for_session(session))
+            return
+
+        if text == BUTTON_DELETE_SCENE and state in _CARTOON_DELETE_CURRENT_SCENE_STATES:
+            data["delete_scene_return_state"] = state
+            await _confirm_cartoon_scene_deletion(
+                update, session, str(_scene_uuid(session)), int(data.get("scene_index") or 0) + 1,
+            )
+            return
+
+        if state == STATE_CARTOON_DELETE_SELECT:
+            if text == BUTTON_CANCEL_DELETE:
+                session["state"] = data.pop("delete_scene_return_state")
+                await _reply(update, "Удаление отменено.", markup=guest_keyboard_for_session(session))
+                return
+            scene_index = _cartoon_scene_index_from_button(session, text)
+            if scene_index is None:
+                await _reply(update, "Выберите сцену кнопкой.", markup=guest_keyboard_for_session(session))
+                return
+            scene_id = _reconcile_approved_cartoon_scene_map(session)[scene_index]
+            await _confirm_cartoon_scene_deletion(update, session, scene_id, scene_index + 1)
+            return
+
+        if state == STATE_CARTOON_DELETE_CONFIRM:
+            if text == BUTTON_CANCEL_DELETE:
+                session["state"] = data.pop("delete_scene_return_state")
+                data.pop("delete_scene_id", None)
+                message = "Удаление отменено."
+            elif text == BUTTON_DELETE:
+                if _delete_cartoon_scene(chat_id, session):
+                    message = "Сцена удалена."
+                    if session["state"] == STATE_CARTOON_CHARACTERS:
+                        message += " Выберите персонажей для новой сцены."
+                else:
+                    message = "Сейчас идёт финальная сборка. Дождитесь её завершения."
+            else:
+                message = "Подтвердите удаление или нажмите «Отмена»."
+            await _reply(update, message, markup=guest_keyboard_for_session(session))
             return
 
         if text == BUTTON_CHANGE_CHARACTERS and await _begin_character_reselection(update, session):
@@ -3070,6 +3273,13 @@ async def guest_on_text(update: Update, context: ContextTypes.DEFAULT_TYPE, iden
                 _clear_workflow_data(session)
                 session["state"] = STATE_CHARACTER_METHOD
                 await _reply(update, "Выберите способ добавления персонажа.", markup=guest_keyboard_for_session(session))
+            elif identity.role == "guest" and text == MENU_DELETE_CHARACTER:
+                markup = _delete_character_markup(session)
+                if data["delete_character_buttons"]:
+                    session["state"] = STATE_CHARACTER_DELETE_SELECT
+                    await _reply(update, "Какого персонажа удалить?", markup=markup)
+                else:
+                    await _reply(update, "У вас пока нет сохранённых персонажей.", markup=guest_main_menu_markup(session))
             elif session.get("project_workspace_mode") is True and text == MENU_PRIMARY_CHARACTER:
                 if not _list_project_characters(_project_uuid(session)):
                     await _reply(
@@ -3134,6 +3344,33 @@ async def guest_on_text(update: Update, context: ContextTypes.DEFAULT_TYPE, iden
                     await _reply(update, "У вас пока нет сохранённых генераций.", markup=guest_keyboard_for_session(session))
             else:
                 await _reply(update, "Выберите действие кнопкой.", markup=guest_main_menu_markup(session))
+            return
+
+        if state == STATE_CHARACTER_DELETE_SELECT:
+            if text in (data.get("delete_character_buttons") or {}):
+                data["delete_character_button"] = text
+                session["state"] = STATE_CHARACTER_DELETE_CONFIRM
+                name = text.split(". ", 1)[1]
+                await _reply(update, f"Удалить персонажа «{name}»?", markup=guest_keyboard_for_session(session))
+            else:
+                await _reply(update, "Выберите персонажа кнопкой.", markup=guest_keyboard_for_session(session))
+            return
+
+        if state == STATE_CHARACTER_DELETE_CONFIRM:
+            if text == BUTTON_CANCEL_DELETE:
+                session["state"] = STATE_CHARACTER_DELETE_SELECT
+                data.pop("delete_character_button", None)
+                message = "Удаление отменено. Выберите персонажа."
+            elif text == BUTTON_DELETE:
+                label = data["delete_character_button"]
+                deleted = _delete_project_character(session, data["delete_character_buttons"][label])
+                data.pop("delete_character_button")
+                data.pop("delete_character_buttons")
+                session["state"] = STATE_MENU
+                message = "Персонаж удалён." if deleted else "Персонаж уже удалён."
+            else:
+                message = "Подтвердите удаление или нажмите «Отмена»."
+            await _reply(update, message, markup=guest_keyboard_for_session(session))
             return
 
         if state == STATE_PRIMARY_CHARACTER:
