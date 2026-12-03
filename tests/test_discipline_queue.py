@@ -51,7 +51,12 @@ def click(action, idea_id):
         callback_query=SimpleNamespace(data=f'dq:{action}:{idea_id}', from_user=SimpleNamespace(id=123), answer=AsyncMock()))
 
 
-def test_empty_chair_master_completes_a_detached_queue_card(db):
+@pytest.mark.parametrize('required, delivered, expected', [
+    (None, ['ru'], 'completed'),
+    (['ru', 'en'], ['ru'], 'paused'),
+    (['ru', 'en'], ['ru', 'en'], 'completed'),
+])
+def test_empty_chair_master_completes_a_detached_queue_card(db, required, delivered, expected):
     import uuid
 
     from app import empty_chair
@@ -62,14 +67,18 @@ def test_empty_chair_master_completes_a_detached_queue_card(db):
     with db() as session:
         session.get(DisciplineIdea, idea_id).mode = empty_chair.MODE
         session.add(GenerationRun(id=run_id, status='ready_for_production', language='ru', script='Три реплики.'))
-        session.add(GenerationArtifact(run_id=run_id, artifact_type=empty_chair.MASTER_ARTIFACT,
-                                       label='Пустой стул', uri='file:///test.mp4', language='ru'))
+        for language in delivered:
+            session.add(GenerationArtifact(
+                run_id=run_id, artifact_type=empty_chair.MASTER_ARTIFACT, label='Пустой стул',
+                uri=f'file:///test-{language}.mp4', language=language,
+                payload_json={'required_languages': required} if required else {},
+            ))
         session.commit()
 
     q.reconcile(123)
 
     with db() as session:
-        assert session.get(DisciplineIdea, idea_id).status == 'completed'
+        assert session.get(DisciplineIdea, idea_id).status == expected
 
 
 def test_due_cadence_order_and_no_catchup_burst(db):

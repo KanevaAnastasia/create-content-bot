@@ -1,7 +1,9 @@
 """Connect the Empty Chair format to the existing manual Veo and audio steps."""
 
 import asyncio
+import json
 import logging
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,10 +13,97 @@ from .. import empty_chair
 
 logger = logging.getLogger(__name__)
 
+ENGLISH_BUTTON = 'Английское Veo'
+VEO_AUDIO_BUTTON = 'Собрать со звуком Veo'
+DELIVERED_KEY = 'empty_chair_delivered_languages'
 AUDIO_HINT = (
-    'Пришлите новую дорожку речи, синхронизированную с началом Veo-видео. '
+    'Свою дорожку синхронизируйте с началом Veo-видео. '
     'Обрежьте запись внутри последнего слова. На этом же кадре Вася исчезнет.'
 )
+
+
+def _english_text(text: str) -> str:
+    lines = empty_chair.dialogue_lines(text)
+    if any(not re.search(r'[a-z]', line, re.I) or re.search(r'[а-яё]', line, re.I) for line in lines):
+        raise ValueError('Пришлите три реплики на английском, каждую с новой строки.')
+    if not lines[-1].endswith(('…', '...')):
+        raise ValueError('Закончите третью реплику обрывом внутри слова, например «I promi…».')
+    return '\n'.join(lines)
+
+
+def _translate_english(script: str) -> str:
+    from ..llm_utils import TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
+    from ..writing_style import with_writing_style
+
+    prompt = with_writing_style(
+        'Translate these three Russian lines into natural conversational English for an eight-second video. '
+        'Keep each line as a separate utterance, in order. Fit the dialogue to eight seconds with short pauses. '
+        'Get to the same point in line three and interrupt it inside its closing word. End that one word with «…». '
+        'Return a JSON object with a lines field containing exactly three strings.\n'
+        + json.dumps(empty_chair.dialogue_lines(script), ensure_ascii=False)
+    )
+    lines = extract_json_object(gemini_generate_sync(prompt, model_profile=TEXT_MODEL_PROFILE_SHORT)).get('lines')
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        raise ValueError('Перевод должен содержать три отдельные реплики.')
+    return _english_text('\n'.join(lines))
+
+
+async def show_english_review(message, session):
+    english = session.get('story_voiceover_text_en')
+    if not english:
+        await message.reply_text('Пришлите три английские реплики Васи, каждую с новой строки.')
+        return
+    await message.reply_text(
+        f'Английские реплики для отдельного Veo\n\n{english}\n\n'
+        '«ОК» откроет английский промпт. Чтобы поправить перевод, пришлите три реплики заново.',
+        reply_markup=ReplyKeyboardMarkup([['ОК']], resize_keyboard=True),
+    )
+
+
+async def begin_english(message, session):
+    session['state'] = empty_chair.ENGLISH_STATE
+    if not session.get('story_voiceover_text_en'):
+        try:
+            session['story_voiceover_text_en'] = await asyncio.to_thread(
+                _translate_english, session['story_voiceover_text'],
+            )
+        except Exception:
+            logger.exception('empty_chair.english_translation_failed')
+    await show_english_review(message, session)
+
+
+async def handle_english_review(update, session, text):
+    from ..constants import STATE_WAITING_SCENE_MEDIA
+    from ..scene_media_candidates import resolve_latest_approved_scene_video_for_final_build
+    from .handlers_media_core import SCENE_MEDIA_SUBSTEP_VIDEO
+    from .handlers_media_scene import _send_next_scene_media_step
+
+    english = session.get('story_voiceover_text_en')
+    if text.strip().casefold() not in {'ок', 'ok'}:
+        try:
+            session['story_voiceover_text_en'] = _english_text(text)
+        except ValueError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        await show_english_review(update.message, session)
+        return
+    if not english:
+        await show_english_review(update.message, session)
+        return
+    scene = session['production']['json_plan'][0]
+    if not resolve_latest_approved_scene_video_for_final_build(scene, 'ru'):
+        await update.message.reply_text('Сначала утвердите русский клип Veo.')
+        return
+    prompt = empty_chair.speaking_prompt(english, 'en')
+    scene['speech_by_lang']['en'] = english
+    scene['video_prompt_by_lang']['en'] = prompt
+    scene.setdefault('video_prompt_raw_by_lang', {})['en'] = True
+    session.update(
+        state=STATE_WAITING_SCENE_MEDIA, target_languages=['ru', 'en'], story_english_requested=True,
+        image_scene_index=0, scene_media_language_index=1, scene_media_substep=SCENE_MEDIA_SUBSTEP_VIDEO,
+        scenes_plan=[dict(scene)],
+    )
+    await _send_next_scene_media_step(update, session)
 
 
 async def show_review(message, session):
@@ -79,45 +168,104 @@ async def ask_audio(message, session):
             'Сохраню его один раз для всех выпусков этого режима.'
         )
     else:
-        await message.reply_text(AUDIO_HINT)
+        bilingual = 'en' in session.get('target_languages', [])
+        button = VEO_AUDIO_BUTTON if bilingual else ENGLISH_BUTTON
+        note = ('Можно собрать RU и EN с голосом из Veo или прислать свою дорожку для русской версии.'
+                if bilingual else 'Можно открыть отдельный английский Veo или прислать свою дорожку для русского ролика.')
+        await message.reply_text(note + '\n\n' + AUDIO_HINT, reply_markup=ReplyKeyboardMarkup([[button]], resize_keyboard=True))
+
+
+async def after_video(update, session):
+    if 'en' in session.get('target_languages', []):
+        await ask_audio(update.message, session)
+    else:
+        await begin_english(update.message, session)
+
+
+async def handle_audio_text(update, session, text):
+    command = text.strip().casefold()
+    english = 'en' in session.get('target_languages', [])
+    if command.startswith('фраза en:') and not english:
+        try:
+            session['story_voiceover_text_en'] = _english_text(text.split(':', 1)[1])
+        except ValueError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        await begin_english(update.message, session)
+    elif command == ENGLISH_BUTTON.casefold() and not english:
+        await begin_english(update.message, session)
+    elif command == VEO_AUDIO_BUTTON.casefold() and english and empty_chair.EFFECT.is_file():
+        await _assemble(update, session)
+    else:
+        await ask_audio(update.message, session)
 
 
 async def handle_audio(update, session, audio: bytes | None):
-    from ..artifact_store import file_uri, persist_generation_artifact
-    from ..generation_store import mark_generation_run_ready
-    from ..scene_media_candidates import selected_video_bytes_for_production
-    from .handlers_state_media import _safe_reply_video
-
     if not audio:
         await update.message.reply_text('Пришлите дорожку аудиофайлом.')
         return
+    if empty_chair.EFFECT.is_file():
+        await _assemble(update, session, russian_voice=audio)
+        return
+    try:
+        with TemporaryDirectory() as temp_dir:
+            track = Path(temp_dir) / 'upload'
+            track.write_bytes(audio)
+            await asyncio.to_thread(empty_chair.save_effect, track, empty_chair.EFFECT)
+    except Exception:
+        logger.exception('empty_chair.effect_failed')
+        await update.message.reply_text('Не удалось прочитать звук склейки. Можно отправить файл повторно.')
+        return
+    await ask_audio(update.message, session)
+
+
+async def _assemble(update, session, *, russian_voice=None):
+    from ..artifact_store import file_uri, persist_generation_artifact
+    from ..generation_store import mark_generation_run_ready
+    from ..scene_media_candidates import resolve_latest_approved_scene_video_for_final_build, video_candidate_bytes
+    from ..session_store import save_session_if_possible
+    from .handlers_state_media import _safe_reply_video
+
+    languages = session.get('target_languages') or ['ru']
+    delivered = session.setdefault(DELIVERED_KEY, [])
+    outputs = {}
     try:
         with TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
-            track = temp / 'upload'
-            track.write_bytes(audio)
-            if not empty_chair.EFFECT.is_file():
-                await asyncio.to_thread(empty_chair.save_effect, track, empty_chair.EFFECT)
-                await update.message.reply_text('Звук склейки сохранён для всех выпусков. ' + AUDIO_HINT)
-                return
+            voice = None
+            if russian_voice is not None:
+                voice = temp / 'upload'
+                voice.write_bytes(russian_voice)
             scene = session['production']['json_plan'][0]
-            video = selected_video_bytes_for_production(scene, 'ru')
-            if not video:
-                await update.message.reply_text('Не удалось открыть утверждённый клип Veo.')
-                return
-            clip = temp / 'veo.mp4'
-            clip.write_bytes(video)
-            output = empty_chair.OUTPUT / session['generation_run_id'] / 'final.mp4'
-            await asyncio.to_thread(
-                empty_chair.render_master, clip, track, empty_chair.EFFECT, empty_chair.END_FRAME, output,
-            )
-        await _safe_reply_video(update.message, video=output.read_bytes(), caption='Пустой стул · финал')
-        artifact_id = persist_generation_artifact(
-            session, artifact_type=empty_chair.MASTER_ARTIFACT, label=empty_chair.LABEL,
-            uri=file_uri(output), scene_idx=0, language='ru', mime_type='video/mp4',
-        )
-        if not artifact_id:
-            raise RuntimeError('Empty Chair master could not be indexed')
+            for language in languages:
+                name = 'final.mp4' if language == 'ru' else 'final-en.mp4'
+                output = empty_chair.OUTPUT / session['generation_run_id'] / name
+                outputs[language] = output
+                if language in delivered and output.is_file():
+                    continue
+                candidate = resolve_latest_approved_scene_video_for_final_build(scene, language)
+                video = video_candidate_bytes(candidate)
+                if not video:
+                    raise ValueError(f'Не удалось открыть утверждённый клип Veo {language.upper()}.')
+                clip = temp / f'{language}.mp4'
+                clip.write_bytes(video)
+                await asyncio.to_thread(
+                    empty_chair.render_master, clip, voice if language == 'ru' else None,
+                    empty_chair.EFFECT, empty_chair.END_FRAME, output,
+                )
+        for language, output in outputs.items():
+            if language not in delivered:
+                await _safe_reply_video(
+                    update.message, video=output.read_bytes(), caption=f'Пустой стул · {language.upper()} · финал',
+                )
+                delivered.append(language)
+                save_session_if_possible(update.effective_chat.id, session)
+            if not persist_generation_artifact(
+                session, artifact_type=empty_chair.MASTER_ARTIFACT, label=empty_chair.LABEL,
+                uri=file_uri(output), scene_idx=0, language=language, mime_type='video/mp4',
+                payload={'required_languages': languages},
+            ):
+                raise RuntimeError('Empty Chair master could not be indexed')
         session['state'] = ''
         mark_generation_run_ready(session, status='ready_for_production')
     except ValueError as exc:

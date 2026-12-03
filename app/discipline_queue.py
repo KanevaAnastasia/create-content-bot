@@ -133,9 +133,14 @@ def reconcile(chat_id):
                     ['publication_copy_approved', 'final_build_status', empty_chair.MASTER_ARTIFACT]
                 ),
             ).order_by(GenerationArtifact.created_at.desc())).all()
-            chair_complete = idea.mode == empty_chair.MODE and any(
-                artifact.artifact_type == empty_chair.MASTER_ARTIFACT for artifact in artifacts
-            )
+            chair_masters = [a for a in artifacts if a.artifact_type == empty_chair.MASTER_ARTIFACT]
+            chair_languages = {a.language for a in chair_masters}
+            chair_required = {
+                language for a in chair_masters
+                for language in ((a.payload_json or {}).get('required_languages') or ['ru'])
+            }
+            chair_complete = (idea.mode == empty_chair.MODE and bool(chair_masters)
+                              and chair_required <= chair_languages)
             approved = any(a.artifact_type == 'publication_copy_approved' for a in artifacts)
             builds = {}
             for artifact in artifacts:
@@ -198,6 +203,8 @@ async def deliver(bot, chat_id, *, force=False, locked=False):
     if status in {'in_progress', 'paused'}:
         if force:
             if status == 'in_progress' and session.get(KEY) == idea_id:
+                if await _show_empty_chair_step(bot, chat_id, session):
+                    return
                 if await _show_story_start_menu(bot, chat_id, session):
                     return
                 from .handlers.handlers_state_scene import keyboard_for_session_state
@@ -268,6 +275,25 @@ async def _show_story_start_menu(bot, chat_id, session):
         await _show_story_style_page(update, session)
     else:
         await _ask_generation_mode(update, session)
+    return True
+
+
+async def _show_empty_chair_step(bot, chat_id, session):
+    from types import SimpleNamespace
+    from .handlers import empty_chair_workflow as workflow
+
+    step = {
+        empty_chair.REVIEW_STATE: workflow.show_review,
+        empty_chair.ENGLISH_STATE: workflow.show_english_review,
+        empty_chair.AUDIO_STATE: workflow.ask_audio,
+    }.get(session.get('state'))
+    if step is None:
+        return False
+
+    async def reply_text(text, **kwargs):
+        return await bot.send_message(chat_id, text, **kwargs)
+
+    await step(SimpleNamespace(reply_text=reply_text), session)
     return True
 
 
@@ -411,14 +437,7 @@ async def callback(update, context):
         if action == 's':
             await deliver(context.bot, chat_id, force=True, locked=True)
         else:
-            if story['state'] == empty_chair.REVIEW_STATE:
-                from types import SimpleNamespace
-                from .handlers.empty_chair_workflow import show_review
-
-                async def reply_text(text, **kwargs):
-                    return await context.bot.send_message(chat_id, text, **kwargs)
-
-                await show_review(SimpleNamespace(reply_text=reply_text), story)
+            if await _show_empty_chair_step(context.bot, chat_id, story):
                 return
             from .handlers.inner_boss_workflow import STATE as BOSS_SCENE_STATE, announce
             if story["state"] == BOSS_SCENE_STATE:

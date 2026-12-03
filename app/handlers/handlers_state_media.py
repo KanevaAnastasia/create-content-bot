@@ -4202,9 +4202,9 @@ async def _finish_scene_media_production(update: Update, session: dict, *, messa
     session.pop(SCENE_MEDIA_AUTO_APPROVE_SESSION_KEY, None)
     from .. import empty_chair
     if session.get("discipline_narrative_mode") == empty_chair.MODE:
-        from .empty_chair_workflow import ask_audio
+        from .empty_chair_workflow import after_video
 
-        await ask_audio(update.message, session)
+        await after_video(update, session)
         return True
     if session.get(SILENT_KEY) and not session.get(END_TITLE_APPROVED_KEY):
         session["state"] = END_TITLE_STATE

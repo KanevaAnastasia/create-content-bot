@@ -8950,10 +8950,15 @@ async def _on_text_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
         await handle_review(update, session, text)
         return
-    if state == empty_chair.AUDIO_STATE:
-        from .empty_chair_workflow import ask_audio
+    if state == empty_chair.ENGLISH_STATE:
+        from .empty_chair_workflow import handle_english_review
 
-        await ask_audio(update.message, session)
+        await handle_english_review(update, session, text)
+        return
+    if state == empty_chair.AUDIO_STATE:
+        from .empty_chair_workflow import handle_audio_text
+
+        await handle_audio_text(update, session, text)
         return
     if state == STATE_WAITING_REFERENCE_IMAGE:
         await reply_text_without_keyboard(

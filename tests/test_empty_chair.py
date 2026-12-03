@@ -11,6 +11,7 @@ from app.post_production import _media_duration, _resolve_ffmpeg
 from app.project_modes import project_mode_labels
 
 SCRIPT = 'Я только время посмотрю.\nО, мне тут видео прислали.\nУ меня ещё весь…'
+EN_SCRIPT = 'I just want to check the time.\nOh, someone sent me a video.\nI still have the whole afterno…'
 
 
 def test_queue_opens_exact_three_lines_in_discipline_only():
@@ -67,7 +68,39 @@ def test_rejects_text_without_three_lines():
         empty_chair.speaking_scene('Одна строка.')
 
 
-def test_cut_uses_replacement_voice_and_shared_ending(tmp_path):
+def test_english_review_opens_only_missing_veo_clip(monkeypatch):
+    from app.handlers import empty_chair_workflow, handlers_media_scene
+    from app.handlers.handlers_state_media import _scene_target_languages
+    from app.scene_media_candidates import mark_video_candidate_approved, register_video_candidate
+
+    scene = empty_chair.speaking_scene(SCRIPT)
+    candidate = register_video_candidate(scene, language='ru', video_bytes=b'approved russian video')
+    mark_video_candidate_approved(scene, 'ru', candidate['candidate_id'])
+    session = {
+        'state': empty_chair.ENGLISH_STATE, 'story_voiceover_text_en': EN_SCRIPT,
+        'production': {'json_plan': [scene]}, 'target_languages': ['ru'], 'image_scene_index': 1,
+    }
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    show_media = AsyncMock()
+    monkeypatch.setattr(handlers_media_scene, '_send_next_scene_media_step', show_media)
+
+    asyncio.run(empty_chair_workflow.handle_english_review(update, session, 'ОК'))
+
+    assert _scene_target_languages(session, scene) == ['ru', 'en']
+    assert session['image_scene_index'] == 0
+    assert session['scene_media_language_index'] == 1
+    assert session['scene_media_substep'] == 'video_prompt'
+    assert scene['speech_by_lang'] == {'ru': SCRIPT, 'en': EN_SCRIPT}
+    assert scene['video_prompt_raw_by_lang'] == {'ru': True, 'en': True}
+    assert 'conversational English' in scene['video_prompt_by_lang']['en']
+    assert all(line in scene['video_prompt_by_lang']['en'] for line in EN_SCRIPT.splitlines())
+    assert candidate['approved_for_production'] is True
+    assert not scene['video_candidates_by_lang'].get('en')
+    show_media.assert_awaited_once_with(update, session)
+
+
+@pytest.mark.parametrize('use_veo_audio', [False, True])
+def test_cut_uses_selected_voice_and_shared_ending(tmp_path, use_veo_audio):
     ffmpeg = _resolve_ffmpeg()
     if not ffmpeg:
         pytest.skip('ffmpeg is required for assembly')
@@ -81,12 +114,13 @@ def test_cut_uses_replacement_voice_and_shared_ending(tmp_path):
     end = tmp_path / 'chair.png'
     final = tmp_path / 'final.mp4'
     create(clip, '-f', 'lavfi', '-i', 'color=red:s=90x160:r=24:d=4',
-           '-f', 'lavfi', '-i', 'sine=frequency=110:duration=4', '-c:v', 'libx264', '-c:a', 'aac')
+           '-f', 'lavfi', '-i', 'sine=frequency=110:duration=2', '-af', 'apad', '-shortest',
+           '-c:v', 'libx264', '-c:a', 'aac')
     create(voice, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2')
     create(effect, '-f', 'lavfi', '-i', 'sine=frequency=880:duration=0.25')
     create(end, '-f', 'lavfi', '-i', 'color=blue:s=90x160', '-frames:v', '1')
 
-    empty_chair.render_master(clip, voice, effect, end, final)
+    empty_chair.render_master(clip, None if use_veo_audio else voice, effect, end, final)
 
     def sample_video(time):
         return subprocess.check_output([
@@ -107,5 +141,5 @@ def test_cut_uses_replacement_voice_and_shared_ending(tmp_path):
     assert _media_duration(final) == pytest.approx(3.5, abs=0.05)
     assert sample_video(1.95)[0] > 200
     assert sample_video(2.01)[2] > 200
-    assert count_audio_crossings(1) == pytest.approx(44, abs=2)
+    assert count_audio_crossings(1) == pytest.approx(11 if use_veo_audio else 44, abs=2)
     assert count_audio_crossings(2.05) == pytest.approx(88, abs=2)
