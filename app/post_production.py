@@ -142,7 +142,7 @@ TITLE_SERIES_MAIN_TITLE_OFFSET_FONT_SCALE_BY_LANGUAGE = {
 TITLE_SERIES_MAIN_TITLE_OFFSET_MAX_FONT_SCALE = 0.95
 TITLE_SERIES_DAY_GAP_RATIO = 0.003
 TITLE_SERIES_ROW_GAP_RATIO = -0.004
-TITLE_SERIES_WORD_SEPARATOR = r"\h"
+TITLE_SERIES_RU_SPACE_SCALE = 0.65
 TITLE_OVERLAY_OUTLINE_COLOUR = "&H00000000"
 TITLE_OVERLAY_SHADOW_COLOUR = "&H00000000"
 TITLE_SERIES_STYLE_PREFIX = "TitleSeries"
@@ -1267,7 +1267,6 @@ def _fit_title_series_ass_text(
     clean = " ".join(str(series_text or "").split())
     if str(language or "").strip().lower() == "ru":
         clean = clean.lower()
-    measure_text = _title_series_visual_text(clean)
     font_path = _title_series_font_path(language)
     if not clean or font_path is None:
         return None
@@ -1292,14 +1291,20 @@ def _fit_title_series_ass_text(
     display_series_scale = _title_series_font_size_scale(language)
     display_series_scale_x = _title_series_ass_scale_x(language)
     series_width_correction = _title_series_ass_width_correction(language)
+    space_scale = _title_series_space_scale(language)
+
+    def measure_series(font: ImageFont.FreeTypeFont) -> tuple[int, int]:
+        raw_width, height = _measure_title_block(draw, [clean], font, spacing=0)
+        compact_width = raw_width - clean.count(" ") * font.getlength(" ") * (1 - space_scale)
+        return int(round(compact_width * (display_series_scale_x / 100.0) * series_width_correction)), height
+
     size = min_series_size
     series_width = 0
     series_height = 0
     for candidate_size in range(max_series_size, min_series_size - 1, -2):
         display_size = int(round(candidate_size * display_series_scale))
         font = ImageFont.truetype(str(font_path), size=display_size)
-        raw_width, height = _measure_title_block(draw, [measure_text], font, spacing=0)
-        width = int(round(raw_width * (display_series_scale_x / 100.0) * series_width_correction))
+        width, height = measure_series(font)
         fits_height = not separate_counter or height * 0.70 <= layout.height * 0.065
         if width <= series_target_width and fits_height:
             size = candidate_size
@@ -1309,8 +1314,7 @@ def _fit_title_series_ass_text(
     if series_width <= 0:
         display_size = int(round(size * display_series_scale))
         font = ImageFont.truetype(str(font_path), size=display_size)
-        raw_width, series_height = _measure_title_block(draw, [measure_text], font, spacing=0)
-        series_width = int(round(raw_width * (display_series_scale_x / 100.0) * series_width_correction))
+        series_width, series_height = measure_series(font)
 
     counter_width = 0
     counter_height = 0
@@ -1382,8 +1386,7 @@ def _fit_title_series_ass_text(
             size = max(min_series_size, size - 1)
             display_size = int(round(size * display_series_scale))
             font = ImageFont.truetype(str(font_path), size=display_size)
-            raw_width, series_height = _measure_title_block(draw, [measure_text], font, spacing=0)
-            series_width = int(round(raw_width * (display_series_scale_x / 100.0) * series_width_correction))
+            series_width, series_height = measure_series(font)
         elif clean_counter and counter_size > min_counter_size:
             counter_size = max(min_counter_size, counter_size - 1)
             number_size = counter_size
@@ -1523,12 +1526,16 @@ def latinize_cyrillic_title(text: str) -> str:
     return latinized.title() if clean.isupper() else latinized[:1].upper() + latinized[1:]
 
 
-def _title_series_visual_text(text: str) -> str:
-    return " ".join(str(text or "").split())
+def _title_series_space_scale(language: str) -> float:
+    return TITLE_SERIES_RU_SPACE_SCALE if str(language or "").strip().lower() == "ru" else 1.0
 
 
-def _escape_title_series_ass_text(text: str) -> str:
-    return _escape_ass_no_wrap_spaces(text)
+def _escape_title_series_ass_text(text: str, *, language: str, scale_x: int) -> str:
+    escaped = _escape_ass_text(text)
+    space_scale_x = int(round(scale_x * _title_series_space_scale(language)))
+    if space_scale_x == scale_x:
+        return escaped
+    return escaped.replace(" ", f"{{\\fscx{space_scale_x}}} {{\\fscx{scale_x}}}")
 
 
 def _format_title_series_counter_ass_text(
@@ -1590,7 +1597,9 @@ def _format_title_series_ass_text(
     if clean_series:
         series_font_size = fit.series_font_size if fit is not None else _title_series_font_size(layout)
         scale_x = fit.scale_x if fit is not None else 100
-        formatted_series = f"{{\\q2\\fscx{scale_x}\\fs{series_font_size}}}" + _escape_title_series_ass_text(clean_series)
+        formatted_series = f"{{\\q2\\fscx{scale_x}\\fs{series_font_size}}}" + _escape_title_series_ass_text(
+            clean_series, language=language, scale_x=scale_x,
+        )
     if not clean_counter:
         return formatted_series
     counter = _format_title_series_counter_ass_text(
@@ -1635,7 +1644,9 @@ def _format_title_series_title_only_ass_text(
             fit = None
     series_font_size = fit.series_font_size if fit is not None else _title_series_font_size(layout)
     scale_x = fit.scale_x if fit is not None else 100
-    return f"{{\\q2\\fscx{scale_x}\\fs{series_font_size}}}" + _escape_title_series_ass_text(clean_series)
+    return f"{{\\q2\\fscx{scale_x}\\fs{series_font_size}}}" + _escape_title_series_ass_text(
+        clean_series, language=language, scale_x=scale_x,
+    )
 
 
 def _overlay_title_for_language(overlay_title_by_lang: dict[str, Any] | None, language: str) -> str:
@@ -2327,7 +2338,7 @@ def _write_burned_subtitle_ass(
             )
             if story_series_layout and text:
                 text = f"{{\\an8\\pos({layout.width // 2},{main_title_margin_v})}}" + text
-            layer = 1
+            layer = 3 if has_series_cue else 1
         if not text:
             continue
         lines.append(
@@ -2343,7 +2354,8 @@ def _write_burned_subtitle_ass(
             # Same metrics, positioning and timing as the coloured base. This
             # companion font contains only the original transparent snow caps.
             lines.append(
-                "Dialogue: 3,{start},{end},{style},,0,0,0,,{text}".format(
+                "Dialogue: {layer},{start},{end},{style},,0,0,0,,{text}".format(
+                    layer=max(3, layer + 1),
                     start=_ass_timestamp(float(cue.get("start_sec") or 0.0)),
                     end=_ass_timestamp(float(cue.get("end_sec") or 0.0)),
                     style=str(cue.get("style") or _title_overlay_style_name(str(cue.get("language") or "ru"))),

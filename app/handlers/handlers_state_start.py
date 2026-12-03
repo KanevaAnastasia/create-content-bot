@@ -1,6 +1,7 @@
 from ..story_generation import STORY_VISUAL_STYLES
 from ..discipline_modes import ARCHIVE
 import json
+from hashlib import sha256
 
 from requests.exceptions import Timeout as RequestTimeout
 
@@ -2106,24 +2107,28 @@ async def _continue_after_recipe_approval_plan(
         )
 
     try:
-        await reply_text_without_keyboard(update.message, "Готовлю viral brief и план сцен, ждите.")
-        viral_brief = await _call_with_503_retries(
-            update,
-            context,
-            chat_id,
-            "generate_viral_concept_brief",
-            lambda: generate_viral_concept_brief(
-                session["selected_concept"],
-                full_recipe_text=full_recipe,
-                sponsored_content=bool(session.get("sponsored_content")),
-                brand_context=session.get("brand_context"),
-                analytics_feedback=session.get("analytics_feedback"),
-                editorial_context={
-                    "series": session.get("series") or {},
-                    "user_direction": direction_for_session(session),
-                },
-            ),
-        )
+        direction = direction_for_session(session)
+        brief_inputs = {
+            "concept": session["selected_concept"],
+            "full_recipe_text": full_recipe,
+            "sponsored_content": bool(session.get("sponsored_content")),
+            "brand_context": session.get("brand_context"),
+            "analytics_feedback": session.get("analytics_feedback"),
+            "editorial_context": {"series": session.get("series") or {}, "user_direction": direction},
+        }
+        brief_key = sha256(json.dumps(brief_inputs, sort_keys=True, default=str).encode()).hexdigest()
+        saved = session.get("recipe_scene_pending_brief")
+        viral_brief = saved.get("brief") if isinstance(saved, dict) and saved.get("key") == brief_key else None
+        if isinstance(viral_brief, dict):
+            await reply_text_without_keyboard(update.message, "Готовлю план сцен, ждите.")
+        else:
+            await reply_text_without_keyboard(update.message, "Готовлю viral brief и план сцен, ждите.")
+            viral_brief = await _call_with_503_retries(
+                update, context, chat_id, "generate_viral_concept_brief",
+                lambda: generate_viral_concept_brief(**brief_inputs),
+            )
+            session["recipe_scene_pending_brief"] = {"key": brief_key, "brief": viral_brief}
+            SESSIONS[chat_id] = session
         scenes = await _call_with_503_retries(
             update,
             context,
@@ -2138,7 +2143,7 @@ async def _continue_after_recipe_approval_plan(
                 brand_context=session.get("brand_context"),
                 analytics_feedback=session.get("analytics_feedback"),
                 generation_mode=session.get(GENERATION_MODE_SESSION_KEY, GENERATION_MODE_NORMAL),
-                generation_comment=direction_for_session(session),
+                generation_comment=direction,
             ),
         )
     except ServiceUnavailableRetriesExhaustedError as e:
@@ -2162,6 +2167,7 @@ async def _continue_after_recipe_approval_plan(
         if isinstance(s, dict)
     ]
     session["state"] = STATE_WAITING_SCENE_APPROVAL
+    session.pop("recipe_scene_pending_brief", None)
     if session.get(OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY) == OVERLAY_TITLE_NEXT_RECIPE_PLAN:
         session.pop(OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY)
     session["viral_concept_brief"] = scenes.get("viral_concept_brief") or viral_brief

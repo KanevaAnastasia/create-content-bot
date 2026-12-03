@@ -297,7 +297,7 @@ def _strip_location_context_for_llm(value: Any) -> Any:
         k = str(key)
         if k in RUNTIME_SCENE_FIELDS or k in {"location", "location_top_view", "allowed_locations_strict"}:
             continue
-        if k in {"character_descriptions", "visual_prop_descriptions"}:
+        if k in {"character_descriptions", "visual_prop_descriptions", "episode_prop_catalog"}:
             continue
         if k == "assets" and isinstance(raw, dict):
             out[k] = {"characters": raw.get("characters") or {}}
@@ -1749,6 +1749,7 @@ def _postprocess_scenes_output(
     concept: str,
     *,
     viral_concept_brief: dict[str, Any] | None = None,
+    apply_family_cast: bool = True,
 ) -> list[dict[str, Any]]:
     """
     Минимальная стыковка с ботом: ``recipe_step`` дублирует реплику ``text`` из ответа модели.
@@ -1761,7 +1762,8 @@ def _postprocess_scenes_output(
         if t:
             scene["text"] = t
             scene["recipe_step"] = t
-    _apply_family_cast_rules(out, viral_concept_brief=viral_concept_brief)
+    if apply_family_cast:
+        _apply_family_cast_rules(out, viral_concept_brief=viral_concept_brief)
     _apply_grandma_cat_cast_rules(out)
     _ensure_final_scene_subscribe_cta(out)
     return out
@@ -2526,6 +2528,7 @@ async def generate_scenes_plan(
             "Optional Kling inserts are extra close-ups only, maximum 6 total."
         )
     has_previous_scenes = bool(previous_scenes)
+    is_scene_revision = has_previous_scenes and mode not in {GENERATION_MODE_SILENCE, GENERATION_MODE_LONG}
     cached = None if has_previous_scenes or comment or mode != GENERATION_MODE_NORMAL else get_scenes_plan(concept, body, fb or None)
     if cached is not None:
         if isinstance(cached, dict):
@@ -2597,7 +2600,8 @@ async def generate_scenes_plan(
         payload["latest_feedback"] = latest_feedback if latest_feedback is not None else fb
         payload["editable_scene_number"] = editable_scene_number
         prompt = llm_steps.build_scenes_plan_prompt(payload)
-    prompt = CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + prompt
+    if not is_scene_revision:
+        prompt = CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + prompt
 
     async def _emit_failure(payload_cb: dict[str, Any]) -> None:
         if on_attempt_failure is None:
@@ -2649,6 +2653,7 @@ async def generate_scenes_plan(
         arr,
         concept,
         viral_concept_brief=viral_concept_brief,
+        apply_family_cast=not is_scene_revision,
     )
     if mode == GENERATION_MODE_SILENCE:
         raw_scenes = _apply_silence_scene_constraints(raw_scenes)
@@ -2672,18 +2677,23 @@ async def generate_scenes_plan(
                 logger.exception("long scenes repair failed; keeping constrained first pass")
         retention_review = {}
     else:
+        previous = previous_scenes or []
+        retention_context = {
+            "first_frame_type": previous[0].get("recommended_first_frame_type"),
+            "payoff_type": previous[-1].get("payoff_type"),
+        } if previous else viral_concept_brief
         raw_scenes, retention_review = enrich_scenes_with_retention(
             raw_scenes,
-            viral_concept_brief=viral_concept_brief,
+            viral_concept_brief=retention_context,
             sponsored_content=sponsored_content,
         )
-    payload_romantic_subplot = payload.get("romantic_drama_subplot") if isinstance(payload, dict) else {}
+    payload_romantic_subplot = effective_romantic_subplot if is_scene_revision else payload.get("romantic_drama_subplot")
     allow_neighbor_cats = explicit_neighbor_cat_request or bool(
         isinstance(payload_romantic_subplot, dict) and payload_romantic_subplot.get("enabled")
     )
     if not allow_neighbor_cats:
         raw_scenes = _strip_neighbor_cat_subplot_from_scenes(raw_scenes)
-    romantic_subplot = _romantic_subplot_from_scenes(payload.get("romantic_drama_subplot"), raw_scenes)
+    romantic_subplot = _romantic_subplot_from_scenes(payload_romantic_subplot, raw_scenes)
     _enforce_romantic_subplot_characters(raw_scenes, romantic_subplot)
     if mode in {GENERATION_MODE_NORMAL, GENERATION_MODE_ADVICE}:
         raw_scenes = lock_episode_props(raw_scenes)
@@ -3175,11 +3185,14 @@ async def generate_frame_prompts_for_approval(
     previous_frame_prompts: list[dict[str, Any]] | None = None,
     requested_end_frame_scenes: list[int] | set[int] | tuple[int, ...] | None = None,
     reference_images: list[bytes] | None = None,
+    *,
+    full_recipe_text: str | None = None,
 ) -> dict[str, Any]:
     """
     Отдельный этап перед production: готовит и возвращает START/END frame промпты на апрув.
     """
     payload = {
+        "full_recipe_text": (full_recipe_text or "").strip(),
         "scenes": _strip_location_context_for_llm(scenes_plan),
         "feedback": (user_feedback or "").strip(),
         "previous_frame_prompts": _strip_location_context_for_llm(previous_frame_prompts or []),
@@ -3283,6 +3296,29 @@ async def generate_frame_prompts_for_approval(
     return {"text_plan": format_frame_prompts_for_approval(normalized), "json_plan": normalized}
 
 
+def _production_revision_prompt(
+    scenes: list[dict[str, Any]], recipe: str, feedback: str, requested_end_frames: set[int], *, fixed_start_frames: bool,
+) -> str:
+    payload = {
+        "full_recipe_text": recipe,
+        "previous_production": _strip_location_context_for_llm(scenes),
+        "feedback": feedback,
+        "requested_end_frame_scenes": sorted(requested_end_frames),
+    }
+    fields = "video_prompt_en, end_frame_prompt_ru" if fixed_start_frames else (
+        "start_frame_prompt_ru, end_frame_prompt_ru, video_prompt_en"
+    )
+    return (
+        "Apply the feedback to the latest production prompts. Keep the approved scene order, actions, "
+        "spoken lines, visual continuity and all prompt text that the feedback leaves intact. "
+        "Use the recipe to verify ingredients and cooking actions. Copy an unchanged prompt verbatim. "
+        "Describe video motion and speech against the approved visuals. Return пусто for end frames outside "
+        "requested_end_frame_scenes. An enabled end frame describes only the change from its start frame. "
+        f"Return only a JSON object with a prompts array in the original order, with fields: {fields}.\n"
+        + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
 async def generate_full_production(
     scenes_plan: list[dict[str, Any]],
     approved_frame_prompts: list[dict[str, Any]] | None = None,
@@ -3290,7 +3326,7 @@ async def generate_full_production(
     user_feedback: str | None = None,
     previous_enriched_scenes: list[dict[str, Any]] | None = None,
     requested_end_frame_scenes: list[int] | set[int] | tuple[int, ...] | None = None,
-    viral_concept_brief: dict[str, Any] | None = None,
+    full_recipe_text: str | None = None,
     sponsored_content: bool = False,
     brand_context: str | None = None,
     generation_comment: str | None = None,
@@ -3308,18 +3344,30 @@ async def generate_full_production(
     При ``user_feedback`` и ``previous_enriched_scenes`` — перегенерация video prompts с учётом правок (ветка с
     зафиксированными кадрами).
     """
+    mode = normalize_generation_mode(generation_mode)
+    feedback = (user_feedback or "").strip()
+    is_revision = bool(feedback and previous_enriched_scenes and mode != GENERATION_MODE_SILENCE)
     scenes = [dict(scene) for scene in scenes_plan]
+    if is_revision:
+        if len(previous_enriched_scenes) != len(scenes) or any(
+            previous.get("scene") not in (None, scene.get("scene"))
+            for scene, previous in zip(scenes, previous_enriched_scenes)
+        ):
+            raise ValueError("Номера сцен в production и сценарии не совпадают.")
+        scenes = [
+            dict(previous) if previous.get("scene") is not None else {**scene, **previous}
+            for scene, previous in zip(scenes, previous_enriched_scenes)
+        ]
     requested_end_frames = {
         int(value)
         for value in (requested_end_frame_scenes or [])
         if str(value).isdigit() and 1 <= int(value) <= len(scenes)
     }
-    viral_brief = viral_concept_brief if isinstance(viral_concept_brief, dict) else {}
+    recipe = (full_recipe_text or "").strip()
     from .directorial_notes import RULE
     from .grandma_editorial import GRANDMA_CAT_PRODUCTION_RULES, GRANDMA_PRODUCTION_RULES
     comment = RULE + CAMERA_PROMPT_RULES + (generation_comment or "").strip()
     dish_brief = str(dish_visual_brief or "").strip()
-    mode = normalize_generation_mode(generation_mode)
     if mode in {GENERATION_MODE_NORMAL, GENERATION_MODE_ADVICE}:
         comment = GRANDMA_PRODUCTION_RULES + comment
         scenes = lock_episode_props(scenes)
@@ -3373,18 +3421,20 @@ async def generate_full_production(
         for i, scene in enumerate(scenes):
             p = approved_frame_prompts[i]
             scene_number = i + 1
+            previous_end = scene.get("end_frame_prompt") if is_revision else None
             end_frame_prompt = (
-                _normalize_end_frame_prompt_for_stable_generation(p.get("end_frame_prompt_ru"))
+                _normalize_end_frame_prompt_for_stable_generation(previous_end or p.get("end_frame_prompt_ru"))
                 if scene_number in requested_end_frames
                 else "пусто"
             )
-            scene["start_frame_prompt"] = _ensure_image_prompt_framing_requirements(
-                append_visual_prop_descriptions(
-                    _append_romantic_drama_to_start_prompt(str(p.get("start_frame_prompt_ru", "пусто")), scene)
-                ),
-                model=str(scene.get("model", "")),
-                title_safe_top=scene_number == 1,
-            )
+            if not (is_revision and scene.get("start_frame_prompt")):
+                scene["start_frame_prompt"] = _ensure_image_prompt_framing_requirements(
+                    append_visual_prop_descriptions(
+                        _append_romantic_drama_to_start_prompt(str(p.get("start_frame_prompt_ru", "пусто")), scene)
+                    ),
+                    model=str(scene.get("model", "")),
+                    title_safe_top=scene_number == 1,
+                )
             scene["end_frame_prompt"] = _ensure_image_prompt_framing_requirements(
                 append_visual_prop_descriptions(
                     sanitize_character_names_and_keys(
@@ -3396,6 +3446,8 @@ async def generate_full_production(
             scene["end_frame_requested"] = _end_frame_prompt_requests_generation(end_frame_prompt)
 
         payload = {
+            "full_recipe_text": recipe,
+            "feedback": feedback,
             "scenes_in_order": _strip_location_context_for_llm(scenes),
             "instructions": {
                 "video_prompt_en": (
@@ -3416,7 +3468,6 @@ async def generate_full_production(
                     "Use visual_source_action_only_rule while writing video_prompt_en, but do not copy this sentence, "
                     "the label visual_source_lock, or any meta-instruction about describing only motion into video_prompt_en."
                 ),
-                "generation_comment": comment,
                 "if_speech_add_lipsync": True,
                 "characters_speaks_rule": _LLM_VIDEO_CHARACTERS_SPEAKS_RULE,
                 "scene1_spoken_dish_name_rule": (
@@ -3461,10 +3512,8 @@ async def generate_full_production(
                     "Scene 1 must be hook-first and readable from the first frame. "
                     "The final scene must strongly show payoff_type."
                 ),
-                "viral_concept_brief": viral_brief,
                 "sponsored_content": bool(sponsored_content),
                 "brand_context": brand_context or "",
-                "dish_visual_brief": dish_brief,
                 "end_frame_rule": (
                     "Return end_frame_prompt_ru only for scene numbers listed in requested_end_frame_scenes. "
                     "For every other scene return the Russian word 'пусто'. The end frame is a delta vs start."
@@ -3472,19 +3521,6 @@ async def generate_full_production(
             },
             "requested_end_frame_scenes": sorted(requested_end_frames),
         }
-        fb = (user_feedback or "").strip()
-        prev_list = previous_enriched_scenes or []
-        feedback_block = ""
-        if fb:
-            feedback_block += (
-                "\n\nФИДБЕК ПОЛЬЗОВАТЕЛЯ (перепиши video_prompt_en и, только если явно запрошено, end_frame_prompt_ru; порядок сцен не меняй):\n"
-                f"{fb}\n"
-            )
-        if isinstance(prev_list, list) and prev_list and len(prev_list) == len(scenes):
-            feedback_block += (
-                "\n\nПРЕДЫДУЩИЕ video_prompt_en по сценам (доработай с учётом фидбека):\n"
-                + json.dumps([str(s.get("video_prompt", "") or "") for s in prev_list], ensure_ascii=False)
-            )
         prompt = (
             "Return ONLY JSON object with key \"prompts\" — array of objects, one per scene in order.\n"
             "Each object: video_prompt_en, end_frame_prompt_ru.\n"
@@ -3534,16 +3570,17 @@ async def generate_full_production(
             "Use DISH VISUAL BRIEF as the real-world target whenever food appears: explicitly write the canonical "
             "dish/current food-state details into the frame prompts, including shape, color, texture, ingredient "
             "form, serving/process state, and enough framing that the main food is not cropped and remains verifiable.\n"
-            "Respect the Viral Concept Brief and scene retention fields. First frame must not be boring preparation; "
+            "Respect the approved scene retention fields. The first shot must establish the visual hook; "
             "final scene must deliver the visual payoff. If sponsored_content is true, integrate the brand naturally "
             "inside the cooking story, not as an ad break.\n"
             "If a scene contains romantic_drama_beat, video_prompt_en must show that beat as visible background action for that exact scene.\n"
             + (f"MANDATORY GENERATION COMMENT FROM QUEUE/USER:\n{comment}\n" if comment else "")
             + (f"DISH VISUAL BRIEF:\n{dish_brief}\n" if dish_brief else "")
-            + feedback_block
             + "\n"
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         )
+        if is_revision:
+            prompt = _production_revision_prompt(scenes, recipe, feedback, requested_end_frames, fixed_start_frames=True)
         raw = await asyncio.to_thread(gemini_generate_sync, prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
         try:
             prompts = _normalize_production_prompts(
@@ -3552,6 +3589,8 @@ async def generate_full_production(
                 require_frames=False,
             )
         except Exception:
+            if is_revision:
+                raise
             logger.exception("production prompts parse failed; using deterministic fallback", extra={"require_frames": False})
             prompts = _fallback_production_prompts(scenes, require_frames=False)
         enriched: list[dict[str, Any]] = []
@@ -3657,6 +3696,8 @@ async def generate_full_production(
         return {"json_plan": apply_production_camera_moves(enriched)}
 
     payload = {
+        "full_recipe_text": recipe,
+        "feedback": feedback,
             "scenes_in_order": _strip_location_context_for_llm(scenes),
         "instructions": {
             "start_frame_ru": (
@@ -3688,7 +3729,6 @@ async def generate_full_production(
                 "Use visual_source_action_only_rule while writing video_prompt_en, but do not copy this sentence, "
                 "the label visual_source_lock, or any meta-instruction about describing only motion into video_prompt_en."
             ),
-            "generation_comment": comment,
             "if_speech_add_lipsync": True,
             "characters_speaks_rule": _LLM_VIDEO_CHARACTERS_SPEAKS_RULE,
             "scene1_spoken_dish_name_rule": (
@@ -3735,10 +3775,8 @@ async def generate_full_production(
                 "Scene 1 must be hook-first and readable from the first frame. "
                 "The final scene must strongly show payoff_type."
             ),
-            "viral_concept_brief": viral_brief,
             "sponsored_content": bool(sponsored_content),
             "brand_context": brand_context or "",
-            "dish_visual_brief": dish_brief,
             "requested_end_frame_scenes": sorted(requested_end_frames),
         },
     }
@@ -3797,7 +3835,7 @@ async def generate_full_production(
         "END FRAME is opt-in only. Keep a non-empty end_frame_prompt_ru only for scene numbers listed in "
         "requested_end_frame_scenes. For every other scene return `пусто`, even when start and finish differ, "
         "the scene has a payoff, or the final beat is visually notable.\n"
-        "Respect the Viral Concept Brief and scene retention fields. First frame must not be boring preparation; "
+        "Respect the approved scene retention fields. The first shot must establish the visual hook; "
         "final scene must deliver the visual payoff. If sponsored_content is true, integrate the brand naturally "
         "inside the cooking story, not as an ad break.\n"
         "If a scene contains romantic_drama_beat, both start_frame_prompt_ru and video_prompt_en must show that beat as visible background action for that exact scene.\n"
@@ -3805,6 +3843,8 @@ async def generate_full_production(
         + (f"DISH VISUAL BRIEF:\n{dish_brief}\n" if dish_brief else "")
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
+    if is_revision:
+        prompt = _production_revision_prompt(scenes, recipe, feedback, requested_end_frames, fixed_start_frames=False)
     raw = await asyncio.to_thread(gemini_generate_sync, prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     try:
         prompts = _normalize_production_prompts(
@@ -3813,6 +3853,8 @@ async def generate_full_production(
             require_frames=True,
         )
     except Exception:
+        if is_revision:
+            raise
         logger.exception("production prompts parse failed; using deterministic fallback", extra={"require_frames": True})
         prompts = _fallback_production_prompts(scenes, require_frames=True)
     enriched: list[dict[str, Any]] = []

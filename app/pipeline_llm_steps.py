@@ -483,10 +483,19 @@ def build_scenes_plan_payload(
     generation_comment: str | None = None,
 ) -> dict[str, Any]:
     _ = allowed_locations
+    if previous_scenes:
+        return {
+            "full_recipe_text": full_recipe_text,
+            "feedback": feedback,
+            "previous_scenes": scene_context(previous_scenes),
+            "revision_context": {
+                "base": "previous_scenes",
+                "recipe_role": "reference_only",
+                "preserve_unrequested_fields": True,
+            },
+        }
     if romantic_drama_subplot is not None:
         subplot = romantic_drama_subplot
-    elif previous_scenes:
-        subplot = {"enabled": False, "characters": [], "brief": "", "decision_scope": "episode"}
     else:
         subplot = maybe_choose_romantic_subplot()
     return {
@@ -495,11 +504,11 @@ def build_scenes_plan_payload(
         "feedback": feedback,
         "generation_comment": (generation_comment or "").strip(),
         "dialogue_feedback_hint": _dialogue_feedback_hint(feedback),
-        "previous_scenes": scene_context(previous_scenes),
+        "previous_scenes": [],
         "revision_context": {
-            "base": "previous_scenes" if previous_scenes else "full_recipe_text",
-            "recipe_role": "reference_only" if previous_scenes else "source",
-            "preserve_unrequested_fields": bool(previous_scenes),
+            "base": "full_recipe_text",
+            "recipe_role": "source",
+            "preserve_unrequested_fields": False,
         },
         "assets": _character_assets_only(),
         "character_short_descriptions": _character_short_descriptions(),
@@ -514,6 +523,18 @@ def build_scenes_plan_payload(
 
 
 def build_scenes_plan_prompt(payload: dict[str, Any]) -> str:
+    if payload.get("previous_scenes"):
+        return (
+            "Отредактируй последнюю версию кулинарного сценария из previous_scenes. "
+            "Примени feedback. При противоречии следуй latest_feedback. Рецепт служит источником фактов. "
+            "Сохрани не затронутые правкой поля дословно, включая реплики, действия, состав персонажей, "
+            "ракурсы, длительность и состояние еды на стыках. Сохрани порядок и номера сцен, "
+            "если правка явно не меняет структуру. Если задан editable_scene_number, меняй только эту сцену. "
+            "Точную реплику пользователя сохрани дословно. Согласуй text, dialogue и speech_plan в изменённых сценах. "
+            "Пояснения в скобках используй для действия, камеры или монтажа и не включай их в озвучку. "
+            "Верни только JSON-массив сцен с теми же полями.\n\nINPUT:\n"
+            + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
     return (
         GRANDMA_STORY_RULES + GRANDMA_OBSERVED_EXAMPLES + GRANDMA_RETENTION_REVIEW_RULES + "Ты режиссер вирусного кулинарного Shorts. По ПОЛНОМУ тексту рецепта ниже построй сценарий из 3–6 сцен.\n"
         "Return ONLY valid JSON array of scenes. No markdown.\n"

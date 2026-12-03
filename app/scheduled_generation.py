@@ -1695,7 +1695,7 @@ async def process_scheduled_generation_item(item_id: uuid.UUID) -> str:
             )
             production = await generate_full_production(
                 scenes_plan,
-                viral_concept_brief=viral_brief,
+                full_recipe_text=recipe_text,
                 generation_comment=comment,
                 dish_visual_brief=build_dish_visual_brief(title, recipe_text),
                 generation_mode=normalize_generation_mode(item_payload.get(GENERATION_MODE_SESSION_KEY)),

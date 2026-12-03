@@ -78,6 +78,7 @@ _CHAT_SESSION_CACHE_KEYS = {
     "scene_media_approve_mode",
     "scene_media_ai_human_review",
     "scene_plan_feedback_history",
+    "recipe_scene_pending_brief",
     "scheduled_generation_mode",
     "scheduled_item_id",
     "is_draft",

@@ -402,17 +402,17 @@ def test_append_veo3_video_framing_constraints_adds_markiz_rule_from_scene_or_st
     assert "exactly one black-and-white cat identity in frame" in by_frame.lower()
 
 
-def test_pipeline_llm_steps_scenes_payload_carries_feedback_and_previous():
+def test_pipeline_llm_steps_initial_plan_keeps_full_scene_rules():
     p = pipeline_llm_steps.build_scenes_plan_payload(
         "сырники",
         "творог яйца мука",
         "больше хука",
-        [{"scene": 1}],
+        [],
         ["kitchen"],
     )
     assert p["feedback"] == "больше хука"
     assert p["dialogue_feedback_hint"] == {}
-    assert p["previous_scenes"] == [{"scene": 1}]
+    assert p["previous_scenes"] == []
     assert "ingredient_source_of_truth_rule" in p["requirements"]
     assert "tight food-first waist-up composition" in p["requirements"]["frame_framing_rule"]
     prompt = pipeline_llm_steps.build_scenes_plan_prompt(p)
@@ -1374,8 +1374,6 @@ def test_generate_full_production_with_approved_frames(monkeypatch):
         generate_full_production(
             scenes,
             approved,
-            user_feedback="чуть динамичнее",
-            previous_enriched_scenes=[{"video_prompt": "old"}],
             generation_comment="сделай больше семейного тепла",
         )
     )
@@ -1831,11 +1829,75 @@ def test_scene_revision_uses_latest_plan_as_authority_over_old_recipe():
     latest = [{"scene": 1, "text": "Рождественская ярмарка дома"}]
     payload = pipeline_llm_steps.build_scenes_plan_payload(
         "трдельники", "Обернуть плёнкой и перенести на металл", "Убрать плёнку", latest,
+        viral_concept_brief={"main_hook": "старый хук"},
+        analytics_feedback={"audit": "отчёт для брифа"},
     )
     assert payload["revision_context"]["base"] == "previous_scenes"
     assert payload["revision_context"]["recipe_role"] == "reference_only"
     assert payload["revision_context"]["preserve_unrequested_fields"] is True
     assert payload["previous_scenes"] == latest
+    assert set(payload) == {"full_recipe_text", "feedback", "previous_scenes", "revision_context"}
+    prompt = pipeline_llm_steps.build_scenes_plan_prompt(payload)
+    assert "старый хук" not in prompt
+    assert "отчёт для брифа" not in prompt
+    assert "Viral Concept Brief" not in prompt
+
+
+@pytest.mark.parametrize("approved_frames", [None, [{"start_frame_prompt_ru": "Готовый кадр"}]])
+def test_full_production_uses_recipe_and_approved_scene_without_viral_brief(monkeypatch, approved_frames):
+    captured = []
+
+    def fake_model(prompt, **_kwargs):
+        captured.append(prompt)
+        return json.dumps({"prompts": [{
+            "start_frame_prompt_ru": "Бабушка показывает пирог крупно.",
+            "end_frame_prompt_ru": "пусто",
+            "video_prompt_en": "Grandma shows the baked pie. CHARACTERS SPEAKS: Пирог готов.",
+        }]}, ensure_ascii=False)
+
+    monkeypatch.setattr(pipeline, "gemini_generate_sync", fake_model)
+    asyncio.run(generate_full_production(
+        [{"scene": 1, "text": "Пирог готов", "action": "Бабушка показывает пирог", "model": "veo3_fast", "duration_sec": 8}],
+        approved_frames,
+        full_recipe_text="Яблоки нарезать дольками, выложить в форму и испечь с тестом.",
+        target_languages=["ru"],
+    ))
+
+    prompt = captured[0]
+    assert "Яблоки нарезать дольками" in prompt
+    assert "Бабушка показывает пирог" in prompt
+    assert "viral_concept_brief" not in prompt
+    assert "Viral Concept Brief" not in prompt
+
+
+@pytest.mark.parametrize("approved_frames", [None, [{"start_frame_prompt_ru": "Устаревший черновик кадра"}]])
+def test_production_revision_uses_latest_result(monkeypatch, approved_frames):
+    captured = []
+
+    def fake_model(prompt, **_kwargs):
+        captured.append(prompt)
+        return json.dumps({"prompts": [{
+            "start_frame_prompt_ru": "Последняя утверждённая композиция",
+            "end_frame_prompt_ru": "пусто",
+            "video_prompt_en": "Grandma lifts the pie with a spatula. CHARACTERS SPEAKS: Пирог готов.",
+        }]}, ensure_ascii=False)
+
+    monkeypatch.setattr(pipeline, "gemini_generate_sync", fake_model)
+    scene = {"scene": 1, "text": "Пирог готов", "model": "veo3_fast", "duration_sec": 8}
+    asyncio.run(generate_full_production(
+        [{**scene, "start_frame_prompt": "Устаревшая композиция", "visual_description": "Удалённое описание"}],
+        approved_frames,
+        full_recipe_text="Яблоки нарезать дольками.",
+        user_feedback="Поднять пирог лопаткой.",
+        previous_enriched_scenes=[{**scene, "start_frame_prompt": "Последняя утверждённая композиция"}],
+        target_languages=["ru"],
+    ))
+
+    assert "Последняя утверждённая композиция" in captured[0]
+    assert "Поднять пирог лопаткой." in captured[0]
+    assert "Устаревшая композиция" not in captured[0]
+    assert "Удалённое описание" not in captured[0]
+    assert "Устаревший черновик кадра" not in captured[0]
 
 
 def test_explicit_scene_only_revision_preserves_other_scenes_after_postprocessing(monkeypatch):

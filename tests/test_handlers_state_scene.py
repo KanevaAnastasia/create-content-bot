@@ -3461,7 +3461,8 @@ def test_recipe_scene_plan_timeout_can_retry_from_title_approval(monkeypatch, le
     production = AsyncMock(side_effect=AssertionError("production cannot start before the scene plan"))
     monkeypatch.setattr(handlers_state_scene, "_generate_production_after_overlay_title", production)
     monkeypatch.setattr(handlers_state_scene, "set_generation_run_title_color_for_session", lambda *_: None)
-    monkeypatch.setattr(handlers_state_start, "generate_viral_concept_brief", AsyncMock(return_value={}))
+    brief_generator = AsyncMock(return_value={"main_hook": "Готовый бриф"})
+    monkeypatch.setattr(handlers_state_start, "generate_viral_concept_brief", brief_generator)
 
     async def timeout(*args, on_attempt_failure, **kwargs):
         await on_attempt_failure({"phase": "llm_error", "continuing": False})
@@ -3485,13 +3486,22 @@ def test_recipe_scene_plan_timeout_can_retry_from_title_approval(monkeypatch, le
     assert "ОК" in replies[-1]
     assert session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] == OVERLAY_TITLE_NEXT_RECIPE_PLAN
     assert session["scenes_plan"] is None
+    from app.session_store import _chat_session_cache_payload
+    session = {
+        **_chat_session_cache_payload(session),
+        "selected_concept": session["selected_concept"],
+        "recipe_full_text": session["recipe_full_text"],
+    }
 
     monkeypatch.setattr(handlers_state_start, "generate_scenes_plan", steps)
     asyncio.run(approve())
 
     steps.assert_awaited_once()
+    brief_generator.assert_awaited_once()
+    assert steps.await_args.kwargs["viral_concept_brief"] == {"main_hook": "Готовый бриф"}
     assert session["state"] == "waiting_scene_approval"
     assert OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY not in session
+    assert "recipe_scene_pending_brief" not in session
     production.assert_not_called()
 
 
@@ -3748,6 +3758,7 @@ def test_frame_prompts_approval_can_collect_reference_images(monkeypatch):
         previous_frame_prompts=None,
         requested_end_frame_scenes=None,
         reference_images=None,
+        full_recipe_text=None,
     ):
         seen["scenes_plan"] = scenes_plan
         seen["user_feedback"] = user_feedback

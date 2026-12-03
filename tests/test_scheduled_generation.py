@@ -605,8 +605,8 @@ def test_scheduled_generation_comment_is_used_for_viral_plan(monkeypatch):
         calls["scenes"] = (concept, full_recipe_text, viral_concept_brief, generation_comment)
         return {"json_plan": [{"scene": 1, "text": "Сцена"}]}
 
-    async def fake_production(scenes_plan, *, viral_concept_brief=None, generation_comment=None, dish_visual_brief=None, **_kwargs):
-        calls["production"] = (scenes_plan, viral_concept_brief, generation_comment, dish_visual_brief)
+    async def fake_production(scenes_plan, *, full_recipe_text=None, generation_comment=None, dish_visual_brief=None, **_kwargs):
+        calls["production"] = (scenes_plan, full_recipe_text, generation_comment, dish_visual_brief)
         return {"json_plan": [{"scene": 1, "start_frame_prompt": "Prompt"}]}
 
     async def fake_notify(*_args, **_kwargs):
@@ -638,7 +638,7 @@ def test_scheduled_generation_comment_is_used_for_viral_plan(monkeypatch):
         {"hook": "family intrigue"},
         "После рецепта: больше семейной интриги в первом кадре.",
     )
-    assert calls["production"][1] == {"hook": "family intrigue"}
+    assert calls["production"][1] == "Рецепт: яблоки и тесто."
     assert calls["production"][2] == "После рецепта: больше семейной интриги в первом кадре."
     assert "Летний пирог" in calls["production"][3]
     assert "canonical real-world appearance" in calls["production"][3]

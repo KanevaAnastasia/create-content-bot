@@ -701,8 +701,8 @@ def test_build_post_production_adds_title_overlay_for_first_segment_duration(mon
     assert ",0,1,5,10,8," in ass_by_name["title_overlay_ru.ass"]
     assert r"\fsp" not in ass_by_name["title_overlay_ru.ass"]
     assert re.search(r",118,118,\d+,1", ass_by_name["title_overlay_ru.ass"])
-    assert "Dialogue: 1,0:00:00.00,0:00:04.00,TitleOverlayRU" in ass_by_name["title_overlay_ru.ass"]
-    assert "Dialogue: 1,0:00:00.00,0:00:04.00,TitleOverlayEN" in ass_by_name["title_overlay_en.ass"]
+    assert "Dialogue: 3,0:00:00.00,0:00:04.00,TitleOverlayRU" in ass_by_name["title_overlay_ru.ass"]
+    assert "Dialogue: 3,0:00:00.00,0:00:04.00,TitleOverlayEN" in ass_by_name["title_overlay_en.ass"]
     assert "Dialogue: 1,0:00:00.00,0:00:04.00,TitleSubtitleRU" in ass_by_name["title_overlay_ru.ass"]
     assert "Dialogue: 1,0:00:00.00,0:00:04.00,TitleSubtitleEN" in ass_by_name["title_overlay_en.ass"]
     assert "Dialogue: 2,0:00:00.00,0:00:04.00,TitleSeriesRU" in ass_by_name["title_overlay_ru.ass"]
@@ -711,8 +711,8 @@ def test_build_post_production_adds_title_overlay_for_first_segment_duration(mon
     assert "Borscht" in ass_by_name["title_overlay_en.ass"]
     assert r"КБЖУ\hна\h100\hгр:\h126/10/4/24" in ass_by_name["title_overlay_ru.ass"]
     assert r"per\h100g:\h126/10/4/24" in ass_by_name["title_overlay_en.ass"]
-    assert r"супы\hу\hбабушки" in ass_by_name["title_overlay_ru.ass"]
-    assert r"Grandma's\hSoups" in ass_by_name["title_overlay_en.ass"]
+    assert r"супы{\fscx65} {\fscx100}у{\fscx65} {\fscx100}бабушки" in ass_by_name["title_overlay_ru.ass"]
+    assert "Grandma's Soups" in ass_by_name["title_overlay_en.ass"]
     assert re.search(
         r"Dialogue: 2,0:00:00.00,0:00:04.00,TitleSeriesRU,,0,0,0,,\{\\q2\\fscx100\\fs\d+\}",
         ass_by_name["title_overlay_ru.ass"],
@@ -900,8 +900,18 @@ def test_ru_series_overlay_normalizes_uppercase_for_berezka_glyphs():
         language="ru",
     )
 
-    assert r"летние\hнапитки" in formatted
+    assert r"летние{\fscx65} {\fscx100}напитки" in formatted
     assert "ЛЕТНИЕ" not in formatted
+
+
+def test_en_series_title_uses_regular_word_spacing_with_no_wrap():
+    layout = post_production._subtitle_layout_for_dimensions(1080, 1920)
+    formatted = post_production._format_title_series_title_only_ass_text(
+        "Chicken   Recipes", layout=layout, language="en",
+    )
+
+    assert r"\q2" in formatted
+    assert "Chicken Recipes" in formatted
 
 
 @pytest.mark.parametrize("source_has_subtitles", [True, False])
