@@ -16,7 +16,9 @@ DEFAULT_WHISPER = ROOT / 'artifacts' / 'models' / 'offline-whisper'
 SAMPLE_RATE = 16000
 
 
-def phrase_spans_for_media(source: Path, language: str, script: str) -> list[tuple[float, float]]:
+def timed_dialogue_for_media(
+    source: Path, language: str, script: str, *, phrase_spans: list[tuple[float, float]] | None = None,
+) -> tuple[list[tuple[float, float]], list[list[empty_chair.WordTiming]]]:
     whisper = Path(os.environ.get('EMPTY_CHAIR_WHISPER_DIR') or DEFAULT_WHISPER)
     model = whisper / 'ggml-base-q5_1.bin'
     if not model.is_file():
@@ -25,14 +27,17 @@ def phrase_spans_for_media(source: Path, language: str, script: str) -> list[tup
     try:
         result = subprocess.run(
             [sys.executable, '-m', 'app.empty_chair_alignment', str(model), str(source), language],
-            input=script, capture_output=True, text=True, timeout=60, check=True, env=env,
+            input=json.dumps({'script': script, 'phrase_spans': phrase_spans}, ensure_ascii=False),
+            capture_output=True, text=True, timeout=60, check=True, env=env,
         )
         aligned = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise ValueError(f'Не удалось локально разметить речь {language.upper()}.') from exc
     if 'error' in aligned:
         raise ValueError(aligned['error'])
-    return [tuple(span) for span in aligned['spans']]
+    spans = [(start, end) for start, end in aligned['spans']]
+    timings = [[(word, start, end) for word, start, end in line] for line in aligned['word_timings']]
+    return spans, timings
 
 
 def _cut_on_speech(samples, line_start: float, word_start: float, word_end: float) -> float:
@@ -75,7 +80,31 @@ def _cut_on_speech(samples, line_start: float, word_start: float, word_end: floa
     return min(choices, key=lambda frame: abs(frame - target)) / fps
 
 
-def _align(model_path: str, source: str, language: str, script: str) -> list[tuple[float, float]]:
+def _speech_windows(samples, start: float, end: float) -> list[float]:
+    import numpy as np
+
+    width = round(.02 * SAMPLE_RATE)
+    starts = range(max(0, round(start * SAMPLE_RATE)), min(round(end * SAMPLE_RATE), len(samples)) - width + 1,
+                   width // 2)
+    energy = [float(np.mean(samples[index:index + width] ** 2)) for index in starts]
+    floor = max(1e-6, max(energy, default=0) / 16)
+    return [index / SAMPLE_RATE for index, power in zip(starts, energy, strict=True) if power >= floor]
+
+
+def _line_onset(samples, start: float, cut: float) -> float:
+    active = _speech_windows(samples, start, min(cut, start + .75))
+    return active[0] if active else start
+
+
+def _last_word_onset(samples, cut: float) -> float:
+    active = _speech_windows(samples, cut - .42, cut)
+    for left, right in reversed(list(zip(active, active[1:]))):
+        if right - left > .035 and right < cut - 1 / empty_chair.FPS:
+            return right
+    return cut - .14
+
+
+def _align(model_path: str, source: str, language: str, *, script: str, phrase_spans: list | None) -> dict:
     import _pywhispercpp as whisper
     import numpy as np
     from pywhispercpp.model import Model
@@ -113,14 +142,19 @@ def _align(model_path: str, source: str, language: str, script: str) -> list[tup
             else:
                 previous, start, end = words[-1]
                 words[-1] = (previous + word, start, max(end, data.t1 / 100))
-    return empty_chair.phrase_cut_spans(
+    spans = phrase_spans or empty_chair.phrase_cut_spans(
         script, words, choose_cut=lambda *bounds: _cut_on_speech(samples, *bounds),
     )
+    timings = empty_chair.subtitle_word_timings(
+        script, words, spans, recover_line_start=lambda start, cut: _line_onset(samples, start, cut),
+        recover_word_start=lambda cut: _last_word_onset(samples, cut),
+    )
+    return {'spans': spans, 'word_timings': timings}
 
 
 if __name__ == '__main__':
     try:
-        result = {'spans': _align(*sys.argv[1:], sys.stdin.read())}
+        result = _align(*sys.argv[1:], **json.load(sys.stdin))
     except ValueError as exc:
         result = {'error': str(exc)}
     print(json.dumps(result, ensure_ascii=False))

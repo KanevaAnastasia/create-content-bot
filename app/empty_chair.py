@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from difflib import SequenceMatcher
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,6 +24,7 @@ VEO_DURATION = 8
 FPS = 24
 FINAL_WIDTH = 2160
 FINAL_HEIGHT = 3840
+WordTiming = tuple[str, float, float]
 
 
 def dialogue_lines(script: str) -> list[str]:
@@ -93,13 +94,9 @@ def _speech_words(text: str) -> list[str]:
     return [word.replace("'", '') for word in re.findall(r"[^\W_]+(?:'[^\W_]+)*", text)]
 
 
-def phrase_cut_spans(
-    script: str, words: list[tuple[str, float, float]],
-    *, choose_cut: Callable[[float, float, float], float],
-) -> list[tuple[float, float]]:
-    """Align authored lines to heard words and cut inside each line's final word."""
-    lines = [_speech_words(line) for line in dialogue_lines(script)]
-    expected = [word for line in lines for word in line]
+def _match_dialogue(script: str, words: list[WordTiming]) -> Iterator[list[tuple[str, WordTiming]]]:
+    lines = [re.findall(r"[^\W_]+(?:['’][^\W_]+)*[.,!?…;:]*", line) for line in dialogue_lines(script)]
+    expected = [''.join(_speech_words(word)) for line in lines for word in line]
     heard = [''.join(_speech_words(word)) for word, _, _ in words]
     error = 'Не удалось найти начало и конец каждой из трёх реплик в дорожке.'
     if not all(lines) or not heard:
@@ -108,26 +105,37 @@ def phrase_cut_spans(
         heard = [expected[-1] if word.startswith(expected[-1]) else word for word in heard]
     alignment = SequenceMatcher(a=expected, b=heard, autojunk=False)
     matches = {a + i: b + i for a, b, count in alignment.get_matching_blocks() for i in range(count)}
-    spans = []
     index = 0
     for line in lines:
         end_index = index + len(line) - 1
         first, last = matches.get(index), matches.get(end_index)
         if first is None or last is None or sum(i in matches for i in range(index, end_index + 1)) < .7 * len(line):
             raise ValueError(error)
-        _, word_start, word_end = words[last]
+        yield [(token, words[matches[i]]) for i, token in enumerate(line, start=index) if i in matches]
+        index = end_index + 1
+
+
+def phrase_cut_spans(
+    script: str, words: list[WordTiming],
+    *, choose_cut: Callable[[float, float, float], float],
+) -> list[tuple[float, float]]:
+    """Align authored lines to heard words and cut inside each line's final word."""
+    spans = []
+    error = 'Не удалось найти начало и конец каждой из трёх реплик в дорожке.'
+    for line in _match_dialogue(script, words):
+        _, line_start, _ = line[0][1]
+        _, word_start, word_end = line[-1][1]
         if word_end - word_start < 2 / FPS:
             raise ValueError(error)
-        start = max(0.0, words[first][1] - 0.06, spans[-1][1] if spans else 0.0)
-        cut = choose_cut(words[first][1], word_start, word_end)
+        start = max(0.0, line_start - 0.06, spans[-1][1] if spans else 0.0)
+        cut = choose_cut(line_start, word_start, word_end)
         if cut <= start:
             raise ValueError(error)
         spans.append((start, cut))
-        index = end_index + 1
     return spans
 
 
-def _speech_frame_ranges(phrase_spans, limit=math.inf):
+def _speech_frame_ranges(phrase_spans: list[tuple[float, float]], limit: float = math.inf) -> list[tuple[int, int]]:
     if len(phrase_spans) != 3:
         raise ValueError('Для сборки нужны три интервала речи.')
     ranges = []
@@ -152,30 +160,60 @@ def _chair_frames(effect_duration: float) -> int:
     return math.ceil(max(1.5, effect_duration) * FPS)
 
 
-def subtitle_cues(script: str, phrase_spans: list[tuple[float, float]], effect_duration: float) -> list[dict]:
-    from .post_production import _balanced_subtitle_lines
+def subtitle_word_timings(
+    script: str, words: list[WordTiming], phrase_spans: list[tuple[float, float]],
+    *, recover_word_start: Callable[[float], float],
+    recover_line_start: Callable[[float, float], float] | None = None,
+) -> list[list[WordTiming]]:
+    timings = []
+    for line, (first, last) in zip(_match_dialogue(script, words), _speech_frame_ranges(phrase_spans), strict=True):
+        start, cut = first / FPS, last / FPS
+        first_word = line[0][1][1]
+        last_word = line[-1][1][1]
+        audible_first = max(first_word, recover_line_start(start, cut)) if recover_line_start else first_word
+        audible_last = recover_word_start(cut) if last_word >= cut - 1 / FPS else last_word
+        if len(line) == 1:
+            audible_first = audible_last = max(start, min(audible_first, audible_last))
+        if audible_first > audible_last or audible_last >= cut:
+            raise ValueError('Не удалось определить моменты появления слов перед склейкой.')
+        scale = (audible_last - audible_first) / (last_word - first_word) if last_word > first_word else 1
+        starts = [max(start, audible_first + (word_start - first_word) * scale) for _, (_, word_start, _) in line]
+        tokens = [token for token, _ in line]
+        unfinished = tokens[-1].rstrip('.!?…,;:')
+        length = len(unfinished)
+        tokens[-1] = unfinished[:min(length - 1, math.ceil(length / 2))] + '…'
+        timings.append([(token, lo, hi) for token, lo, hi in zip(tokens, starts, [*starts[1:], cut], strict=True)
+                        if lo < hi])
+    return timings
+
+
+def subtitle_cues(
+    word_timings: list[list[WordTiming]], phrase_spans: list[tuple[float, float]], effect_duration: float,
+) -> list[dict]:
+    from .post_production import build_word_synced_subtitle_cues
 
     cues = []
     frame = 0
-    for line, (first, last) in zip(dialogue_lines(script), _speech_frame_ranges(phrase_spans), strict=True):
-        words = re.sub(r'[.!?…,;:]+$', '', line).split()
-        if words:
-            length = len(words[-1])
-            words[-1] = words[-1][:min(length - 1, math.ceil(length / 2))] + '…'
+    for line, (first, last) in zip(word_timings, _speech_frame_ranges(phrase_spans), strict=True):
         end = frame + last - first
-        # ASS rounds to centiseconds. Place the timestamps just ahead of the exact frame boundary.
-        cues.append({'start_sec': max(0, (frame - .25) / FPS), 'end_sec': (end - .25) / FPS,
-                     'text': '\n'.join(_balanced_subtitle_lines(words, max_line_chars=26))})
+        # ASS rounds to centiseconds. End the last cue just ahead of the exact frame boundary.
+        end_sec = (end - .25) / FPS
+        offset = (frame - first) / FPS
+        shifted = [(word, max(frame / FPS, start + offset), min(end_sec, stop + offset))
+                   for word, start, stop in line]
+        cues.extend(build_word_synced_subtitle_cues(shifted, window_end_sec=end_sec,
+                                                   timing_source='video_audio_transcription'))
         frame = end + _chair_frames(effect_duration)
     return cues
 
 
 def render_delivery_master(
-    source: Path, output: Path, *, script: str, phrase_spans: list[tuple[float, float]], effect: Path,
+    source: Path, output: Path, *, word_timings: list[list[WordTiming]],
+    phrase_spans: list[tuple[float, float]], effect: Path,
 ) -> None:
     from .post_production import (
-        FFMPEG_UPSCALE_TIMEOUT_SEC, _media_duration, _resolve_ffmpeg, _run_ffmpeg,
-        _subtitle_filter, _write_burned_subtitle_ass,
+        _media_duration, _render_subtitled_music_master, _resolve_ffmpeg, _upscale_master_to_4k,
+        _write_burned_subtitle_ass,
     )
 
     ffmpeg = _resolve_ffmpeg()
@@ -185,16 +223,14 @@ def render_delivery_master(
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temp:
         subtitles = Path(temp) / 'speech.ass'
+        upscaled = Path(temp) / 'upscaled.mp4'
         master = Path(temp) / 'master.mp4'
-        _write_burned_subtitle_ass(subtitles, subtitle_cues(script, phrase_spans, duration),
+        _write_burned_subtitle_ass(subtitles, subtitle_cues(word_timings, phrase_spans, duration),
                                    video_width=FINAL_WIDTH, video_height=FINAL_HEIGHT)
-        filters = (f'scale={FINAL_WIDTH}:{FINAL_HEIGHT}:flags=lanczos,'
-                   f'unsharp=5:5:0.45:3:3:0.0,{_subtitle_filter(subtitles)}')
-        _run_ffmpeg([
-            ffmpeg, '-v', 'error', '-i', str(source), '-vf', filters, '-map', '0:v:0', '-map', '0:a:0',
-            '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-pix_fmt', 'yuv420p',
-            '-c:a', 'copy', '-movflags', '+faststart', str(master),
-        ], timeout=FFMPEG_UPSCALE_TIMEOUT_SEC, stage='empty_chair_4k_subtitles')
+        _upscale_master_to_4k(ffmpeg=ffmpeg, src_path=source, dest_path=upscaled, fps=FPS,
+                              target_width=FINAL_WIDTH, target_height=FINAL_HEIGHT)
+        _render_subtitled_music_master(ffmpeg=ffmpeg, clean_path=upscaled, subtitles_path=subtitles,
+                                       music_path=None, music_volume=0.0, dest_path=master)
         master.replace(output)
 
 

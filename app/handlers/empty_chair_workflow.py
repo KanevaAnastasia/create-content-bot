@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 ENGLISH_BUTTON = 'Английское Veo'
 VEO_AUDIO_BUTTON = 'Собрать со звуком Veo'
-DELIVERED_KEY = 'empty_chair_delivered_4k_languages'
+DELIVERED_KEY = 'empty_chair_delivered_word_synced_languages'
 CUTS_KEY = 'empty_chair_cuts_by_lang'
 AUDIO_HINT = (
     'В монтаже каждая из трёх реплик обрывается внутри слова, и сразу появляется пустой стул. '
@@ -237,7 +237,7 @@ async def send_master(message, output: Path, language: str):
     async def send():
         with output.open('rb') as video:
             return await message.reply_document(
-                document=video, caption=f'Пустой стул · {language.upper()} · 4K с субтитрами', write_timeout=120,
+                document=video, caption=f'Пустой стул · {language.upper()} · 4K · субтитры по словам', write_timeout=120,
             )
 
     return await _safe_send(send, label=f'empty_chair_4k_{language}')
@@ -245,6 +245,7 @@ async def send_master(message, output: Path, language: str):
 
 async def finish_delivery(update, session, outputs):
     from ..artifact_store import file_uri, persist_generation_artifact
+    from ..post_production import STORY_WORD_SYNC_STYLE_VERSION
     from ..session_store import save_session_if_possible
     from .handlers_state_media import _start_reference_description_approval
 
@@ -258,6 +259,7 @@ async def finish_delivery(update, session, outputs):
             session, artifact_type=empty_chair.MASTER_ARTIFACT, label='Пустой стул · 4K с субтитрами',
             uri=file_uri(output), scene_idx=0, language=language, mime_type='video/mp4',
             payload={'required_languages': languages, 'subtitles_burned': True,
+                     'subtitle_style': STORY_WORD_SYNC_STYLE_VERSION,
                      'width': empty_chair.FINAL_WIDTH, 'height': empty_chair.FINAL_HEIGHT},
         ):
             raise RuntimeError('Empty Chair master could not be indexed')
@@ -271,7 +273,7 @@ async def finish_delivery(update, session, outputs):
 
 async def _assemble(update, session, *, russian_voice=None):
     from ..scene_media_candidates import resolve_latest_approved_scene_video_for_final_build, video_candidate_bytes
-    from ..empty_chair_alignment import phrase_spans_for_media
+    from ..empty_chair_alignment import timed_dialogue_for_media
 
     languages = session.get('target_languages') or ['ru']
     delivered = session.setdefault(DELIVERED_KEY, [])
@@ -285,7 +287,7 @@ async def _assemble(update, session, *, russian_voice=None):
                 voice.write_bytes(russian_voice)
             scene = session['production']['json_plan'][0]
             for language in languages:
-                output = empty_chair.OUTPUT / session['generation_run_id'] / f'final-{language}-4k-subtitles.mp4'
+                output = empty_chair.OUTPUT / session['generation_run_id'] / f'final-{language}-4k-word-synced.mp4'
                 outputs[language] = output
                 if language in delivered and output.is_file():
                     continue
@@ -299,24 +301,23 @@ async def _assemble(update, session, *, russian_voice=None):
                 spans = (session.get(CUTS_KEY) or {}).get(language) if source_voice is None else None
                 script_key = 'story_voiceover_text' if language == 'ru' else 'story_voiceover_text_en'
                 script = session[script_key]
-                if spans is None:
-                    try:
-                        spans = await asyncio.to_thread(
-                            phrase_spans_for_media, source_voice or clip, language, script,
-                        )
-                    except ValueError as exc:
-                        await update.message.reply_text(
-                            f'{exc} Можно задать три интервала для исходного аудио Veo. '
-                            f'Пример «Склейки {language.upper()}: 0.1–2.05, 2.4–4.12, 4.6–6.45».'
-                        )
-                        return
+                try:
+                    spans, timings = await asyncio.to_thread(
+                        timed_dialogue_for_media, source_voice or clip, language, script, phrase_spans=spans,
+                    )
+                except ValueError as exc:
+                    await update.message.reply_text(
+                        f'{exc} Можно задать три интервала для исходного аудио Veo. '
+                        f'Пример «Склейки {language.upper()}: 0.1–2.05, 2.4–4.12, 4.6–6.45».'
+                    )
+                    return
                 clean = temp / f'{language}-cut.mp4'
                 await asyncio.to_thread(
                     empty_chair.render_master, clip, source_voice, empty_chair.EFFECT, empty_chair.END_FRAME,
                     clean, phrase_spans=spans,
                 )
                 await asyncio.to_thread(
-                    empty_chair.render_delivery_master, clean, output, script=script,
+                    empty_chair.render_delivery_master, clean, output, word_timings=timings,
                     phrase_spans=spans, effect=empty_chair.EFFECT,
                 )
         await finish_delivery(update, session, outputs)

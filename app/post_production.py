@@ -3514,6 +3514,7 @@ def _upscale_master_to_4k(
     dest_path: Path,
     target_width: int = UPSCALED_4K_WIDTH,
     target_height: int = UPSCALED_4K_HEIGHT,
+    fps: int = 30,
 ) -> None:
     vf = (
         f"scale={int(target_width)}:{int(target_height)}:flags=lanczos,"
@@ -3527,7 +3528,7 @@ def _upscale_master_to_4k(
         "-vf",
         vf,
         "-r",
-        "30",
+        str(fps),
         "-c:v",
         "libx264",
         "-preset",

@@ -204,16 +204,50 @@ def test_aligns_cuts_to_voiced_audio_even_if_a_word_timestamp_lands_in_a_pause()
 
 
 def test_subtitles_end_on_each_chair_cut_and_show_only_an_unfinished_word():
-    script = 'Да я ещё успею позвонить маме\nС детьми побуду, когда сдам проект\nА папу на рыбалку я обязатель…'
-    cues = empty_chair.subtitle_cues(script, [(0, 1.5), (2, 3.5), (4, 5.5)], 1.858)
+    script = 'Позвоню маме\nСдам проект\nЯ обеща…'
+    words = [('позвоню', .12, .8), ('маме', .83, 1.7), ('сдам', 2.15, 2.62),
+             ('проект', 3.62, 3.81), ('я', 4.2, 4.45), ('обещаю', 4.50, 5.7)]
+    spans = [(0, 1.5), (2, 3.5), (4, 5.5)]
+    timings = empty_chair.subtitle_word_timings(script, words, spans, recover_word_start=lambda cut: cut - .25)
+    cues = empty_chair.subtitle_cues(timings, spans, 1.858)
 
-    assert len(cues) == 3
-    for cue, start, end in zip(cues, (0, 3.375, 6.75), (1.5, 4.875, 8.25), strict=True):
-        assert max(0, start - 1 / 24) <= cue['start_sec'] <= start
+    assert [cue['text'] for cue in cues] == ['Позвоню', 'Позвоню ма…', 'Сдам', 'Сдам про…', 'Я', 'Я обе…']
+    assert [cue['visible_word_count'] for cue in cues] == [1, 2] * 3
+    assert all(cue['word_synced'] for cue in cues)
+    for cue, end in zip(cues[1::2], (1.5, 4.875, 8.25), strict=True):
         assert end - 1 / 24 < cue['end_sec'] < end
-        assert cue['text'].endswith('…')
-    assert 'маме' not in cues[0]['text']
-    assert 'проект' not in cues[1]['text']
+    assert cues[0]['start_sec'] == pytest.approx(.12)
+    assert cues[1]['start_sec'] == pytest.approx(.83)
+    assert cues[3]['start_sec'] == pytest.approx(4.625)
+
+
+def test_4k_master_uses_shared_upscaler_and_word_subtitle_renderer(tmp_path, monkeypatch):
+    from app import post_production
+
+    def upscale(**kwargs):
+        assert kwargs['target_width'] == 2160 and kwargs['target_height'] == 3840
+        assert kwargs['fps'] == empty_chair.FPS
+        kwargs['dest_path'].write_bytes(b'upscaled')
+
+    def render(**kwargs):
+        assert kwargs['clean_path'].read_bytes() == b'upscaled'
+        ass = kwargs['subtitles_path'].read_text()
+        assert r'\fnZyruaCitrus' in ass
+        assert r'\pos(1080,3110)' in ass
+        assert kwargs['music_path'] is None
+        kwargs['dest_path'].write_bytes(b'upscaled and subtitled')
+
+    monkeypatch.setattr(post_production, '_resolve_ffmpeg', lambda: 'ffmpeg')
+    monkeypatch.setattr(post_production, '_media_duration', lambda path: 1.858)
+    monkeypatch.setattr(post_production, '_upscale_master_to_4k', upscale)
+    monkeypatch.setattr(post_production, '_render_subtitled_music_master', render)
+    output = tmp_path / 'final.mp4'
+    empty_chair.render_delivery_master(
+        tmp_path / 'source.mp4', output,
+        word_timings=[[('Мо…', .3, .5)], [('Про…', 2.3, 2.5)], [('Да…', 4.3, 4.5)]],
+        phrase_spans=[(0, .5), (2, 2.5), (4, 4.5)], effect=empty_chair.EFFECT,
+    )
+    assert output.read_bytes() == b'upscaled and subtitled'
 
 
 def test_delivered_4k_masters_open_description_approval_without_finishing_run(monkeypatch, tmp_path):
