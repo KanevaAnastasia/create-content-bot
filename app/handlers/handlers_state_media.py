@@ -4200,6 +4200,12 @@ async def handle_day_story_end_title_state(update: Update, session: dict, text: 
 
 async def _finish_scene_media_production(update: Update, session: dict, *, message: str = "Все сцены обработаны. Production завершён.") -> bool:
     session.pop(SCENE_MEDIA_AUTO_APPROVE_SESSION_KEY, None)
+    from .. import empty_chair
+    if session.get("discipline_narrative_mode") == empty_chair.MODE:
+        from .empty_chair_workflow import ask_audio
+
+        await ask_audio(update.message, session)
+        return True
     if session.get(SILENT_KEY) and not session.get(END_TITLE_APPROVED_KEY):
         session["state"] = END_TITLE_STATE
         await _show_day_story_end_title(update, session)

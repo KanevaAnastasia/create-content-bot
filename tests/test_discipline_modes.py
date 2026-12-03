@@ -9,9 +9,11 @@ from app import discipline_modes as modes, story_generation, discipline_intro
 from app.handlers import handlers_state_start as start
 from app.session_store import _chat_session_cache_payload
 from app import editorial_approved as approved
+from app import empty_chair
 
 
-@pytest.mark.parametrize('mode,label', modes.LABELS.items())
+@pytest.mark.parametrize('mode,label', [(mode, label) for mode, label in modes.LABELS.items()
+                                       if mode != empty_chair.MODE])
 def test_mode_selection_survives_resume_and_disables_dialogue(monkeypatch,label,mode):
     monkeypatch.setattr(start,'SESSIONS',{})
     session={'selected_project_key':'discipline','series_pending_recipe':'Не успеваю читать'}

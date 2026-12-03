@@ -51,6 +51,27 @@ def click(action, idea_id):
         callback_query=SimpleNamespace(data=f'dq:{action}:{idea_id}', from_user=SimpleNamespace(id=123), answer=AsyncMock()))
 
 
+def test_empty_chair_master_completes_a_detached_queue_card(db):
+    import uuid
+
+    from app import empty_chair
+    from app.models import GenerationArtifact, GenerationRun
+
+    run_id = uuid.uuid4()
+    idea_id = add(db, status='paused', run_id=str(run_id))
+    with db() as session:
+        session.get(DisciplineIdea, idea_id).mode = empty_chair.MODE
+        session.add(GenerationRun(id=run_id, status='ready_for_production', language='ru', script='Три реплики.'))
+        session.add(GenerationArtifact(run_id=run_id, artifact_type=empty_chair.MASTER_ARTIFACT,
+                                       label='Пустой стул', uri='file:///test.mp4', language='ru'))
+        session.commit()
+
+    q.reconcile(123)
+
+    with db() as session:
+        assert session.get(DisciplineIdea, idea_id).status == 'completed'
+
+
 def test_due_cadence_order_and_no_catchup_burst(db):
     second=add(db,2); first=add(db,1)
     assert q.claim_due(START-timedelta(seconds=1)) is None

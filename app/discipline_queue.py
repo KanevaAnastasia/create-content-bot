@@ -9,6 +9,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from .db import SessionLocal
 from .models import DisciplineIdea, DisciplineQueueSchedule, GenerationArtifact
 from .advertising_queue import aware, chat_lock, owner_chat_id, session_is_busy
+from . import empty_chair
 
 logger = logging.getLogger('bot.discipline_queue')
 KEY = 'discipline_queue_idea_id'
@@ -128,17 +129,22 @@ def reconcile(chat_id):
                 continue
             artifacts = db.scalars(select(GenerationArtifact).where(
                 GenerationArtifact.run_id == run_id,
-                GenerationArtifact.artifact_type.in_(['publication_copy_approved', 'final_build_status']),
+                GenerationArtifact.artifact_type.in_(
+                    ['publication_copy_approved', 'final_build_status', empty_chair.MASTER_ARTIFACT]
+                ),
             ).order_by(GenerationArtifact.created_at.desc())).all()
+            chair_complete = idea.mode == empty_chair.MODE and any(
+                artifact.artifact_type == empty_chair.MASTER_ARTIFACT for artifact in artifacts
+            )
             approved = any(a.artifact_type == 'publication_copy_approved' for a in artifacts)
             builds = {}
             for artifact in artifacts:
                 payload = artifact.payload_json or {}
                 if artifact.artifact_type == 'final_build_status':
                     builds.setdefault((artifact.language, payload.get('variant')), payload.get('status'))
-            if approved and any(v == 'titled_subtitled_music' for _, v in builds) and all(
+            if chair_complete or (approved and any(v == 'titled_subtitled_music' for _, v in builds) and all(
                 status == 'success' for status in builds.values()
-            ):
+            )):
                 idea.status = 'completed'
                 idea.completed_at = datetime.now(timezone.utc)
         db.flush()
@@ -266,6 +272,10 @@ async def _show_story_start_menu(bot, chat_id, session):
 
 
 def build_story_session(row, *, english=True):
+    if row.mode == empty_chair.MODE:
+        session = {KEY: str(row.id), 'story_title': row.title}
+        empty_chair.initialize(session, row.script)
+        return session
     from .discipline_modes import ARCHIVE, BOSS, DAY_STORY, LITERARY, MODE_KEY, SHORT_FORMATS
     from .directorial_notes import remember_notes
     from .handlers.handlers_state_start import STATE_WAITING_STORY_SCRIPT_APPROVAL
@@ -401,6 +411,15 @@ async def callback(update, context):
         if action == 's':
             await deliver(context.bot, chat_id, force=True, locked=True)
         else:
+            if story['state'] == empty_chair.REVIEW_STATE:
+                from types import SimpleNamespace
+                from .handlers.empty_chair_workflow import show_review
+
+                async def reply_text(text, **kwargs):
+                    return await context.bot.send_message(chat_id, text, **kwargs)
+
+                await show_review(SimpleNamespace(reply_text=reply_text), story)
+                return
             from .handlers.inner_boss_workflow import STATE as BOSS_SCENE_STATE, announce
             if story["state"] == BOSS_SCENE_STATE:
                 from types import SimpleNamespace

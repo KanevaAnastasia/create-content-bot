@@ -2,6 +2,7 @@
 import re
 from dataclasses import dataclass
 from .discipline_craft import STORY_RULES, VISUAL_RULES, LEARNING_RULES
+from .empty_chair import LABEL as EMPTY_CHAIR_LABEL, MODE as EMPTY_CHAIR
 
 MODE_KEY = 'discipline_narrative_mode'
 VASYA = 'about_vasya'
@@ -34,6 +35,14 @@ class ShortFormat:
 
 
 SHORT_FORMATS = {
+    EMPTY_CHAIR: ShortFormat(
+        EMPTY_CHAIR_LABEL, 'minimal_retro_cartoon',
+        'Вася произносит три реплики. На обрыве речи остаётся пустой стул в темноте.',
+        'Три короткие реплики Васи, последняя обрывается.',
+        'Один неподвижный план. На обрыве сразу покажи пустой стул в темноте.',
+        'Используй общие кадры Васи и пустого стула.',
+        'Вася говорит сидя. Небольшие жесты, неподвижная камера.',
+    ),
     FLOW: ShortFormat(
         'Плавная 2D-история', 'classic_cel_cartoon',
         'Вася и Кнопка в одном рисованном плане. Каждый следующий клип продолжается с последнего кадра предыдущего.',

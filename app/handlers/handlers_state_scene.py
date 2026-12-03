@@ -8019,6 +8019,14 @@ async def on_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = int(update.effective_chat.id)
     session = SESSIONS.get(chat_id) or {}
     state = str(session.get("state") or "")
+    from .. import empty_chair
+    if state == empty_chair.AUDIO_STATE:
+        from .empty_chair_workflow import handle_audio
+
+        audio, _ = await _extract_visualization_audio_bytes(update, context)
+        await handle_audio(update, session, audio)
+        save_session_if_possible(chat_id, session)
+        return
     from .inner_boss_workflow import KEY as BOSS_SCENE_KEY, STATE as BOSS_SCENE_STATE, finish as finish_boss
     if state == BOSS_SCENE_STATE and session.get(BOSS_SCENE_KEY, {}).get("stage") == "music":
         try:
@@ -8936,6 +8944,17 @@ async def _on_text_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             session = persisted
     state = str(session.get("state") or "")
     low = text.lower().strip()
+    from .. import empty_chair
+    if state == empty_chair.REVIEW_STATE:
+        from .empty_chair_workflow import handle_review
+
+        await handle_review(update, session, text)
+        return
+    if state == empty_chair.AUDIO_STATE:
+        from .empty_chair_workflow import ask_audio
+
+        await ask_audio(update.message, session)
+        return
     if state == STATE_WAITING_REFERENCE_IMAGE:
         await reply_text_without_keyboard(
             update.message,

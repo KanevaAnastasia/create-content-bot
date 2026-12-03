@@ -55,6 +55,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "speech_budget_by_lang",
     "speech_budget_override_by_lang",
     "speech_origin_by_lang",
+    "video_prompt_raw_by_lang",
     "action",
     "display_action",
     "visual_description",

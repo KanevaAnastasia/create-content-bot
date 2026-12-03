@@ -1491,6 +1491,18 @@ async def _handle_waiting_generation_mode_state(
     if requested_format and session.get(_PROJECT_KEY_SESSION) != "discipline":
         await update.message.reply_text("Этот режим доступен в проекте «Дисциплина».")
         return True
+    from .. import empty_chair
+    if requested_format == empty_chair.MODE:
+        from .empty_chair_workflow import show_review
+
+        source = str(session.get(SERIES_PENDING_RECIPE_SESSION_KEY) or "")
+        preferences = _session_for_new_generation(session)
+        session.clear()
+        session.update(preferences)
+        empty_chair.initialize(session, source)
+        SESSIONS[chat_id] = session
+        await show_review(update.message, session)
+        return True
     if requested_format:
         session[MODE_KEY] = requested_format
         session[DISCIPLINE_INTRO_ENABLED_SESSION_KEY] = False
