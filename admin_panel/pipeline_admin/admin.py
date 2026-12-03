@@ -22,7 +22,7 @@ from django import forms as django_forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection, transaction
-from django.db.models import Count, IntegerField, OuterRef, Subquery, Value
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
@@ -34,6 +34,7 @@ from django.utils.html import escape, format_html
 from django.utils.safestring import mark_safe
 
 from app.artifact_store import file_uri, persist_post_production_artifacts
+from app import empty_chair
 from app.day_story_silent import MUSIC_KEY, SILENT_KEY
 from app.db import SessionLocal
 from app.instagram_recovery import instagram_recovery_available, instagram_recovery_request
@@ -54,6 +55,7 @@ from app.guest_final_build import approved_guest_cartoon_scenes
 from app.media_file_store import local_path_from_media_uri, read_media_uri_bytes
 from app.post_production import (
     STORY_WORD_SYNC_PROJECT_SLUGS,
+    STORY_WORD_SYNC_STYLE_VERSION,
     apply_story_word_synced_subtitles,
     build_word_synced_subtitle_cues,
     build_post_production,
@@ -2621,6 +2623,8 @@ def _queue_final_build(
     kick_worker: bool = True,
     synchronize_subtitles: bool = False,
 ) -> str:
+    if _is_empty_chair_run(run):
+        raise RuntimeError("«Пустой стул» собирается в своём режиме из трёх обрывов речи.")
     normalized_language = str(language or "").strip().lower()
     normalized_variant = str(variant or "").strip()
     if not normalized_language:
@@ -2967,13 +2971,25 @@ def _publication_project_choices() -> tuple[tuple[str, str], ...]:
 
 
 def _publication_all_final_artifacts(run: GenerationRun) -> list[GenerationArtifact]:
+    custom_masters = Q(mime_type="video/mp4") & (
+        Q(payload_json__publication_variant__in=tuple(PUBLICATION_VIDEO_VARIANT_LABELS))
+        | Q(artifact_type=empty_chair.MASTER_ARTIFACT, payload_json__subtitle_style=STORY_WORD_SYNC_STYLE_VERSION)
+    )
     try:
-        return list(
-            GenerationArtifact.objects.filter(run_id=run.id, artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES)
+        rows = list(
+            GenerationArtifact.objects.filter(Q(artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES) | custom_masters,
+                                              run_id=run.id)
             .order_by("language", "-created_at", "artifact_type")
         )
     except Exception:
         return []
+    canonical = {(row.language, row.uri) for row in rows if row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES}
+    chair = any(row.artifact_type == empty_chair.MASTER_ARTIFACT or (
+        isinstance(row.payload_json, dict) and row.payload_json.get("discipline_narrative_mode") == empty_chair.MODE
+    ) for row in rows)
+    return [row for row in rows
+            if (row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES or (row.language, row.uri) not in canonical)
+            and (not chair or row.artifact_type != "final_titled_subtitled_music")]
 
 
 def _publication_artifact_video_payload(artifact: GenerationArtifact) -> dict[str, str]:
@@ -2988,6 +3004,22 @@ def _publication_artifact_video_payload(artifact: GenerationArtifact) -> dict[st
     return {}
 
 
+def _publication_artifact_variant(artifact: GenerationArtifact) -> str:
+    if artifact.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES:
+        return artifact.artifact_type.removeprefix("final_")
+    return str((artifact.payload_json or {}).get("publication_variant") or "subtitled_music")
+
+
+def _publication_artifact_source_label(artifact: GenerationArtifact) -> str:
+    payload = getattr(artifact, "payload_json", None)
+    payload = payload if isinstance(payload, dict) else {}
+    if (artifact.artifact_type not in FINAL_VIDEO_ARTIFACT_TYPES or payload.get("reference_mode") is True
+            or payload.get("discipline_narrative_mode") == empty_chair.MODE):
+        return str(artifact.label or "4K")
+    variant = _publication_artifact_variant(artifact)
+    return f"{PUBLICATION_VIDEO_VARIANT_LABELS.get(variant, variant)} · {artifact.label}"
+
+
 def _publication_video_source_choices(run: GenerationRun) -> dict[str, tuple[tuple[str, str], ...]]:
     choices: dict[str, list[tuple[str, str]]] = {"ru": [], "en": []}
     for artifact in _publication_all_final_artifacts(run):
@@ -2995,13 +3027,7 @@ def _publication_video_source_choices(run: GenerationRun) -> dict[str, tuple[tup
         if language not in choices or not _publication_artifact_video_payload(artifact):
             continue
         created = artifact.created_at.strftime("%Y-%m-%d %H:%M:%S") if artifact.created_at else "unknown time"
-        payload = artifact.payload_json if isinstance(artifact.payload_json, dict) else {}
-        if payload.get("reference_mode") is True:
-            label = str(artifact.label or "4K")
-        else:
-            variant = str(artifact.artifact_type or "").removeprefix("final_")
-            variant_label = PUBLICATION_VIDEO_VARIANT_LABELS.get(variant, variant)
-            label = f"{variant_label} · {artifact.label}"
+        label = _publication_artifact_source_label(artifact)
         choices[language].append((f"artifact:{artifact.id}", f"{created} · {label}"))
     return {language: tuple(rows) for language, rows in choices.items()}
 
@@ -3011,8 +3037,10 @@ def _publication_video_source_initials(
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     preferred_label = PUBLICATION_VIDEO_VARIANT_LABELS[DEFAULT_PUBLICATION_VIDEO_VARIANT].lower()
+    chair_subtitles = empty_chair.FINAL_VARIANT_LABELS["subtitled_music"].casefold()
     for language, rows in choices.items():
-        selected = next((value for value, label in rows if preferred_label in label.lower()), None)
+        selected = next((value for value, label in rows
+                         if preferred_label in label.casefold() or chair_subtitles in label.casefold()), None)
         out[f"video_source_{language}"] = selected or (rows[0][0] if rows else "upload")
     return out
 
@@ -3072,6 +3100,16 @@ def _latest_chat_session_for_run(run: GenerationRun) -> tuple[ChatSession | None
         cached = (row, session)
         run._admin_latest_chat_session_cache = cached
     return cached
+
+
+def _is_empty_chair_run(run: GenerationRun) -> bool:
+    try:
+        _chat, session = _latest_chat_session_for_run(run)
+        return session.get("discipline_narrative_mode") == empty_chair.MODE or GenerationArtifact.objects.filter(
+            run_id=run.id, artifact_type=empty_chair.MASTER_ARTIFACT,
+        ).exists()
+    except Exception:
+        return False
 
 
 def _publication_copy_from_latest_jobs(run: GenerationRun) -> dict[str, str]:
@@ -3375,22 +3413,11 @@ def _project_slug_for_publication_run(run: GenerationRun) -> str | None:
 
 def _publication_post_production_from_final_artifacts(run: GenerationRun) -> dict[str, Any]:
     renders: dict[str, dict[str, dict[str, str]]] = {}
-    for artifact in _final_artifacts_for_run(run.id):
+    for artifact in _publication_all_final_artifacts(run):
         language = str(artifact.language or "").strip().lower()
-        variant = str(artifact.artifact_type or "").removeprefix("final_")
-        if not language or variant not in PUBLICATION_VIDEO_VARIANT_LABELS:
-            continue
-        raw = str(artifact.uri or "").strip()
-        payload: dict[str, str] = {}
-        if raw.startswith("file://"):
-            parsed = urlparse(raw)
-            payload["video_path"] = unquote(parsed.path)
-        elif raw and Path(raw).exists():
-            payload["video_path"] = raw
-        elif raw.startswith(("http://", "https://")):
-            payload["video_url"] = raw
-        if payload:
-            renders.setdefault(language, {})[variant] = payload
+        payload = _publication_artifact_video_payload(artifact)
+        if language in {"ru", "en"} and payload:
+            renders.setdefault(language, {}).setdefault(_publication_artifact_variant(artifact), payload)
     return {"renders_by_language": renders}
 
 
@@ -3552,7 +3579,7 @@ def _publication_queue_form_html(
 def _publication_prep_panel(run: GenerationRun) -> str:
     copy_payload = _publication_copy_from_run(run)
     targets = build_publication_targets(copy_payload)
-    artifacts = _final_artifacts_for_run(run.id)
+    artifacts = _publication_all_final_artifacts(run)
     try:
         recent_jobs = PublicationJob.objects.order_by("-created_at")[:100]
         jobs = [
@@ -3564,7 +3591,7 @@ def _publication_prep_panel(run: GenerationRun) -> str:
     parts = ['<div class="cf-publication-prep">']
     parts.append(
         format_html(
-            '<p style="margin:0 0 12px;"><a class="button" href="{}">Queue publications / publish or upload video</a></p>',
+            '<p style="margin:0 0 12px;"><a class="button" href="{}" title="Queue publications">Заливка видео</a></p>',
             reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk]),
         )
     )
@@ -3983,6 +4010,8 @@ def _artifact_video_preview(artifact: GenerationArtifact) -> str:
 
 
 def _final_videos_panel(run: GenerationRun) -> str:
+    chair = _is_empty_chair_run(run)
+    variant_labels = empty_chair.FINAL_VARIANT_LABELS if chair else FINAL_VIDEO_VARIANT_LABELS
     artifacts = _final_artifacts_for_run(run.id)
     artifact_by_key = {
         (
@@ -3991,22 +4020,23 @@ def _final_videos_panel(run: GenerationRun) -> str:
         ): artifact
         for artifact in artifacts
     }
-    statuses = _latest_final_build_statuses(run.id)
+    statuses = {} if chair else _latest_final_build_statuses(run.id)
     languages = _final_target_languages_for_run(run, artifacts, statuses)
     parts = ['<div class="cf-final-videos">']
-    try:
-        _chat_session, session, production = _run_session_for_admin_display(run)
-        parts.append(_title_color_status_html(session, production, run=run))
-    except Exception:
-        pass
-    parts.append(
-        format_html(
-            '<p style="margin:0 0 12px;"><a class="button" href="{}">Rebuild all final videos</a> '
-            '<a href="{}" style="margin-left:8px;">open all final builds</a></p>',
-            reverse("admin:pipeline_admin_generationrun_build_final", args=[run.pk]),
-            _final_artifact_changelist_url(run.id),
+    if not chair:
+        try:
+            _chat_session, session, production = _run_session_for_admin_display(run)
+            parts.append(_title_color_status_html(session, production, run=run))
+        except Exception:
+            pass
+        parts.append(
+            format_html(
+                '<p style="margin:0 0 12px;"><a class="button" href="{}">Rebuild all final videos</a> '
+                '<a href="{}" style="margin-left:8px;">open all final builds</a></p>',
+                reverse("admin:pipeline_admin_generationrun_build_final", args=[run.pk]),
+                _final_artifact_changelist_url(run.id),
+            )
         )
-    )
     if not languages:
         parts.append(
             '<p style="margin:0;color:var(--body-quiet-color);">'
@@ -4026,7 +4056,7 @@ def _final_videos_panel(run: GenerationRun) -> str:
         "</tr></thead><tbody>"
     )
     for language in languages:
-        for variant, label in FINAL_VIDEO_VARIANT_LABELS.items():
+        for variant, label in variant_labels.items():
             artifact = artifact_by_key.get((language, variant))
             payload = artifact.payload_json if artifact is not None and isinstance(artifact.payload_json, dict) else {}
             size = f'{payload.get("width")}x{payload.get("height")}' if payload.get("width") and payload.get("height") else ""
@@ -4050,6 +4080,8 @@ def _final_videos_panel(run: GenerationRun) -> str:
                 )
             )
             status = statuses.get((language, variant), {})
+            if chair and artifact is not None:
+                status = {"status": "success"}
             state = str(status.get("status") or "idle")
             status_message = str(status.get("message") or "")
             updated_at = _final_build_updated_at(status)
@@ -4090,7 +4122,7 @@ def _final_videos_panel(run: GenerationRun) -> str:
                     '<div style="max-width:520px;margin-top:4px;color:#92400e;white-space:pre-wrap;">{}</div>',
                     "No recent heartbeat from final_build_worker. Rebuild is available.",
                 )
-            build_link = (
+            build_link = "" if chair else (
                 format_html(
                     '<span style="color:var(--body-quiet-color);">{}</span>',
                     "Queued; waiting for final_build_worker." if state == "pending" else "Build is running in final_build_worker; refresh for status.",
@@ -4132,7 +4164,8 @@ def _final_videos_panel(run: GenerationRun) -> str:
                 )
             )
     parts.append("</tbody></table>")
-    parts.append(_subtitle_sync_panel(run, languages))
+    if not chair:
+        parts.append(_subtitle_sync_panel(run, languages))
     parts.append("</div>")
     return mark_safe("".join(str(part) for part in parts))
 
@@ -4829,6 +4862,9 @@ class GenerationRunAdmin(admin.ModelAdmin):
         run = self.get_object(request, object_id)
         if run is None:
             raise Http404("Generation run not found.")
+        if _is_empty_chair_run(run):
+            return JsonResponse({"ok": False, "error": "Субтитры «Пустого стула» собираются из трёх реплик в боте."},
+                                status=409)
         artifacts = _final_artifacts_for_run(run.id)
         statuses = _latest_final_build_statuses(run.id)
         available_languages = set(_final_target_languages_for_run(run, artifacts, statuses))
@@ -4892,7 +4928,7 @@ class GenerationRunAdmin(admin.ModelAdmin):
                 f"{run}: no final video artifacts are available yet; descriptions can still be generated from the recipe.",
                 level=messages.WARNING,
             )
-        if has_publication_video and not all_final_artifacts_delivered(run.id):
+        if has_publication_video and not _is_empty_chair_run(run) and not all_final_artifacts_delivered(run.id):
             self.message_user(
                 request,
                 f"{run}: final videos are not confirmed delivered to Telegram yet; queueing from existing final artifacts is still available.",

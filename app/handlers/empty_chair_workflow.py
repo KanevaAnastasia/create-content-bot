@@ -250,11 +250,29 @@ async def finish_delivery(update, session, outputs):
     from .handlers_state_media import _start_reference_description_approval
 
     languages = session.get('target_languages') or ['ru']
-    if set(outputs) != set(languages) or not all(path.is_file() for path in outputs.values()):
-        raise ValueError('Не все финальные версии с субтитрами готовы.')
+    if set(outputs) != set(languages) or any(
+        set(builds) != set(empty_chair.FINAL_VARIANT_LABELS) or not all(path.is_file() for path in builds.values())
+        for builds in outputs.values()
+    ):
+        raise ValueError('Не все финальные версии готовы.')
     delivered = session.setdefault(DELIVERED_KEY, [])
     chat_id = update.effective_chat.id
-    for language, output in outputs.items():
+    for language, builds in outputs.items():
+        for variant, path in builds.items():
+            finished = variant == 'subtitled_music'
+            payload = {
+                'video_path': str(path), 'discipline_narrative_mode': empty_chair.MODE,
+                'width': 1080 if variant == 'clean' else empty_chair.FINAL_WIDTH,
+                'height': 1920 if variant == 'clean' else empty_chair.FINAL_HEIGHT,
+            }
+            if finished:
+                payload.update(subtitles_burned=True, subtitle_style=STORY_WORD_SYNC_STYLE_VERSION)
+            if not persist_generation_artifact(
+                session, artifact_type=f'final_{variant}', label=empty_chair.FINAL_VARIANT_LABELS[variant],
+                uri=file_uri(path), language=language, mime_type='video/mp4', payload=payload,
+            ):
+                raise RuntimeError(f'Empty Chair {variant} could not be indexed')
+        output = builds['subtitled_music']
         if not persist_generation_artifact(
             session, artifact_type=empty_chair.MASTER_ARTIFACT, label='Пустой стул · 4K с субтитрами',
             uri=file_uri(output), scene_idx=0, language=language, mime_type='video/mp4',
@@ -287,9 +305,9 @@ async def _assemble(update, session, *, russian_voice=None):
                 voice.write_bytes(russian_voice)
             scene = session['production']['json_plan'][0]
             for language in languages:
-                output = empty_chair.OUTPUT / session['generation_run_id'] / f'final-{language}-4k-word-synced.mp4'
-                outputs[language] = output
-                if language in delivered and output.is_file():
+                builds = empty_chair.final_build_paths(empty_chair.OUTPUT / session['generation_run_id'], language)
+                outputs[language] = builds
+                if language in delivered and all(path.is_file() for path in builds.values()):
                     continue
                 candidate = resolve_latest_approved_scene_video_for_final_build(scene, language)
                 video = video_candidate_bytes(candidate)
@@ -311,14 +329,14 @@ async def _assemble(update, session, *, russian_voice=None):
                         f'Пример «Склейки {language.upper()}: 0.1–2.05, 2.4–4.12, 4.6–6.45».'
                     )
                     return
-                clean = temp / f'{language}-cut.mp4'
+                clean = builds['clean']
                 await asyncio.to_thread(
                     empty_chair.render_master, clip, source_voice, empty_chair.EFFECT, empty_chair.END_FRAME,
                     clean, phrase_spans=spans,
                 )
                 await asyncio.to_thread(
-                    empty_chair.render_delivery_master, clean, output, word_timings=timings,
-                    phrase_spans=spans, effect=empty_chair.EFFECT,
+                    empty_chair.render_delivery_master, clean, builds['subtitled_music'], word_timings=timings,
+                    phrase_spans=spans, effect=empty_chair.EFFECT, upscaled_output=builds['upscaled_4k'],
                 )
         await finish_delivery(update, session, outputs)
     except ValueError as exc:

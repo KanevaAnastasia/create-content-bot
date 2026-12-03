@@ -904,6 +904,95 @@ def test_final_video_panel_has_single_choice_controls_next_to_versions(monkeypat
     assert "<form" not in html
 
 
+def test_run_upload_accepts_final_masters_from_any_mode(tmp_path):
+    from django.db import connection
+    from django.urls import reverse
+
+    from app.empty_chair import MASTER_ARTIFACT
+    from app.post_production import STORY_WORD_SYNC_STYLE_VERSION
+
+    assert connection.vendor == "sqlite"
+    run_id = uuid.uuid4()
+    run = SimpleNamespace(id=run_id, pk=run_id)
+    with connection.cursor() as cursor:
+        cursor.execute("""CREATE TEMP TABLE generation_artifacts (
+            id char(32) PRIMARY KEY, run_id char(32), scene_id char(32), artifact_type text,
+            label text, uri text, language text, mime_type text, payload_json text, created_at datetime
+        )""")
+    try:
+        def artifact(kind, language, label, payload, *, mime="video/mp4", owner=run_id):
+            path = tmp_path / f"{label}.mp4"
+            path.write_bytes(b"video")
+            row = admin_module.GenerationArtifact.objects.create(
+                run_id=owner, artifact_type=kind, label=label, uri=path.as_uri(),
+                language=language, mime_type=mime, payload_json=payload,
+            )
+            return f"artifact:{row.id}", str(path)
+
+        ru = artifact(MASTER_ARTIFACT, "ru", "Близкие RU 4K", {"subtitle_style": STORY_WORD_SYNC_STYLE_VERSION})
+        en = artifact("new_mode_export", "en", "New mode EN 4K", {"publication_variant": "upscaled_4k"})
+        artifact(MASTER_ARTIFACT, "ru", "Old preview", {"subtitles_burned": True})
+        artifact("scene_video_candidate", "ru", "Raw scene", {})
+        artifact("document", "en", "Wrong media type", {"publication_variant": "clean"}, mime="application/pdf")
+        artifact("final_clean", "ru", "Different run", {}, owner=uuid.uuid4())
+
+        choices = admin_module._publication_video_source_choices(run)
+        assert [value for value, _ in choices["ru"]] == [ru[0]]
+        assert [value for value, _ in choices["en"]] == [en[0]]
+        assert admin_module._publication_post_production_has_video(
+            admin_module._publication_post_production_from_final_artifacts(run)
+        )
+        form = SimpleNamespace(cleaned_data={"target_keys": ["youtube:ru", "youtube:en"],
+                                             "video_source_ru": ru[0], "video_source_en": en[0]})
+        post, _, _, staging = upload_admin._post_production_and_covers(form, run=run)
+        assert post["renders_by_language"] == {
+            "ru": {"clean": {"video_path": ru[1]}}, "en": {"clean": {"video_path": en[1]}},
+        }
+        assert staging == []
+        picker = str(upload_admin._final_video_publish_chooser(run))
+        assert ru[0] in picker and en[0] in picker
+        assert reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk]) in picker
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("DROP TABLE temp.generation_artifacts")
+
+
+def test_run_without_a_final_video_still_has_visible_upload_link(monkeypatch):
+    from django.urls import reverse
+
+    run = SimpleNamespace(pk=uuid.uuid4())
+    monkeypatch.setattr(admin_module, "_publication_all_final_artifacts", lambda _run: [])
+
+    html = str(upload_admin._final_video_publish_chooser(run))
+
+    assert reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk]) in html
+    assert "Загрузить свой MP4" in html
+
+
+def test_empty_chair_build_panel_lists_three_saved_variants_without_title(monkeypatch):
+    from app.empty_chair import MODE
+
+    run_id = uuid.uuid4()
+    run = SimpleNamespace(id=run_id, pk=run_id)
+    rows = [SimpleNamespace(artifact_type=f"final_{variant}", language=lang, label=variant,
+                            payload_json={}, created_at=None)
+            for lang in ("ru", "en")
+            for variant in ("clean", "upscaled_4k", "subtitled_music", "titled_subtitled_music")]
+    monkeypatch.setattr(admin_module, "_latest_chat_session_for_run", lambda _run: (None, {"discipline_narrative_mode": MODE}))
+    monkeypatch.setattr(admin_module, "_final_artifacts_for_run", lambda _run: rows)
+    monkeypatch.setattr(admin_module, "_final_target_languages_for_run", lambda *_args: ["ru", "en"])
+    monkeypatch.setattr(admin_module, "_latest_final_build_statuses", lambda _id: {})
+    monkeypatch.setattr(admin_module, "_artifact_video_preview", lambda artifact: f"{artifact.language}:{artifact.label}")
+    monkeypatch.setattr(admin_module, "_generation_artifact_link", lambda *_args: "")
+    monkeypatch.setattr(admin_module, "_artifact_finder_link", lambda *_args: "")
+
+    html = str(upload_admin._original_final_videos_panel(run))
+
+    assert "ru:clean" in html and "en:upscaled_4k" in html and "en:subtitled_music" in html
+    assert "titled_subtitled_music" not in html
+    assert "Rebuild all final videos" not in html
+
+
 def test_standalone_upload_page_is_available_from_admin(monkeypatch) -> None:
     monkeypatch.setattr(
         admin_module,

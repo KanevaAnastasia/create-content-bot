@@ -13,7 +13,7 @@ from django.http import Http404, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.html import escape
+from django.utils.html import escape, format_html
 from django.utils.safestring import mark_safe
 
 from app.db import SessionLocal
@@ -866,7 +866,7 @@ def generation_upload_view(self, request, object_id):
             "Финальные версии ещё не найдены, но можно загрузить свой MP4.",
             level=messages.WARNING,
         )
-    elif not legacy.all_final_artifacts_delivered(run.id):
+    elif not legacy._is_empty_chair_run(run) and not legacy.all_final_artifacts_delivered(run.id):
         self.message_user(
             request,
             "Финальные видео ещё не подтверждены в Telegram; существующие файлы всё равно доступны.",
@@ -1026,8 +1026,9 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
         if language not in by_language or not legacy._publication_artifact_video_payload(artifact):
             continue
         by_language[language].append(artifact)
+    action = reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk])
     if not any(by_language.values()):
-        return ""
+        return format_html('<p><a class="button" href="{}">Загрузить свой MP4</a></p>', action)
 
     sections: list[str] = []
     for language, title in (("ru", "Русская версия"), ("en", "English version")):
@@ -1040,8 +1041,7 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
         for artifact in by_language[language]:
             value = f"artifact:{artifact.id}"
             created = artifact.created_at.strftime("%Y-%m-%d %H:%M:%S") if artifact.created_at else ""
-            variant = str(artifact.artifact_type or "").removeprefix("final_")
-            variant_label = legacy.PUBLICATION_VIDEO_VARIANT_LABELS.get(variant, variant)
+            source_label = legacy._publication_artifact_source_label(artifact)
             preview = legacy._artifact_video_preview(artifact)
             open_link = legacy._generation_artifact_link(artifact, "Открыть файл")
             cards.append(
@@ -1049,7 +1049,7 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
                 f'<label class="cf-publish-artifact-choice"><input type="radio" '
                 f'name="cf_publish_source_{language}" value="{escape(value)}">'
                 '<span><strong>Использовать эту версию</strong><br>'
-                f'<span class="cf-publish-meta">{escape(variant_label)} · {escape(str(artifact.label or ""))}'
+                f'<span class="cf-publish-meta">{escape(source_label)}'
                 f'{" · " + escape(created) if created else ""}</span></span></label>'
                 f'<div class="cf-publish-preview">{preview}</div>'
                 f'<div class="cf-publish-open">{open_link}</div>'
@@ -1060,7 +1060,6 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
             + "".join(cards)
             + "</section>"
         )
-    action = reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk])
     return mark_safe(
         '<style>'
         '.cf-final-publish-picker{margin:0 0 18px;padding:18px;border:1px solid var(--border-color);border-radius:14px;'

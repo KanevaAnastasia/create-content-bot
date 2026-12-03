@@ -242,12 +242,14 @@ def test_4k_master_uses_shared_upscaler_and_word_subtitle_renderer(tmp_path, mon
     monkeypatch.setattr(post_production, '_upscale_master_to_4k', upscale)
     monkeypatch.setattr(post_production, '_render_subtitled_music_master', render)
     output = tmp_path / 'final.mp4'
+    upscaled = tmp_path / 'upscaled.mp4'
     empty_chair.render_delivery_master(
         tmp_path / 'source.mp4', output,
         word_timings=[[('Мо…', .3, .5)], [('Про…', 2.3, 2.5)], [('Да…', 4.3, 4.5)]],
-        phrase_spans=[(0, .5), (2, 2.5), (4, 4.5)], effect=empty_chair.EFFECT,
+        phrase_spans=[(0, .5), (2, 2.5), (4, 4.5)], effect=empty_chair.EFFECT, upscaled_output=upscaled,
     )
     assert output.read_bytes() == b'upscaled and subtitled'
+    assert upscaled.read_bytes() == b'upscaled'
 
 
 def test_delivered_4k_masters_open_description_approval_without_finishing_run(monkeypatch, tmp_path):
@@ -262,17 +264,22 @@ def test_delivered_4k_masters_open_description_approval_without_finishing_run(mo
                         lambda session, **artifact: persisted.append(artifact) or 'artifact')
     session = {'state': empty_chair.AUDIO_STATE, 'target_languages': ['ru', 'en']}
     update = SimpleNamespace(effective_chat=SimpleNamespace(id=1), message=SimpleNamespace(reply_document=AsyncMock()))
-    outputs = {lang: tmp_path / f'{lang}.mp4' for lang in ('ru', 'en')}
-    for output in outputs.values():
-        output.write_bytes(b'video')
+    outputs = {lang: empty_chair.final_build_paths(tmp_path, lang) for lang in ('ru', 'en')}
+    for builds in outputs.values():
+        for output in builds.values():
+            output.write_bytes(b'video')
 
     asyncio.run(empty_chair_workflow.finish_delivery(update, session, outputs))
 
     start_approval.assert_awaited_once_with(update, session)
     assert update.message.reply_document.await_count == 2
     assert session[empty_chair_workflow.DELIVERED_KEY] == ['ru', 'en']
-    assert [a['language'] for a in persisted] == ['ru', 'en']
-    assert all(a['payload']['subtitles_burned'] and a['payload']['height'] == 3840 for a in persisted)
+    assert {(a['language'], a['artifact_type']) for a in persisted} == {
+        (lang, kind) for lang in ('ru', 'en') for kind in
+        ('final_clean', 'final_upscaled_4k', 'final_subtitled_music', empty_chair.MASTER_ARTIFACT)
+    }
+    assert all(a['payload']['subtitles_burned'] and a['payload']['height'] == 3840
+               for a in persisted if a['artifact_type'] == empty_chair.MASTER_ARTIFACT)
 
 
 def test_descriptions_get_the_empty_chair_format_and_both_approved_scripts(monkeypatch):

@@ -24,6 +24,11 @@ VEO_DURATION = 8
 FPS = 24
 FINAL_WIDTH = 2160
 FINAL_HEIGHT = 3840
+FINAL_VARIANT_LABELS = {
+    'clean': 'Чистый монтаж',
+    'upscaled_4k': '4K',
+    'subtitled_music': '4K с субтитрами по словам',
+}
 WordTiming = tuple[str, float, float]
 
 
@@ -32,6 +37,14 @@ def dialogue_lines(script: str) -> list[str]:
     if len(lines) != 3:
         raise ValueError('Пришлите ровно три реплики Васи, каждую с новой строки.')
     return lines
+
+
+def final_build_paths(directory: Path, language: str) -> dict[str, Path]:
+    return {
+        'clean': directory / f'final-{language}-clean.mp4',
+        'upscaled_4k': directory / f'final-{language}-4k.mp4',
+        'subtitled_music': directory / f'final-{language}-4k-word-synced.mp4',
+    }
 
 
 def initialize(session: dict, script: str = '') -> None:
@@ -209,7 +222,7 @@ def subtitle_cues(
 
 def render_delivery_master(
     source: Path, output: Path, *, word_timings: list[list[WordTiming]],
-    phrase_spans: list[tuple[float, float]], effect: Path,
+    phrase_spans: list[tuple[float, float]], effect: Path, upscaled_output: Path | None = None,
 ) -> None:
     from .post_production import (
         _media_duration, _render_subtitled_music_master, _resolve_ffmpeg, _upscale_master_to_4k,
@@ -231,6 +244,8 @@ def render_delivery_master(
                               target_width=FINAL_WIDTH, target_height=FINAL_HEIGHT)
         _render_subtitled_music_master(ffmpeg=ffmpeg, clean_path=upscaled, subtitles_path=subtitles,
                                        music_path=None, music_volume=0.0, dest_path=master)
+        if upscaled_output is not None:
+            upscaled.replace(upscaled_output)
         master.replace(output)
 
 
