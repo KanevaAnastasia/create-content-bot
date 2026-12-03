@@ -5,6 +5,7 @@ from textwrap import shorten
 
 from .camera_moves import CAMERA_MOVES, CameraMove
 from .generation_modes import SYNTAX_PROVIDER_KLING, is_story_generation, syntax_provider_for_scene_generation
+from .grandma_video_prompt import is_compact_grandma_video_prompt
 
 CAMERA_PRESET_IDS = ", ".join(CAMERA_MOVES)
 
@@ -146,7 +147,12 @@ def strip_camera_move_for_composition(scene: dict, prompt: str) -> str:
 
 
 def prefix_camera_move(scene: dict, prompt: str, *, allow_planned: bool = True) -> str:
-    move = effective_camera_move(scene) if allow_planned else selected_camera_move(scene)
+    # Compact production prompts already express the planned camera in one line.
+    move = (
+        effective_camera_move(scene)
+        if allow_planned and not is_compact_grandma_video_prompt(prompt)
+        else selected_camera_move(scene)
+    )
     if not move or not prompt.strip():
         return prompt
     clean = strip_camera_move_for_composition(scene, prompt)

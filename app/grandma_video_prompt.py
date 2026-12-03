@@ -1,0 +1,34 @@
+"""Short video prompts for single-speaker Grandma Kitchen recipe shots."""
+
+import re
+
+from .multilingual import language_name
+
+
+_MOTION_FORMAT = re.compile(r"Action:[ \t]*(?P<action>[^\r\n]+)\r?\nCamera:[ \t]*(?P<camera>[^\r\n]+)")
+_VOICE_PREFIX = "Voice: same warm elderly Grandma,"
+
+
+def build_compact_grandma_video_prompt(motion: str, speech: str, language: str) -> str | None:
+    match = _MOTION_FORMAT.fullmatch(motion.strip())
+    if not match or not speech.strip():
+        return None
+    action, camera = (part.strip() for part in match.groups())
+    if not action or not camera or len(action) > 750 or len(camera) > 220:
+        return None
+    voice = f"{_VOICE_PREFIX} neutral {language_name(language)}, natural pace and accurate lip sync."
+    return "\n".join((
+        f"lang:{language}", action, f"Camera: {camera}",
+        "Keep the start-frame cartoon cast and set. No captions or music.",
+        voice, f"CHARACTERS SPEAKS: {speech.strip()}",
+    ))
+
+
+def is_compact_grandma_video_prompt(prompt: str) -> bool:
+    lines = prompt.strip().splitlines()
+    return (
+        len(lines) >= 5
+        and any(line.startswith("Camera: ") for line in lines)
+        and lines[-2].startswith(_VOICE_PREFIX)
+        and lines[-1].startswith("CHARACTERS SPEAKS: ")
+    )

@@ -76,6 +76,7 @@ from .grandma_scene_contract import (
     SINGLE_TAKE_MOTION_RULE, SINGLE_TAKE_RULE, append_episode_prop_locks, lock_episode_props, single_take_rule,
 )
 from .scene_plan_revision import exclusive_scene_number, preserve_other_scenes
+from .grandma_video_prompt import build_compact_grandma_video_prompt
 
 logger = logging.getLogger("bot")
 
@@ -924,6 +925,24 @@ def _finalize_scene_video_prompt(video_prompt_en: str, scene: dict[str, Any], *,
     vp = append_prompt_timing_hints(vp, None, duration_sec=0.0)
     vp = _ensure_scene_video_prompt_invariants(vp, scene, target_language=target_language)
     return _sanitize_video_prompt_language_references(append_veo3_video_framing_constraints(vp, scene), target_language)
+
+
+def _production_video_prompts(scene: dict[str, Any], raw_prompt: str, *, compact_motion: str = "") -> dict[str, str]:
+    prompts = {}
+    for language, speech in scene["speech_by_lang"].items():
+        dialogue = scene["dialogue_by_lang"].get(language)
+        compact = build_compact_grandma_video_prompt(compact_motion, speech, language) if not dialogue else None
+        if compact:
+            prompts[language] = compact
+            continue
+        prompt = _replace_characters_speaks(
+            _finalize_scene_video_prompt(raw_prompt, scene, target_language=language), speech,
+        )
+        prompt = append_prompt_timing_hints(
+            prompt, scene["speech_plan_by_lang"].get(language), duration_sec=float(scene.get("duration_sec") or 0.0),
+        )
+        prompts[language] = _append_dialogue_video_prompt_metadata(prompt, dialogue, language, scene=scene)
+    return prompts
 
 
 def _replace_characters_speaks(video_prompt: str, speech_text: str) -> str:
@@ -3372,6 +3391,26 @@ async def generate_full_production(
         comment = GRANDMA_PRODUCTION_RULES + comment
         scenes = lock_episode_props(scenes)
     single_take_scenes = [scene for scene in scenes if scene.get("single_take")]
+    compact_video_scenes: set[int] = set()
+    if mode == GENERATION_MODE_NORMAL and not feedback and not sponsored_content and _is_grandma_cat_cooking_project_scope():
+        compact_video_scenes = {
+            index for index, scene in enumerate(scenes, 1)
+            if scene.get("single_take") and str(scene.get("model") or "veo3_fast").lower().startswith("veo3")
+            and str(scene.get("text") or "").strip()
+            and scene.get("dialogue_mode") != "multi" and _scene_voice_speakers(scene) <= {"grandma"}
+        }
+    compact_video_instruction = ""
+    if compact_video_scenes:
+        scene_numbers = ", ".join(str(index) for index in sorted(compact_video_scenes))
+        compact_video_instruction = (
+            f"\nUse the short Action and Camera format for video_prompt_en in scenes {scene_numbers}. "
+            "For those scenes this replaces the long video prompt formatting, voice, duration, and framing blocks above. "
+            "Return two lines: 'Action: ' followed by two or three sentences in English describing what moves, in order, "
+            "including the relevant foreground action, reactions and any important timing relative to speech; then 'Camera: ' "
+            "followed by one sentence in English with the approved framing and movement. Describe the approved motion even "
+            "when a camera preset is selected in the plan. Follow the supplied frames for the cartoon cast and set, keep the "
+            "cooking operation physically grounded, and leave the dialogue and voice instructions to the renderer.\n"
+        )
     production_framing_rule = (
         SINGLE_TAKE_MOTION_RULE
         if any(single_take_rule(scene) == SINGLE_TAKE_MOTION_RULE for scene in single_take_scenes)
@@ -3574,6 +3613,7 @@ async def generate_full_production(
             "final scene must deliver the visual payoff. If sponsored_content is true, integrate the brand naturally "
             "inside the cooking story, not as an ad break.\n"
             "If a scene contains romantic_drama_beat, video_prompt_en must show that beat as visible background action for that exact scene.\n"
+            + compact_video_instruction
             + (f"MANDATORY GENERATION COMMENT FROM QUEUE/USER:\n{comment}\n" if comment else "")
             + (f"DISH VISUAL BRIEF:\n{dish_brief}\n" if dish_brief else "")
             + "\n"
@@ -3664,22 +3704,10 @@ async def generate_full_production(
             scene_out["speech_plan_by_lang"] = speech_plan_by_lang
             scene_out["speech_cues_by_lang"] = speech_cues_by_lang
             scene_out["speech_budget_by_lang"] = _speech_budget_by_lang(speech_by_lang, scene_out.get("duration_sec"))
-            scene_out["video_prompt_by_lang"] = {
-                lang: _append_dialogue_video_prompt_metadata(
-                    append_prompt_timing_hints(
-                        _replace_characters_speaks(
-                            _finalize_scene_video_prompt(raw_video_prompt, scene_out, target_language=lang),
-                            speech,
-                        ),
-                        speech_plan_by_lang.get(lang),
-                        duration_sec=float(scene_out.get("duration_sec") or 0.0),
-                    ),
-                    dialogue_by_lang.get(lang) if isinstance(dialogue_by_lang, dict) else None,
-                    lang,
-                    scene=scene_out,
-                )
-                for lang, speech in speech_by_lang.items()
-            }
+            scene_out["video_prompt_by_lang"] = _production_video_prompts(
+                scene_out, raw_video_prompt,
+                compact_motion=p["video_prompt_en"] if scene_index in compact_video_scenes else "",
+            )
             scene_out["video_results_by_lang"] = {}
             scene_out["video_approvals_by_lang"] = {lang: False for lang in speech_by_lang}
             scene_out["video_prompt"] = (
@@ -3839,6 +3867,7 @@ async def generate_full_production(
         "final scene must deliver the visual payoff. If sponsored_content is true, integrate the brand naturally "
         "inside the cooking story, not as an ad break.\n"
         "If a scene contains romantic_drama_beat, both start_frame_prompt_ru and video_prompt_en must show that beat as visible background action for that exact scene.\n"
+        + compact_video_instruction
         + (f"MANDATORY GENERATION COMMENT FROM QUEUE/USER:\n{comment}\n" if comment else "")
         + (f"DISH VISUAL BRIEF:\n{dish_brief}\n" if dish_brief else "")
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -3937,22 +3966,10 @@ async def generate_full_production(
         scene_out["speech_plan_by_lang"] = speech_plan_by_lang
         scene_out["speech_cues_by_lang"] = speech_cues_by_lang
         scene_out["speech_budget_by_lang"] = _speech_budget_by_lang(speech_by_lang, scene_out.get("duration_sec"))
-        scene_out["video_prompt_by_lang"] = {
-            lang: _append_dialogue_video_prompt_metadata(
-                append_prompt_timing_hints(
-                    _replace_characters_speaks(
-                        _finalize_scene_video_prompt(raw_video_prompt, scene_out, target_language=lang),
-                        speech,
-                    ),
-                    speech_plan_by_lang.get(lang),
-                    duration_sec=float(scene_out.get("duration_sec") or 0.0),
-                ),
-                dialogue_by_lang.get(lang) if isinstance(dialogue_by_lang, dict) else None,
-                lang,
-                scene=scene_out,
-            )
-            for lang, speech in speech_by_lang.items()
-        }
+        scene_out["video_prompt_by_lang"] = _production_video_prompts(
+            scene_out, raw_video_prompt,
+            compact_motion=p["video_prompt_en"] if scene_index in compact_video_scenes else "",
+        )
         scene_out["video_results_by_lang"] = {}
         scene_out["video_approvals_by_lang"] = {lang: False for lang in speech_by_lang}
         scene_out["video_prompt"] = (

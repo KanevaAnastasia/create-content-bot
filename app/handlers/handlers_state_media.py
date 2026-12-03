@@ -32,6 +32,7 @@ from ..dish_visuals import (
     build_dish_visual_brief,
     strip_appended_dish_visual_brief,
 )
+from ..grandma_video_prompt import is_compact_grandma_video_prompt
 from ..generation_modes import (
     SYNTAX_PROVIDER_VEO,
     SYNTAX_PROVIDER_KLING,
@@ -5463,7 +5464,7 @@ _VIDEO_PROMPT_ASPECT_SENTENCE_RE = re.compile(
 def _force_video_prompt_aspect_ratio(prompt: str, aspect_ratio: str) -> str:
     target = _normalize_scene_aspect_ratio_value(aspect_ratio) or "9:16"
     text = str(prompt or "").strip()
-    if not text:
+    if not text or is_compact_grandma_video_prompt(text):
         return text
     text = _VIDEO_PROMPT_ASPECT_SENTENCE_RE.sub(" ", text)
     text = re.sub(r"\s+", " ", text).strip(" \n\t.;")
@@ -5703,6 +5704,9 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
     Prompt edits (`ПРОМПТ`/`ФИДБЕК`) must not alter spoken phrase.
     """
     prompt = strip_camera_move_for_composition(scene, prompt)
+    if is_compact_grandma_video_prompt(prompt):
+        speech = _scene_speech_for_language(scene, language)
+        return prefix_camera_move(scene, _sync_scene_text_into_video_prompt(prompt, speech) if speech else prompt)
     if is_reference_generation(scene):
         # Older reference prompts have a trailing cooking/voice policy block.
         # Keep the authored shot and any explicit dialogue, including ambient audio.
@@ -8432,6 +8436,10 @@ def _boost_scene_prompt_delivery(prompt: str, language: str) -> str:
         return text
     if lang != "en" or _scene_prompt_has_fast_delivery_hint(text):
         return text
+    if is_compact_grandma_video_prompt(text):
+        lines = text.splitlines()
+        lines[-2] = lines[-2].replace("natural pace", "natural-fast spoken delivery")
+        return "\n".join(lines)
     hint = (
         " natural-fast spoken delivery; finish the spoken line slightly before the clip ends; "
         "keep articulation clear and avoid draggy pauses."

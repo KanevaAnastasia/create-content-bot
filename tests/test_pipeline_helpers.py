@@ -1451,6 +1451,58 @@ def test_generate_full_production_with_approved_frames_marks_end_frame_requested
     assert "Кот уже держит мант" in scene["end_frame_prompt"]
 
 
+@pytest.mark.parametrize("approved_frames", [None, [{"start_frame_prompt_ru": "Бабушка у плиты."}]])
+def test_grandma_single_take_production_sends_compact_video_prompts(monkeypatch, approved_frames):
+    from app.handlers.handlers_state_media import (
+        _boost_scene_prompt_delivery, _compose_locked_video_prompt, _force_video_prompt_aspect_ratio,
+    )
+    from app.syntax_telethon_fallback import _prepare_prompt_for_syntax
+
+    def fake_gemini(prompt, **kwargs):
+        assert "Use the short Action and Camera format" in prompt
+        return json.dumps({"prompts": [{
+            "start_frame_prompt_ru": "Бабушка у плиты.",
+            "end_frame_prompt_ru": "пусто",
+            "video_prompt_en": (
+                "Action: Grandma flips the fillet once with tongs. The cat raises a paw.\n"
+                "Camera: Hold the close side view with the pan and Grandma’s full face visible."
+            ),
+        }]})
+
+    async def translate(text, language):
+        assert language == "en"
+        return "See that crust?"
+
+    monkeypatch.setattr("app.pipeline._is_grandma_cat_cooking_project_scope", lambda: True)
+    monkeypatch.setattr("app.pipeline.gemini_generate_sync", fake_gemini)
+    monkeypatch.setattr("app.pipeline._translate_scene_text", translate)
+    scene = asyncio.run(generate_full_production([{
+        "scene": 1, "model": "veo3_fast", "duration_sec": 8, "single_take": True,
+        "characters": ["grandma", "cat"], "text": "Видишь, какая корочка?",
+        "camera_design": {"planned_move": "static", "foreground_motion": "Кот поднимает лапу."},
+        "performance_direction": "Сначала взгляд на щипцы.",
+    }], approved_frames, target_languages=["ru", "en"]))["json_plan"][0]
+
+    for language, phrase in {"ru": "Видишь, какая корочка?", "en": "See that crust?"}.items():
+        prompt = scene["video_prompt_by_lang"][language]
+        assert len(prompt) < 700
+        assert prompt.count("Camera:") == 1
+        assert "Approved camera movement:" not in prompt
+        assert prompt.count(phrase) == 1
+        assert "voice_lock_full" not in prompt and "speech_timing_plan" not in prompt
+        assert "Grandma flips the fillet once with tongs." in prompt
+        assert "No captions or music." in prompt
+        rebuilt = _force_video_prompt_aspect_ratio(_compose_locked_video_prompt(scene, language, prompt), "9:16")
+        assert rebuilt == prompt
+        sent, shortened = _prepare_prompt_for_syntax(rebuilt, max_len=2000)
+        assert shortened is False and sent.splitlines()[-1] == f"CHARACTERS SPEAKS: {phrase}"
+        if language == "en":
+            faster = _boost_scene_prompt_delivery(rebuilt, language)
+            assert "natural-fast spoken delivery" in faster.splitlines()[-2]
+            assert faster.splitlines()[-1] == f"CHARACTERS SPEAKS: {phrase}"
+            assert _force_video_prompt_aspect_ratio(faster, "9:16") == faster
+
+
 def test_generate_full_production_rejects_bad_approved_frames_count():
     scenes = [{"scene": 1}]
     with pytest.raises(RuntimeError, match="Approved frame prompts count mismatch"):
