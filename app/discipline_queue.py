@@ -134,14 +134,16 @@ def reconcile(chat_id):
                 ),
             ).order_by(GenerationArtifact.created_at.desc())).all()
             chair_masters = [a for a in artifacts if a.artifact_type == empty_chair.MASTER_ARTIFACT]
-            chair_languages = {a.language for a in chair_masters}
+            chair_languages = {a.language for a in chair_masters
+                               if (a.payload_json or {}).get('subtitles_burned') is True
+                               and (a.payload_json or {}).get('height') == empty_chair.FINAL_HEIGHT}
             chair_required = {
                 language for a in chair_masters
                 for language in ((a.payload_json or {}).get('required_languages') or ['ru'])
             }
-            chair_complete = (idea.mode == empty_chair.MODE and bool(chair_masters)
-                              and chair_required <= chair_languages)
             approved = any(a.artifact_type == 'publication_copy_approved' for a in artifacts)
+            chair_complete = (idea.mode == empty_chair.MODE and approved and bool(chair_masters)
+                              and chair_required <= chair_languages)
             builds = {}
             for artifact in artifacts:
                 payload = artifact.payload_json or {}
@@ -281,19 +283,33 @@ async def _show_story_start_menu(bot, chat_id, session):
 async def _show_empty_chair_step(bot, chat_id, session):
     from types import SimpleNamespace
     from .handlers import empty_chair_workflow as workflow
+    from .reference_generation import STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL
 
     step = {
         empty_chair.REVIEW_STATE: workflow.show_review,
         empty_chair.ENGLISH_STATE: workflow.show_english_review,
         empty_chair.AUDIO_STATE: workflow.ask_audio,
     }.get(session.get('state'))
-    if step is None:
-        return False
 
     async def reply_text(text, **kwargs):
         return await bot.send_message(chat_id, text, **kwargs)
 
-    await step(SimpleNamespace(reply_text=reply_text), session)
+    message = SimpleNamespace(reply_text=reply_text)
+    if step is not None:
+        await step(message, session)
+        return True
+    if (session.get('discipline_narrative_mode') != empty_chair.MODE
+            or session.get('state') != STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL):
+        return False
+    from .handlers.handlers_state_scene import _reference_description_markup
+    from .reference_publication_copy import COPY_KEY, send_copy
+
+    if session.get(COPY_KEY) and not session.get('reference_publication_copy_error'):
+        await send_copy(SimpleNamespace(message=message), session)
+        prompt = '«ОК» сохранит описания. Можно прислать «ФИДБЕК» или «ПЕРЕГЕНЕРИРОВАТЬ».'
+    else:
+        prompt = 'Чтобы получить описания, нажмите «ПЕРЕГЕНЕРИРОВАТЬ» или пришлите «ФИДБЕК».'
+    await reply_text(prompt, reply_markup=_reference_description_markup())
     return True
 
 

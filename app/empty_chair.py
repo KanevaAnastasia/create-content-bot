@@ -22,6 +22,8 @@ OUTPUT = ASSETS.parents[2] / 'artifacts' / 'empty-chair'
 EFFECT = OUTPUT / 'cut-effect.wav'
 VEO_DURATION = 8
 FPS = 24
+FINAL_WIDTH = 2160
+FINAL_HEIGHT = 3840
 
 
 def dialogue_lines(script: str) -> list[str]:
@@ -125,6 +127,77 @@ def phrase_cut_spans(
     return spans
 
 
+def _speech_frame_ranges(phrase_spans, limit=math.inf):
+    if len(phrase_spans) != 3:
+        raise ValueError('Для сборки нужны три интервала речи.')
+    ranges = []
+    previous_cut = 0.0
+    for start, cut in phrase_spans:
+        if not (0 <= start < cut <= limit + 0.5 / FPS):
+            raise ValueError('Интервал речи выходит за границы клипа или дорожки.')
+        if start < previous_cut:
+            raise ValueError('Интервалы речи не должны пересекаться.')
+        first = max(math.floor(start * FPS), ranges[-1][1] if ranges else 0)
+        last = round(cut * FPS)
+        if math.isfinite(limit):
+            last = min(last, math.floor(limit * FPS + 0.5))
+        if last <= first:
+            raise ValueError('Интервалы речи должны идти по порядку.')
+        ranges.append((first, last))
+        previous_cut = cut
+    return ranges
+
+
+def _chair_frames(effect_duration: float) -> int:
+    return math.ceil(max(1.5, effect_duration) * FPS)
+
+
+def subtitle_cues(script: str, phrase_spans: list[tuple[float, float]], effect_duration: float) -> list[dict]:
+    from .post_production import _balanced_subtitle_lines
+
+    cues = []
+    frame = 0
+    for line, (first, last) in zip(dialogue_lines(script), _speech_frame_ranges(phrase_spans), strict=True):
+        words = re.sub(r'[.!?…,;:]+$', '', line).split()
+        if words:
+            length = len(words[-1])
+            words[-1] = words[-1][:min(length - 1, math.ceil(length / 2))] + '…'
+        end = frame + last - first
+        # ASS rounds to centiseconds. Place the timestamps just ahead of the exact frame boundary.
+        cues.append({'start_sec': max(0, (frame - .25) / FPS), 'end_sec': (end - .25) / FPS,
+                     'text': '\n'.join(_balanced_subtitle_lines(words, max_line_chars=26))})
+        frame = end + _chair_frames(effect_duration)
+    return cues
+
+
+def render_delivery_master(
+    source: Path, output: Path, *, script: str, phrase_spans: list[tuple[float, float]], effect: Path,
+) -> None:
+    from .post_production import (
+        FFMPEG_UPSCALE_TIMEOUT_SEC, _media_duration, _resolve_ffmpeg, _run_ffmpeg,
+        _subtitle_filter, _write_burned_subtitle_ass,
+    )
+
+    ffmpeg = _resolve_ffmpeg()
+    duration = _media_duration(effect)
+    if not ffmpeg or not duration:
+        raise ValueError('Не удалось подготовить звук и инструменты для финального монтажа.')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        subtitles = Path(temp) / 'speech.ass'
+        master = Path(temp) / 'master.mp4'
+        _write_burned_subtitle_ass(subtitles, subtitle_cues(script, phrase_spans, duration),
+                                   video_width=FINAL_WIDTH, video_height=FINAL_HEIGHT)
+        filters = (f'scale={FINAL_WIDTH}:{FINAL_HEIGHT}:flags=lanczos,'
+                   f'unsharp=5:5:0.45:3:3:0.0,{_subtitle_filter(subtitles)}')
+        _run_ffmpeg([
+            ffmpeg, '-v', 'error', '-i', str(source), '-vf', filters, '-map', '0:v:0', '-map', '0:a:0',
+            '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-pix_fmt', 'yuv420p',
+            '-c:a', 'copy', '-movflags', '+faststart', str(master),
+        ], timeout=FFMPEG_UPSCALE_TIMEOUT_SEC, stage='empty_chair_4k_subtitles')
+        master.replace(output)
+
+
 def render_master(
     clip: Path, voice: Path | None, effect: Path, end_frame: Path, output: Path,
     *, phrase_spans: list[tuple[float, float]],
@@ -139,23 +212,8 @@ def render_master(
         raise RuntimeError('FFmpeg is required for Empty Chair assembly')
     if not voice_duration or not clip_duration or not effect_duration:
         raise ValueError('Не удалось прочитать видео или аудио.')
-    limit = min(clip_duration, voice_duration)
-    if len(phrase_spans) != 3:
-        raise ValueError('Для сборки нужны три интервала речи.')
-    ranges = []
-    previous_cut = 0.0
-    for start, cut in phrase_spans:
-        if not (0 <= start < cut <= limit + 0.5 / FPS):
-            raise ValueError('Интервал речи выходит за границы клипа или дорожки.')
-        if start < previous_cut:
-            raise ValueError('Интервалы речи не должны пересекаться.')
-        first = max(math.floor(start * FPS), ranges[-1][1] if ranges else 0)
-        last = min(round(cut * FPS), math.floor(limit * FPS + 0.5))
-        if last <= first:
-            raise ValueError('Интервалы речи должны идти по порядку.')
-        ranges.append((first, last))
-        previous_cut = cut
-    hold_frames = math.ceil(max(1.5, effect_duration) * FPS)
+    ranges = _speech_frame_ranges(phrase_spans, min(clip_duration, voice_duration))
+    hold_frames = _chair_frames(effect_duration)
     samples_per_frame = 48000 // FPS
     picture = ('scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,'
                'setsar=1,format=yuv420p')

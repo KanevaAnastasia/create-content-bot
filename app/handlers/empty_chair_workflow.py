@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 ENGLISH_BUTTON = 'Английское Veo'
 VEO_AUDIO_BUTTON = 'Собрать со звуком Veo'
-DELIVERED_KEY = 'empty_chair_delivered_languages'
+DELIVERED_KEY = 'empty_chair_delivered_4k_languages'
 CUTS_KEY = 'empty_chair_cuts_by_lang'
 AUDIO_HINT = (
     'В монтаже каждая из трёх реплик обрывается внутри слова, и сразу появляется пустой стул. '
@@ -231,13 +231,38 @@ async def handle_audio(update, session, audio: bytes | None):
     await ask_audio(update.message, session)
 
 
-async def _assemble(update, session, *, russian_voice=None):
+async def finish_delivery(update, session, outputs):
     from ..artifact_store import file_uri, persist_generation_artifact
-    from ..generation_store import mark_generation_run_ready
-    from ..scene_media_candidates import resolve_latest_approved_scene_video_for_final_build, video_candidate_bytes
     from ..session_store import save_session_if_possible
+    from .handlers_state_media import _safe_reply_video, _start_reference_description_approval
+
+    languages = session.get('target_languages') or ['ru']
+    if set(outputs) != set(languages) or not all(path.is_file() for path in outputs.values()):
+        raise ValueError('Не все финальные версии с субтитрами готовы.')
+    delivered = session.setdefault(DELIVERED_KEY, [])
+    chat_id = update.effective_chat.id
+    for language, output in outputs.items():
+        if not persist_generation_artifact(
+            session, artifact_type=empty_chair.MASTER_ARTIFACT, label='Пустой стул · 4K с субтитрами',
+            uri=file_uri(output), scene_idx=0, language=language, mime_type='video/mp4',
+            payload={'required_languages': languages, 'subtitles_burned': True,
+                     'width': empty_chair.FINAL_WIDTH, 'height': empty_chair.FINAL_HEIGHT},
+        ):
+            raise RuntimeError('Empty Chair master could not be indexed')
+        if language not in delivered:
+            with output.open('rb') as video:
+                await _safe_reply_video(
+                    update.message, video=video, caption=f'Пустой стул · {language.upper()} · 4K с субтитрами',
+                )
+            delivered.append(language)
+            save_session_if_possible(chat_id, session)
+    await _start_reference_description_approval(update, session)
+    save_session_if_possible(chat_id, session)
+
+
+async def _assemble(update, session, *, russian_voice=None):
+    from ..scene_media_candidates import resolve_latest_approved_scene_video_for_final_build, video_candidate_bytes
     from ..empty_chair_alignment import phrase_spans_for_media
-    from .handlers_state_media import _safe_reply_video
 
     languages = session.get('target_languages') or ['ru']
     delivered = session.setdefault(DELIVERED_KEY, [])
@@ -251,8 +276,7 @@ async def _assemble(update, session, *, russian_voice=None):
                 voice.write_bytes(russian_voice)
             scene = session['production']['json_plan'][0]
             for language in languages:
-                name = 'final.mp4' if language == 'ru' else 'final-en.mp4'
-                output = empty_chair.OUTPUT / session['generation_run_id'] / name
+                output = empty_chair.OUTPUT / session['generation_run_id'] / f'final-{language}-4k-subtitles.mp4'
                 outputs[language] = output
                 if language in delivered and output.is_file():
                     continue
@@ -264,11 +288,12 @@ async def _assemble(update, session, *, russian_voice=None):
                 clip.write_bytes(video)
                 source_voice = voice if language == 'ru' else None
                 spans = (session.get(CUTS_KEY) or {}).get(language) if source_voice is None else None
+                script_key = 'story_voiceover_text' if language == 'ru' else 'story_voiceover_text_en'
+                script = session[script_key]
                 if spans is None:
-                    script_key = 'story_voiceover_text' if language == 'ru' else 'story_voiceover_text_en'
                     try:
                         spans = await asyncio.to_thread(
-                            phrase_spans_for_media, source_voice or clip, language, session[script_key],
+                            phrase_spans_for_media, source_voice or clip, language, script,
                         )
                     except ValueError as exc:
                         await update.message.reply_text(
@@ -276,25 +301,16 @@ async def _assemble(update, session, *, russian_voice=None):
                             f'Пример «Склейки {language.upper()}: 0.1–2.05, 2.4–4.12, 4.6–6.45».'
                         )
                         return
+                clean = temp / f'{language}-cut.mp4'
                 await asyncio.to_thread(
                     empty_chair.render_master, clip, source_voice, empty_chair.EFFECT, empty_chair.END_FRAME,
-                    output, phrase_spans=spans,
+                    clean, phrase_spans=spans,
                 )
-        for language, output in outputs.items():
-            if language not in delivered:
-                await _safe_reply_video(
-                    update.message, video=output.read_bytes(), caption=f'Пустой стул · {language.upper()} · финал',
+                await asyncio.to_thread(
+                    empty_chair.render_delivery_master, clean, output, script=script,
+                    phrase_spans=spans, effect=empty_chair.EFFECT,
                 )
-                delivered.append(language)
-                save_session_if_possible(update.effective_chat.id, session)
-            if not persist_generation_artifact(
-                session, artifact_type=empty_chair.MASTER_ARTIFACT, label=empty_chair.LABEL,
-                uri=file_uri(output), scene_idx=0, language=language, mime_type='video/mp4',
-                payload={'required_languages': languages},
-            ):
-                raise RuntimeError('Empty Chair master could not be indexed')
-        session['state'] = ''
-        mark_generation_run_ready(session, status='ready_for_production')
+        await finish_delivery(update, session, outputs)
     except ValueError as exc:
         await update.message.reply_text(str(exc))
     except Exception:

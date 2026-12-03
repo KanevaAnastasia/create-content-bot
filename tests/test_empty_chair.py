@@ -201,3 +201,68 @@ def test_aligns_cuts_to_voiced_audio_even_if_a_word_timestamp_lands_in_a_pause()
     assert 1.08 <= _cut_on_speech(continuous, 0.1, 1.14, 1.4) < 1.21
     with pytest.raises(ValueError, match='обрыв'):
         _cut_on_speech(np.zeros_like(audio), 0.1, 0.8, 1.5)
+
+
+def test_subtitles_end_on_each_chair_cut_and_show_only_an_unfinished_word():
+    script = 'Да я ещё успею позвонить маме\nС детьми побуду, когда сдам проект\nА папу на рыбалку я обязатель…'
+    cues = empty_chair.subtitle_cues(script, [(0, 1.5), (2, 3.5), (4, 5.5)], 1.858)
+
+    assert len(cues) == 3
+    for cue, start, end in zip(cues, (0, 3.375, 6.75), (1.5, 4.875, 8.25), strict=True):
+        assert max(0, start - 1 / 24) <= cue['start_sec'] <= start
+        assert end - 1 / 24 < cue['end_sec'] < end
+        assert cue['text'].endswith('…')
+    assert 'маме' not in cues[0]['text']
+    assert 'проект' not in cues[1]['text']
+
+
+def test_delivered_4k_masters_open_description_approval_without_finishing_run(monkeypatch, tmp_path):
+    from app import artifact_store, session_store
+    from app.handlers import empty_chair_workflow, handlers_state_media
+
+    start_approval = AsyncMock()
+    monkeypatch.setattr(handlers_state_media, '_start_reference_description_approval', start_approval)
+    monkeypatch.setattr(handlers_state_media, '_safe_reply_video', AsyncMock())
+    monkeypatch.setattr(session_store, 'save_session_if_possible', lambda *args: None)
+    persisted = []
+    monkeypatch.setattr(artifact_store, 'persist_generation_artifact',
+                        lambda session, **artifact: persisted.append(artifact) or 'artifact')
+    session = {'state': empty_chair.AUDIO_STATE, 'target_languages': ['ru', 'en']}
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=1), message=SimpleNamespace())
+    outputs = {lang: tmp_path / f'{lang}.mp4' for lang in ('ru', 'en')}
+    for output in outputs.values():
+        output.write_bytes(b'video')
+
+    asyncio.run(empty_chair_workflow.finish_delivery(update, session, outputs))
+
+    start_approval.assert_awaited_once_with(update, session)
+    assert session[empty_chair_workflow.DELIVERED_KEY] == ['ru', 'en']
+    assert [a['language'] for a in persisted] == ['ru', 'en']
+    assert all(a['payload']['subtitles_burned'] and a['payload']['height'] == 3840 for a in persisted)
+
+
+def test_descriptions_get_the_empty_chair_format_and_both_approved_scripts(monkeypatch):
+    from app import reference_publication_copy as publication
+    from app.reference_generation import STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL
+
+    copy = {field: 'Я ещё успею…' for field in publication.FIELDS}
+
+    def generate(**options):
+        assert SCRIPT in options['video_prompt'] and EN_SCRIPT in options['video_prompt']
+        assert '«Я ещё успею»' in options['editorial_direction']
+        return copy
+
+    monkeypatch.setattr(publication, 'generate_copy', generate)
+    monkeypatch.setattr(publication, 'save_bot_publication_copy', lambda *args: 'draft')
+    send = AsyncMock()
+    monkeypatch.setattr(publication, 'send_copy', send)
+    session = {'discipline_narrative_mode': empty_chair.MODE, 'story_voiceover_text': SCRIPT,
+               'story_voiceover_text_en': EN_SCRIPT}
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+
+    asyncio.run(publication.prepare_copy(update, session))
+
+    assert session['state'] == STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL
+    assert session[publication.COPY_KEY]['copy'] == copy
+    assert session['reference_description_approved'] is False
+    send.assert_awaited_once_with(update, session)

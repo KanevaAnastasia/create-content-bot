@@ -6625,11 +6625,14 @@ async def _handle_reference_description_state(
 ) -> bool:
     low = str(text or "").strip().casefold()
     if low in {"ок", "ok", "approve", "утвердить"}:
-        if session.get("reference_publication_copy_error"):
+        from .. import empty_chair
+        from ..reference_publication_copy import COPY_KEY, save_bot_publication_copy
+
+        chair = session.get("discipline_narrative_mode") == empty_chair.MODE
+        pending = session.get(COPY_KEY)
+        if session.get("reference_publication_copy_error") or (chair and not pending):
             await update.message.reply_text("Новые описания не получены. Нажмите «ПЕРЕГЕНЕРИРОВАТЬ» или пришлите «ФИДБЕК».")
             return True
-        from ..reference_publication_copy import COPY_KEY, save_bot_publication_copy
-        pending = session.get(COPY_KEY)
         if pending:
             save_bot_publication_copy(session, pending, approved=True)
         session["reference_description_approved"] = True
@@ -6639,8 +6642,9 @@ async def _handle_reference_description_state(
         mark_generation_run_ready(session)
         await _reply_text_with_optional_markup(
             update,
-            "Режим «По референсу» завершён. Кадр, Veo-видео, вариант оригинального аудио, "
-            "выбранный вариант музыки и описания утверждены. Ничего не опубликовано.",
+            "Выпуск «Пустого стула» завершён. Описания утверждены и сохранены."
+            if chair else "Режим «По референсу» завершён. Кадр, Veo-видео, вариант оригинального аудио, "
+                          "выбранный вариант музыки и описания утверждены. Ничего не опубликовано.",
             reply_markup=first_step_menu_markup(),
         )
         return True

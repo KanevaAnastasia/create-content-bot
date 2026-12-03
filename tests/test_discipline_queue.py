@@ -51,12 +51,14 @@ def click(action, idea_id):
         callback_query=SimpleNamespace(data=f'dq:{action}:{idea_id}', from_user=SimpleNamespace(id=123), answer=AsyncMock()))
 
 
-@pytest.mark.parametrize('required, delivered, expected', [
-    (None, ['ru'], 'completed'),
-    (['ru', 'en'], ['ru'], 'paused'),
-    (['ru', 'en'], ['ru', 'en'], 'completed'),
+@pytest.mark.parametrize('required, delivered, approved, subtitled, expected', [
+    (None, ['ru'], True, True, 'completed'),
+    (['ru', 'en'], ['ru'], True, True, 'paused'),
+    (['ru', 'en'], ['ru', 'en'], True, True, 'completed'),
+    (['ru', 'en'], ['ru', 'en'], False, True, 'paused'),
+    (['ru', 'en'], ['ru', 'en'], True, False, 'paused'),
 ])
-def test_empty_chair_master_completes_a_detached_queue_card(db, required, delivered, expected):
+def test_empty_chair_master_completes_a_detached_queue_card(db, required, delivered, approved, subtitled, expected):
     import uuid
 
     from app import empty_chair
@@ -71,8 +73,11 @@ def test_empty_chair_master_completes_a_detached_queue_card(db, required, delive
             session.add(GenerationArtifact(
                 run_id=run_id, artifact_type=empty_chair.MASTER_ARTIFACT, label='Пустой стул',
                 uri=f'file:///test-{language}.mp4', language=language,
-                payload_json={'required_languages': required} if required else {},
+                payload_json={'required_languages': required, 'subtitles_burned': subtitled, 'height': 3840},
             ))
+        if approved:
+            session.add(GenerationArtifact(run_id=run_id, artifact_type='publication_copy_approved',
+                                           label='Описания', uri='db://test/approved'))
         session.commit()
 
     q.reconcile(123)

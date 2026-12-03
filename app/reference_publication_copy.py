@@ -6,6 +6,7 @@ from .llm_utils import gemini_generate_sync, extract_json_object, GEMINI_MODEL_P
 from .publication_copy_store import save_bot_publication_copy
 from .reference_generation import STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL
 from .writing_style import with_writing_style
+from . import empty_chair
 
 FIELDS = (
     'youtube_ru_title', 'youtube_ru_description', 'instagram_ru', 'vk_ru',
@@ -13,10 +14,17 @@ FIELDS = (
 )
 COPY_KEY = 'reference_publication_copy'
 FEEDBACK_KEY = 'reference_description_feedback'
+EMPTY_CHAIR_DIRECTION = (
+    'Для формата «Пустой стул» у каждого описания максимум одна короткая фраза от первого лица. '
+    'Начинай по-русски с «Я ещё успею», по-английски с естественного «I still have time» или «I’ll get around to it». '
+    'Выбери одно конкретное обещание из реплик. Оставь мысль незавершённой, поставь многоточие. '
+    'Заголовки тоже короткие. Не объясняй, что происходит в финале, и не добавляй мораль или призыв.'
+)
 
 
 def generate_copy(*, image_prompt: str, video_prompt: str, comment: str = '',
-                  feedback: str = '', current: dict | None = None, project: str = '') -> dict[str, str]:
+                  feedback: str = '', current: dict | None = None, project: str = '',
+                  editorial_direction: str = '') -> dict[str, str]:
     prompt = with_writing_style(
         'Напиши публикационные тексты к короткому ролику для разных платформ. '
         'Они должны заинтересовать зрителя и дать повод посмотреть ролик. '
@@ -40,6 +48,7 @@ def generate_copy(*, image_prompt: str, video_prompt: str, comment: str = '',
         'Не переносить персонажей или темы из других проектов. '
         'Верни строго JSON со строковыми непустыми значениями всех ключей: '
         + ', '.join(FIELDS)
+        + ('\n\nФОРМАТ ЭТОЙ СЕРИИ:\n' + editorial_direction if editorial_direction else '')
         + '\n\nПРОЕКТ: ' + project
         + '\nМАТЕРИАЛЫ РОЛИКА:\n' + json.dumps({
             'image_prompt': image_prompt, 'video_prompt': video_prompt, 'comment': comment,
@@ -65,18 +74,24 @@ async def prepare_copy(update, session: dict, *, feedback: str = '') -> None:
     scenes = (session.get('production') or {}).get('json_plan') or []
     scene = scenes[0] if scenes else {}
     old = session.get(COPY_KEY) or {}
+    source = str(scene.get('start_frame_prompt') or '')
+    video_prompt = str(scene.get('video_prompt') or '')
+    options = {}
+    if session.get('discipline_narrative_mode') == empty_chair.MODE:
+        source = str(session.get('story_voiceover_text') or scene.get('text') or '')
+        english = str(session.get('story_voiceover_text_en') or '')
+        video_prompt = '\n\n'.join(part for part in (source, english) if part)
+        options['editorial_direction'] = EMPTY_CHAIR_DIRECTION
     await update.message.reply_text('Готовлю описания для платформ на русском и английском.')
     result = await asyncio.to_thread(
-        generate_copy, image_prompt=str(scene.get('start_frame_prompt') or ''),
-        video_prompt=str(scene.get('video_prompt') or ''),
-        comment=str(session.get('reference_comment') or ''),
+        generate_copy, image_prompt=source, video_prompt=video_prompt, comment=str(session.get('reference_comment') or ''),
         feedback=str(session.get(FEEDBACK_KEY) or ''), current=old.get('copy') or {},
-        project=str(session.get('selected_project_key') or ''),
+        project=str(session.get('selected_project_key') or ''), **options,
     )
     pending = {
         'copy': result, 'origin': 'production_final',
         'project_slug': session.get('selected_project_key', ''),
-        'recipe': str(scene.get('start_frame_prompt') or ''),
+        'recipe': source,
         'last_feedback': session.get(FEEDBACK_KEY, ''),
         'copy_revision_id': old.get('copy_revision_id'),
     }
@@ -84,6 +99,13 @@ async def prepare_copy(update, session: dict, *, feedback: str = '') -> None:
     session['reference_publication_copy_error'] = False
     session[COPY_KEY] = pending
     session['reference_short_description'] = result['instagram_ru']
+    await send_copy(update, session)
+
+
+async def send_copy(update, session: dict) -> None:
     from .handlers.handlers_state_media import _social_copy_messages, _send_copyable_message
-    for title, body in _social_copy_messages(result):
-        await _send_copyable_message(update, title, body)
+
+    copy = session[COPY_KEY]['copy']
+    for title, body in _social_copy_messages(copy):
+        await _send_copyable_message(update, title, body,
+                                     preserve_punctuation=session.get('discipline_narrative_mode') == empty_chair.MODE)
