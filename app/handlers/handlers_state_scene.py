@@ -4681,6 +4681,7 @@ def _clear_scene_media_navigation_pending(session: dict, scene: dict | None = No
         "scene_phrase_input_pending",
         "scene_image_edit_pending",
         "scene_image_reference_pending",
+        "scene_character_picker",
         "scene_video_feedback_pending",
         "scene_video_speed_pending",
         "scene_prompt_input_pending",

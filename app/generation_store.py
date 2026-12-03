@@ -45,6 +45,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "continuation_source_video_candidate_id",
     "characters",
     "start_frame_characters",
+    "scene_start_character_additions",
     "dialogue_mode",
     "dialogue",
     "dialogue_by_lang",

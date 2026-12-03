@@ -79,8 +79,8 @@ flowchart RL
 
 | State | Required controls |
 | --- | --- |
-| `scene_media.start.prompt` | OK, approval mode, end-frame choice, prompt, feedback, restart |
-| `scene_media.start.image_approval` | OK, approval mode, prompt, edit, feedback, regenerate, optional end-frame/model choice |
+| `scene_media.start.prompt` | OK, approval mode, end-frame choice, prompt, add project character, feedback, restart |
+| `scene_media.start.image_approval` | OK, approval mode, prompt, add project character, edit, feedback, regenerate, optional end-frame/model choice |
 | `scene_media.end.prompt` | OK, approval mode, prompt, feedback, restart |
 | `scene_media.end.image_approval` | OK, approval mode, prompt, edit, feedback, regenerate, optional model choice |
 | `scene_media.video.prompt` | OK, approval mode, speed, prompt, feedback, phrase, frame restarts |
@@ -89,7 +89,9 @@ flowchart RL
 | `scene_media.image.model_choice` | retry strong, optional downgrade, navigation |
 | `scene_media.video.speech.*` | retry/wait, approve/edit, or keep/shorten/edit according to stage |
 | `scene_media.video.translation.*` | yes/no or feedback/phrase according to stage |
-| `scene_media.input.*` | keyboard removed while free-form text is expected |
+| `scene_media.input.start_prompt_input` | add project character while entering the start-frame prompt |
+| `scene_media.input.project_character` | current project's character names and close |
+| Other free-text inputs | keyboard removed while free-form text is expected |
 | `scene_media.video.policy_retry` | OK, prompt, format, feedback, optional start restart |
 | `scene_media.video.language_approval` | approve all/per language, speed, feedback, prompt/phrase/regenerate per language |
 | `scene_media.complete` | first-step menu |

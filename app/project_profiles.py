@@ -157,6 +157,23 @@ def project_story_characters(project_slug: str | None) -> tuple[list[dict[str, A
     return items, primary_id
 
 
+def project_frame_characters(project_slug: str) -> list[dict[str, Any]]:
+    characters, _ = project_story_characters(project_slug)
+    if project_slug != GRANDMA_KITCHEN_PROJECT_SLUG:
+        return characters
+
+    from .assets import ASSETS
+    from .character_catalog import CHARACTER_CATALOG
+
+    catalog_ids = {character["id"] for character in characters}
+    characters.extend(
+        {"id": key, "display_name": CHARACTER_CATALOG[key]["name"], "asset_uri": asset["base"]}
+        for key, asset in ASSETS["characters"].items()
+        if key in CHARACTER_CATALOG and key not in catalog_ids
+    )
+    return characters
+
+
 def resolve_project_id(project_slug: str | None) -> uuid.UUID | None:
     slug = str(project_slug or "").strip()
     if not slug:

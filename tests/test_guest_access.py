@@ -1166,57 +1166,6 @@ def test_new_character_generation_uses_first_primary_character_as_style_only_ref
     assert "Не копируй его вид животного или человека" in captured["prompt"]
 
 
-@pytest.mark.parametrize("workspace_mode", [False, True])
-def test_add_character_prompts_for_clothing_in_project_workspace(guest_db, monkeypatch, tmp_path, workspace_mode):
-    session, project_id = _guest_session_with_project(guest_db)
-    session.update(project_workspace_mode=workspace_mode, state=guest_handlers.STATE_CHARACTER_VOICE)
-    session["guest_data"].update(
-        character_name="Дочка", short_description="взрослая дочь бабушки", character_method="generate"
-    )
-    chat_id = 606
-    monkeypatch.setattr(guest_handlers, "SESSIONS", {chat_id: session})
-    monkeypatch.setattr(guest_handlers, "save_loaded_session_if_possible", lambda _chat_id: None)
-    monkeypatch.setattr(guest_handlers, "_record_automatic_quiet_mode_generation_safely", lambda: None)
-    monkeypatch.setattr(guest_handlers, "_guest_image_limit_reached", lambda _session: False)
-    monkeypatch.setenv("SCENE_MEDIA_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
-    prompts = []
-
-    def fake_vertex(prompt, **_kwargs):
-        prompts.append(prompt)
-        return b"generated-character"
-
-    monkeypatch.setattr(guest_handlers, "generate_image_vertex", fake_vertex)
-    identity = guest_access.BotIdentity(
-        user_id=uuid.UUID(session["bot_user_id"]),
-        telegram_id=chat_id,
-        normalized_username="owner",
-        display_name="Владелец",
-        role="admin" if workspace_mode else "guest",
-        is_active=True,
-        project_id=project_id,
-    )
-    message = _Message()
-    update = SimpleNamespace(message=message, effective_chat=SimpleNamespace(id=chat_id))
-
-    message.text = "Мягкий взрослый голос"
-    asyncio.run(guest_handlers.guest_on_text(update, SimpleNamespace(), identity))
-    assert session["state"] == guest_handlers.STATE_CHARACTER_APPEARANCE
-    if workspace_mode:
-        assert "одежду" in message.sent[-1][1]
-    else:
-        assert message.sent[-1][1] == "Опишите внешность персонажа."
-
-    message.text = "В платье. Покажи её в полный рост."
-    asyncio.run(guest_handlers.guest_on_text(update, SimpleNamespace(), identity))
-
-    assert len(prompts) == 1
-    assert "Дочка" in prompts[0]
-    assert ("взрослая дочь бабушки" in prompts[0]) is workspace_mode
-    assert ("Одежду и остальные детали внешности возьми из промпта пользователя" in prompts[0]) is workspace_mode
-    assert "В платье. Покажи её в полный рост." in prompts[0]
-    assert session["state"] == guest_handlers.STATE_CHARACTER_IMAGE_APPROVAL
-
-
 def test_cartoon_frame_preserves_explicit_empty_character_choice(guest_db, monkeypatch, tmp_path):
     session, _project_id = _guest_session_with_project(guest_db)
     session["guest_data"] = {

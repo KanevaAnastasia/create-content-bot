@@ -63,6 +63,7 @@ _CHAT_SESSION_CACHE_KEYS = {
     "image_scene_index",
     "scene_media_substep",
     "scene_camera_move_picker",
+    "scene_character_picker",
     "scene_media_language_index",
     "target_languages",
     "overlay_title",

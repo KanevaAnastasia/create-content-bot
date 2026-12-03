@@ -59,6 +59,8 @@ SCENE_MEDIA_CONTINUE_PREVIOUS_VIDEO_BUTTON = "Продолжи предыдущ�
 SCENE_MEDIA_REQUEST_END_FRAME_BUTTON = "Нужен конечный кадр"
 SCENE_MEDIA_SKIP_END_FRAME_BUTTON = "Без конечного кадра"
 SCENE_MEDIA_ADD_REFERENCE_IMAGES_BUTTON = "Добавить изображения"
+SCENE_MEDIA_ADD_CHARACTER_BUTTON = "Добавить персонажа"
+SCENE_START_CHARACTER_ADDITIONS_KEY = "scene_start_character_additions"
 SCENE_MEDIA_DONE_REFERENCE_IMAGES_BUTTON = "Готово"
 SCENE_MEDIA_CLEAR_REFERENCE_IMAGES_BUTTON = "Очистить изображения"
 SCENE_USER_REFERENCE_IMAGES_KEY = "scene_user_reference_images_by_kind"
@@ -130,6 +132,8 @@ def scene_image_approval_markup(
         [SCENE_MEDIA_REQUEST_END_FRAME_BUTTON, SCENE_MEDIA_SKIP_END_FRAME_BUTTON],
         [SCENE_MEDIA_ADD_REFERENCE_IMAGES_BUTTON],
         ["ПРОМПТ:"],
+        [SCENE_MEDIA_ADD_CHARACTER_BUTTON]
+        if not (session or {}).get("guest_mode") and not _scene_media_stop_visible(session) else [],
         ["ФИДБЕК:"],
         ["старт заново"],
     ])
@@ -194,6 +198,13 @@ def scene_generated_image_approval_markup(
         ["ФИДБЕК"],
         ["ПЕРЕГЕНЕРИРОВАТЬ"],
     ]
+    if (
+        session
+        and not session.get("guest_mode")
+        and not _scene_media_stop_visible(session)
+        and session.get("scene_media_substep") == SCENE_MEDIA_SUBSTEP_START_IMAGE_APPROVAL
+    ):
+        rows.insert(5, [SCENE_MEDIA_ADD_CHARACTER_BUTTON])
     if include_end_frame_choice:
         rows.append([SCENE_MEDIA_REQUEST_END_FRAME_BUTTON, SCENE_MEDIA_SKIP_END_FRAME_BUTTON])
     if include_model_upgrade:
@@ -635,9 +646,10 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
     if sub == SCENE_MEDIA_SUBSTEP_START:
         from ..scene_media_candidates import continuation_source_for_scene
         from ..discipline_modes import FLOW, MODE_KEY
-        can_continue = continuation_source_for_scene(session, scenes, idx) is not None
+        has_added_cast = bool(scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY))
+        can_continue = not has_added_cast and continuation_source_for_scene(session, scenes, idx) is not None
         step_text = _image_approval_text(scene, idx + 1, total, include_continue_previous=can_continue)
-        if idx > 0 and scene.get(MODE_KEY) == FLOW:
+        if idx > 0 and scene.get(MODE_KEY) == FLOW and not has_added_cast:
             step_text = "Плавная 2D-история. «ОК» возьмёт последний кадр утверждённого предыдущего клипа.\n\n" + step_text
         await _send_scene_generation_approval(
             update,
@@ -1005,6 +1017,8 @@ def _append_scene_identity_to_image_prompt(
         char_list = [c for c in ("banana", "strawberry") if c in normalized or c in text.lower()]
         if not char_list:
             char_list = ["banana", "strawberry"]
+        additions = scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {}
+        char_list.extend(key for key in normalized if key in additions and key not in char_list)
     if not fruit_only_closeup and not story_scene and "grandma" not in [c.lower() for c in char_list]:
         char_list.insert(0, "grandma")
     prompt_blob = text.lower()
@@ -1218,10 +1232,11 @@ def _reference_keys_for_scene(
     fruit_only_closeup = _fruit_only_closeup_prompt(prompt_blob)
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
     if fruit_only_closeup:
+        additions = scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {}
         ch_list = [
             ch
             for ch in ([_normalize_character_key(str(c)) for c in chars] if isinstance(chars, list) else [])
-            if ch in {"banana", "strawberry"}
+            if ch in {"banana", "strawberry"} or ch in additions
         ]
     else:
         ch_list = [_normalize_character_key(str(c)) for c in chars] if isinstance(chars, list) else []
@@ -1276,13 +1291,14 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
     prompt_blob = _scene_prompt_blob(scene, prompt_keys)
     character_prompt_blob = f"{prompt_blob} {_scene_supplemental_prompt_blob(scene)}".strip()
     fruit_only_closeup = _fruit_only_closeup_prompt(prompt_blob)
+    closeup_cast = {"banana", "strawberry", *(scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {})}
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
     if isinstance(refs, dict):
         for k, v in refs.items():
             if isinstance(v, str) and v.strip():
                 if str(k) in {"location", "location_top_view"}:
                     continue
-                if fruit_only_closeup and _normalize_character_key(str(k)) not in {"banana", "strawberry"}:
+                if fruit_only_closeup and _normalize_character_key(str(k)) not in closeup_cast:
                     continue
                 out[str(k)] = v.strip()
     style_paths = scene.get("style_reference_paths")
@@ -1296,7 +1312,7 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
     chars = scene.get("characters")
     ch_list = [_normalize_character_key(str(c)) for c in chars] if isinstance(chars, list) else []
     if fruit_only_closeup:
-        ch_list = [ch for ch in ch_list if ch in {"banana", "strawberry"}]
+        ch_list = [ch for ch in ch_list if ch in closeup_cast]
     elif not story_scene:
         if "grandma" not in ch_list:
             ch_list.append("grandma")
@@ -1304,7 +1320,7 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
     all_char_refs = ASSETS.get("characters") or {}
     for key, cfg in all_char_refs.items():
         k = _normalize_character_key(str(key))
-        if fruit_only_closeup and k not in {"banana", "strawberry"}:
+        if fruit_only_closeup and k not in closeup_cast:
             continue
         if not story_scene and not _has_advertising_cast(scene) and _prompt_mentions_character(k, character_prompt_blob) and k not in ch_list:
             ch_list.append(k)
@@ -1471,6 +1487,18 @@ def _end_frame_delta_instruction(scene: dict) -> str:
     )
 
 
+def append_selected_start_characters(prompt: str, scene: dict) -> str:
+    additions = scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {}
+    cast = set(scene.get("characters") or [])
+    names = [name for key, name in additions.items() if key in cast]
+    if not names:
+        return prompt
+    return (
+        f"{prompt}\n\nДобавь в кадр выбранных персонажей: {', '.join(names)}. "
+        "Сохрани их узнаваемые черты по референсам. Если указана одежда, используй одежду из промпта."
+    )
+
+
 def _image_approval_text(
     scene: dict,
     scene_index: int,
@@ -1498,6 +1526,14 @@ def _image_approval_text(
         )
         prompt = _append_scene_identity_to_image_prompt(prompt, scene, include_location=False)
         prompt = stage_start_frame_prompt(scene, prompt)
+    prompt_with_cast = append_selected_start_characters(prompt, scene)
+    raw_note = ""
+    if raw_mode:
+        raw_note = (
+            "К вашему промпту добавлено указание о выбранных персонажах. Референсы приложены файлами.\n\n"
+            if prompt_with_cast != prompt
+            else "Режим raw prompt: в модель уйдёт ваш текст один в один; персонажи и референсы сцены прикладываются отдельно файлами.\n\n"
+        )
     ref_note = (
         f"Референсы в запрос: персонажи ({len(ref_files)} файл(ов)); "
         f"добавленные изображения ({_user_reference_images_count(scene, 'start')} файл(ов)); локация не отправляется."
@@ -1532,9 +1568,9 @@ def _image_approval_text(
         "Диагностика загрузки референсов (факт чтения с диска):\n"
         "• Реально загружены:\n"
         f"{loaded_paths_block}\n\n"
-        f"{'Режим raw prompt: в модель уйдёт ваш текст один в один; персонажи и референсы сцены прикладываются отдельно файлами.\n\n' if raw_mode else ''}"
+        f"{raw_note}"
         "Промпт (как уйдёт в модель):\n"
-        f"{prompt}\n\n"
+        f"{prompt_with_cast}\n\n"
         "Варианты:\n"
         '• «ОК» — сгенерировать изображение.\n'
         '• «ПРОМПТ: ...» — вручную заменить промпт.\n'

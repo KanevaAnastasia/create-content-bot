@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.error import NetworkError, RetryAfter, TimedOut
 
-from ..character_catalog import sanitize_character_names_and_keys
+from ..character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from ..camera_direction import (
     CAMERA_MOVE_LABEL, effective_camera_move, kling_scene_motion_prompt, prefix_camera_move,
     select_camera_move, selected_camera_move,
@@ -46,7 +46,7 @@ from ..generation_modes import (
 )
 from ..llm_utils import TEXT_MODEL_PROFILE_SHORT
 from ..llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT
-from ..media_file_store import read_media_uri_bytes
+from ..media_file_store import local_path_from_media_uri, read_media_uri_bytes
 from ..pipeline_llm_steps import FINAL_SCENE_SUBSCRIBE_CTA
 from ..reference_generation import (
     REFERENCE_DESCRIPTION_SESSION_KEY,
@@ -82,6 +82,11 @@ from ..story_generation import (
     story_video_generation_duration,
 )
 from ..scheduled_comments import scheduled_generation_every_start_prompt_comment
+from .handlers_media_scene import (
+    SCENE_MEDIA_ADD_CHARACTER_BUTTON,
+    SCENE_START_CHARACTER_ADDITIONS_KEY,
+    append_selected_start_characters,
+)
 from .handlers_state_deps import (
     ContextTypes,
     SESSIONS,
@@ -321,6 +326,8 @@ START_IMAGE_MODEL_KEY = "start_frame_image_model"
 END_IMAGE_MODEL_KEY = "end_frame_image_model"
 EDITED_IMAGE_MODEL_KEY = "edited_image_model"
 START_PROMPT_RAW_MODE_KEY = "start_frame_prompt_raw_mode"
+SCENE_CHARACTER_PICKER_KEY = "scene_character_picker"
+SCENE_CHARACTER_PICKER_CLOSE = "Закрыть список"
 END_PROMPT_RAW_MODE_KEY = "end_frame_prompt_raw_mode"
 VIDEO_PROMPT_RAW_BY_LANG_KEY = "video_prompt_raw_by_lang"
 END_FRAME_REQUESTED_KEY = "end_frame_requested"
@@ -382,6 +389,8 @@ SCENE_MEDIA_KEYBOARD_STATE_NAMES = frozenset(
         "scene_media.input.feedback_input",
         "scene_media.input.speed_input",
         "scene_media.input.prompt_input",
+        "scene_media.input.start_prompt_input",
+        "scene_media.input.project_character",
         "scene_media.input.image_edit_input",
         "scene_media.input.reference_images",
         "scene_media.video.policy_retry",
@@ -445,6 +454,16 @@ def _scene_media_stop_markup(session: dict | None = None) -> ReplyKeyboardMarkup
     if _scene_media_stop_visible(session):
         return ReplyKeyboardMarkup([[SCENE_MEDIA_STOP_BUTTON]], resize_keyboard=True)
     return ReplyKeyboardRemove()
+
+
+def _scene_start_prompt_input_markup(session: dict) -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
+    if session.get("guest_mode") or _scene_media_stop_visible(session):
+        return _scene_media_stop_markup(session)
+    return ReplyKeyboardMarkup([[SCENE_MEDIA_ADD_CHARACTER_BUTTON]], resize_keyboard=True)
+
+
+def _scene_character_picker_markup(buttons: dict) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup([[name] for name in buttons] + [[SCENE_CHARACTER_PICKER_CLOSE]], resize_keyboard=True)
 
 
 def _syntax_confirmation_markup(*, session: dict | None = None) -> ReplyKeyboardMarkup:
@@ -535,6 +554,15 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
             scene_reference_images_markup(),
         )
 
+    substep = str(session.get("scene_media_substep") or SCENE_MEDIA_SUBSTEP_START)
+    picker = session.get(SCENE_CHARACTER_PICKER_KEY) or {}
+    if (
+        not session.get("guest_mode")
+        and substep in {SCENE_MEDIA_SUBSTEP_START, SCENE_MEDIA_SUBSTEP_START_IMAGE_APPROVAL}
+        and picker.get("scene_idx") == idx
+    ):
+        return _keyboard_snapshot("scene_media.input.project_character", _scene_character_picker_markup(picker["buttons"]))
+
     text_input_pending_keys = (
         (SCENE_PHRASE_INPUT_PENDING_KEY, "phrase_input"),
         (SCENE_VIDEO_FEEDBACK_PENDING_KEY, "feedback_input"),
@@ -545,12 +573,17 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
     for pending_key, state_suffix in text_input_pending_keys:
         pending = session.get(pending_key)
         if isinstance(pending, dict) and int(pending.get("scene_idx", -1)) == idx:
+            if (
+                pending_key == SCENE_PROMPT_INPUT_PENDING_KEY
+                and pending.get("target") in {"start_pre", "start_post"}
+                and not session.get("guest_mode")
+            ):
+                return _keyboard_snapshot("scene_media.input.start_prompt_input", _scene_start_prompt_input_markup(session))
             return _keyboard_snapshot(
                 f"scene_media.input.{state_suffix}",
                 _scene_media_stop_markup(session),
             )
 
-    substep = str(session.get("scene_media_substep") or SCENE_MEDIA_SUBSTEP_START)
     if substep == SCENE_MEDIA_SUBSTEP_VIDEO:
         if camera_markup := camera_menu_markup(session, f"scene-media:{idx}"):
             return _keyboard_snapshot("scene_media.video.camera_picker", camera_markup)
@@ -558,7 +591,8 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
         return _keyboard_snapshot(
             "scene_media.start.prompt",
             scene_image_approval_markup(
-                include_continue_previous=continuation_source_for_scene(session, scenes, idx) is not None,
+                include_continue_previous=not scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY)
+                and continuation_source_for_scene(session, scenes, idx) is not None,
                 session=session,
             ),
         )
@@ -612,6 +646,82 @@ def scene_media_keyboard_snapshot(session: dict) -> SceneMediaKeyboardSnapshot:
 async def _reply_current_scene_media_keyboard(update: Update, session: dict, text: str) -> None:
     snapshot = scene_media_keyboard_snapshot(session)
     await _reply_text_with_optional_markup(update, text, reply_markup=snapshot.markup)
+
+
+async def _handle_scene_character_picker(update: Update, session: dict, scene: dict, *, idx: int, text: str) -> bool:
+    substep = session.get("scene_media_substep") or SCENE_MEDIA_SUBSTEP_START
+    if session.get("guest_mode") or substep not in {SCENE_MEDIA_SUBSTEP_START, SCENE_MEDIA_SUBSTEP_START_IMAGE_APPROVAL}:
+        return False
+    project_slug = str(session.get("selected_project_key") or GRANDMA_KITCHEN_PROJECT_SLUG)
+    if project_slug == "grandma_cat_cooking":
+        project_slug = GRANDMA_KITCHEN_PROJECT_SLUG
+    picker = session.get(SCENE_CHARACTER_PICKER_KEY) or {}
+    if picker.get("scene_idx") != idx or picker.get("project_slug") != project_slug:
+        session.pop(SCENE_CHARACTER_PICKER_KEY, None)
+        picker = {}
+    if text.casefold() == SCENE_MEDIA_ADD_CHARACTER_BUTTON.casefold() and not picker:
+        from ..project_profiles import project_frame_characters
+
+        try:
+            characters = await asyncio.to_thread(project_frame_characters, project_slug)
+        except Exception:
+            logger.exception("scene_media.project_character_list_unavailable project=%s", project_slug)
+            await _reply_current_scene_media_keyboard(update, session, "Не удалось загрузить список персонажей проекта.")
+            return True
+        if not characters:
+            await _reply_current_scene_media_keyboard(update, session, "В этом проекте пока нет персонажей с референсами.")
+            return True
+        buttons = {}
+        for number, character in enumerate(characters, start=1):
+            name = character["display_name"]
+            label = name if name not in buttons and name != SCENE_CHARACTER_PICKER_CLOSE else f"{name} · {number}"
+            buttons[label] = character
+        session[SCENE_CHARACTER_PICKER_KEY] = {"scene_idx": idx, "project_slug": project_slug, "buttons": buttons}
+        await _reply_current_scene_media_keyboard(update, session, "Выберите персонажа проекта для стартового кадра.")
+        return True
+    if not picker:
+        return False
+    if text == SCENE_CHARACTER_PICKER_CLOSE:
+        session.pop(SCENE_CHARACTER_PICKER_KEY, None)
+        await _reply_current_scene_media_keyboard(update, session, "Вернулись к стартовому кадру.")
+        return True
+    character = picker["buttons"].get(text)
+    if character is None:
+        await _reply_current_scene_media_keyboard(update, session, "Выберите персонажа кнопкой или закройте список.")
+        return True
+
+    key = character["id"]
+    name = character["display_name"]
+    asset_uri = character["asset_uri"]
+    reference = local_path_from_media_uri(asset_uri) or Path(asset_uri)
+    if not reference.is_file():
+        await _reply_current_scene_media_keyboard(update, session, f"Референс персонажа «{name}» недоступен.")
+        return True
+    scene["characters"] = list(dict.fromkeys([*(scene.get("characters") or []), key]))
+    if isinstance(scene.get("start_frame_characters"), list):
+        scene["start_frame_characters"] = list(dict.fromkeys([*scene["start_frame_characters"], key]))
+    references = dict(scene.get("references") or {})
+    current_reference = str(references.get(key) or "")
+    current_path = local_path_from_media_uri(current_reference) or Path(current_reference)
+    references[key] = str(current_path if current_reference and current_path.is_file() else reference)
+    scene["references"] = references
+    scene.setdefault(SCENE_START_CHARACTER_ADDITIONS_KEY, {})[key] = name
+    scene.pop("start_frame_prompt_effective", None)
+    _invalidate_scene_video_prompts_after_start_prompt_change(scene, _scene_target_languages(session, scene))
+    saved_plan = session.get("scenes_plan")
+    if isinstance(saved_plan, list) and idx < len(saved_plan):
+        saved_plan[idx] = scene
+    session.pop(SCENE_CHARACTER_PICKER_KEY, None)
+    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_START
+    if _get_scene_prompt_input_pending(session, scene_idx=idx, target="start_post"):
+        _set_scene_prompt_input_pending(session, scene_idx=idx, target="start_pre")
+    instruction = (
+        "Пришлите промпт кадра с нужной одеждой и действием."
+        if _get_scene_prompt_input_pending(session, scene_idx=idx, target="start_pre")
+        else "Нажмите «ПРОМПТ:», чтобы уточнить одежду или действие, или «ОК», чтобы сгенерировать кадр."
+    )
+    await _reply_current_scene_media_keyboard(update, session, f"В стартовом кадре будет «{name}». {instruction}")
+    return True
 
 
 def _store_syntax_retry_context(
@@ -2403,10 +2513,16 @@ def _format_generation_timing_value(value: object) -> str:
 
 def _scene_generation_phrase(scene: dict, *, language: str | None = None) -> str:
     language = normalize_language_code(str(language or ""))
+    if language:
+        phrase = " ".join(_scene_speech_for_language_or_prompt(scene, language).split())
+        if phrase:
+            return phrase
+        # A requested non-Russian language must never silently display or use
+        # the legacy Russian scene text as its generation phrase.
+        if language != "ru":
+            return ""
     speech_by_lang = scene.get("speech_by_lang")
     candidates: list[object] = []
-    if language and isinstance(speech_by_lang, dict):
-        candidates.append(speech_by_lang.get(language))
     candidates.append(scene.get("narration_excerpt"))
     if not language and isinstance(speech_by_lang, dict):
         candidates.append(speech_by_lang.get("ru"))
@@ -6532,6 +6648,9 @@ async def _continue_scene_from_previous_video(
     idx: int,
 ) -> bool:
     """Seed this Kling scene with the exact final frame of the approved prior clip."""
+    if scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY):
+        await _reply_current_scene_media_keyboard(update, session, "Нажмите «ОК», чтобы сгенерировать стартовый кадр с выбранными персонажами.")
+        return True
     scenes, _ = _scene_media_context(session)
     if not scenes:
         return False
@@ -6788,7 +6907,10 @@ async def _scene_media_start_not_ok(
                 scene_idx=int(session.get("image_scene_index", 0) or 0),
                 target="start_pre",
             )
-            await _safe_reply_text(update.message, 'После "ПРОМПТ:" пришлите новый текст промпта.')
+            await _reply_text_with_optional_markup(
+                update, 'После "ПРОМПТ:" пришлите новый текст промпта.',
+                reply_markup=_scene_start_prompt_input_markup(session),
+            )
             return True
         _apply_shot_type_hint_from_text(scene, manual_prompt)
         scene["start_frame_prompt"] = manual_prompt
@@ -6851,7 +6973,7 @@ async def _approve_planned_scene_start(
 ) -> bool:
     from ..discipline_modes import FLOW, MODE_KEY
 
-    if idx > 0 and scene.get(MODE_KEY) == FLOW:
+    if idx > 0 and scene.get(MODE_KEY) == FLOW and not scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY):
         return await _continue_scene_from_previous_video(update, session=session, scene=scene, idx=idx)
     return await _scene_media_start_ok(update, session=session, scene=scene, idx=idx, **context_args)
 
@@ -6939,6 +7061,7 @@ async def _scene_media_start_ok(
         )
     if not raw_mode:
         prompt = stage_start_frame_prompt(scene, f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
+    prompt = append_selected_start_characters(prompt, opening_scene)
     prompt = append_dish_visual_brief_to_prompt(
         prompt, _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True),
     )
@@ -7056,6 +7179,11 @@ async def _scene_media_start_ok(
         caption=f"Сцена {idx + 1}: стартовый кадр готов.",
     )
     scene["start_frame_image_b64"] = _encode_b64(image_bytes)
+    if scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY):
+        for previous in scene.get("image_candidates") or []:
+            if isinstance(previous, dict) and (previous.get("liked") or previous.get("approved_for_video")):
+                previous.update(liked=False, approved_for_video=False)
+                _persist_image_state_best_effort(previous)
     image_candidate = register_image_candidate(scene, kind="start", image_bytes=image_bytes)
     _persist_image_candidate_best_effort(session, scene_idx=idx, candidate=image_candidate)
     register_media_message_candidate(
@@ -7643,7 +7771,10 @@ async def _scene_media_start_image_approval_step(
                 scene_idx=int(session.get("image_scene_index", 0) or 0),
                 target="start_post",
             )
-            await update.message.reply_text('После "ПРОМПТ:" пришлите новый текст промпта.')
+            await _reply_text_with_optional_markup(
+                update, 'После "ПРОМПТ:" пришлите новый текст промпта.',
+                reply_markup=_scene_start_prompt_input_markup(session),
+            )
             return True
         _apply_shot_type_hint_from_text(scene, manual_prompt)
         scene["start_frame_prompt"] = manual_prompt
@@ -10025,6 +10156,9 @@ async def _handle_waiting_scene_media_state(
         await update.message.reply_text("Автоапрув остановлен. Возвращаю ручной режим.")
         await _show_manual_scene_media_controls(update, session)
         return True
+    if text.strip().casefold() == SCENE_MEDIA_ADD_CHARACTER_BUTTON.casefold() and _scene_media_stop_visible(session):
+        await update.message.reply_text("Нажмите «СТОП», чтобы выбрать персонажа в ручном режиме.")
+        return True
     if _is_scene_media_ai_approve_command(text):
         _enable_scene_media_ai_approve(session)
         pending = session.get(SCENE_SPEECH_PENDING_KEY)
@@ -10137,6 +10271,8 @@ async def _handle_waiting_scene_media_state(
         idx=idx,
         text=text,
     ):
+        return True
+    if await _handle_scene_character_picker(update, session, scene, idx=idx, text=text):
         return True
     if text.strip().lower() in {"добавить своё изображение", "добавить свое изображение"}:
         target = _image_reference_target_for_substep(str(session.get("scene_media_substep") or SCENE_MEDIA_SUBSTEP_START))

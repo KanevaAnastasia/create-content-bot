@@ -8951,6 +8951,14 @@ def test_scene_media_keyboard_snapshot_covers_each_visible_state(monkeypatch):
             ),
         ),
         (
+            "scene_media.input.start_prompt_input",
+            _session({}, substep="start_prompt", scene_prompt_input_pending={"scene_idx": 0, "target": "start_pre"}),
+        ),
+        (
+            "scene_media.input.project_character",
+            _session({}, substep="start_prompt", scene_character_picker={"scene_idx": 0, "buttons": {"Дочка": {}}}),
+        ),
+        (
             "scene_media.input.reference_images",
             _session(
                 {},
