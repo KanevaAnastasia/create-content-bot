@@ -157,11 +157,47 @@ def test_aligns_each_cut_inside_its_own_last_word():
         ('Поеду', 2.68, 3.19), ('на', 3.19, 3.34), ('рыбалку', 3.34, 3.92),
     ]
 
-    ranges = empty_chair.phrase_cut_spans(script, recognized)
+    def inside_word(line_start, word_start, word_end):
+        assert line_start < word_start
+        return (word_start + word_end) / 2
+
+    ranges = empty_chair.phrase_cut_spans(script, recognized, choose_cut=inside_word)
 
     for (segment_start, cut), first, last in zip(ranges, (0, 2, 4), (1, 3, 6), strict=True):
         assert recognized[first][1] - 0.1 <= segment_start <= recognized[first][1]
         assert recognized[last][1] < cut < recognized[last][2]
 
     with pytest.raises(ValueError, match='трёх реплик'):
-        empty_chair.phrase_cut_spans(script, recognized[:-1])
+        empty_chair.phrase_cut_spans(script, recognized[:-1], choose_cut=inside_word)
+
+
+def test_aligns_cuts_to_voiced_audio_even_if_a_word_timestamp_lands_in_a_pause():
+    import numpy as np
+
+    from app.empty_chair_alignment import _cut_on_speech
+
+    rate = 16000
+    time = np.arange(6 * rate) / rate
+    audio = np.zeros_like(time)
+    for start, end in [(0.15, 0.75), (0.87, 1.18), (2.05, 2.64),
+                       (2.76, 3.13), (4.39, 4.85), (5.00, 5.29), (5.37, 5.56)]:
+        inside = (time >= start) & (time < end)
+        audio[inside] = 0.2 * np.sin(2 * np.pi * 180 * time[inside])
+    script = 'Call Mom\nProject finished\nI promi…'
+    words = [('call', .15, .81), ('mom', .92, 1.39),
+             ('project', 2.05, 3.18), ('finished', 3.32, 3.62),
+             ('i', 4.39, 4.85), ('promise', 5.00, 5.57)]
+
+    spans = empty_chair.phrase_cut_spans(
+        script, words, choose_cut=lambda *bounds: _cut_on_speech(audio, *bounds),
+    )
+
+    for (_, cut), (lo, hi) in zip(spans, [(0.92, 1.12), (2.82, 3.05), (5.04, 5.22)], strict=True):
+        assert lo <= cut <= hi
+        assert cut * empty_chair.FPS == pytest.approx(round(cut * empty_chair.FPS))
+    # Speech continues into the estimated word for less than two frames.
+    # Do not backtrack through the rest of the line in that case.
+    continuous = 0.2 * np.sin(2 * np.pi * 180 * time) * ((time >= .12) & (time < 1.23))
+    assert 1.08 <= _cut_on_speech(continuous, 0.1, 1.14, 1.4) < 1.21
+    with pytest.raises(ValueError, match='обрыв'):
+        _cut_on_speech(np.zeros_like(audio), 0.1, 0.8, 1.5)

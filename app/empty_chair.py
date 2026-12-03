@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from difflib import SequenceMatcher
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -90,7 +91,10 @@ def _speech_words(text: str) -> list[str]:
     return [word.replace("'", '') for word in re.findall(r"[^\W_]+(?:'[^\W_]+)*", text)]
 
 
-def phrase_cut_spans(script: str, words: list[tuple[str, float, float]]) -> list[tuple[float, float]]:
+def phrase_cut_spans(
+    script: str, words: list[tuple[str, float, float]],
+    *, choose_cut: Callable[[float, float, float], float],
+) -> list[tuple[float, float]]:
     """Align authored lines to heard words and cut inside each line's final word."""
     lines = [_speech_words(line) for line in dialogue_lines(script)]
     expected = [word for line in lines for word in line]
@@ -113,7 +117,9 @@ def phrase_cut_spans(script: str, words: list[tuple[str, float, float]]) -> list
         if word_end - word_start < 2 / FPS:
             raise ValueError(error)
         start = max(0.0, words[first][1] - 0.06, spans[-1][1] if spans else 0.0)
-        cut = (word_start + word_end) / 2
+        cut = choose_cut(words[first][1], word_start, word_end)
+        if cut <= start:
+            raise ValueError(error)
         spans.append((start, cut))
         index = end_index + 1
     return spans
