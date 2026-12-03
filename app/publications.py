@@ -32,6 +32,7 @@ PUBLICATION_ARTIFACTS_DIR_ENV_NAME = "PUBLICATION_ARTIFACTS_DIR"
 DEFAULT_PUBLICATION_ARTIFACTS_DIR = "artifacts/publications"
 GRANDMA_PROJECT_SLUG = "grandma_kitchen"
 GRANDMA_INSTAGRAM_RU_ATTRIBUTION = "Сделано с помощью @syntx_ai"
+SYNTX_INSTAGRAM_MENTION = re.compile(r"(?<![\w.@])@syntx_ai(?![\w]|\.[\w])", re.IGNORECASE)
 
 _HASHTAG_RE = re.compile(r"#[\wа-яА-ЯёЁ]+", flags=re.UNICODE)
 _ENV_ACCOUNT_SPECS = (

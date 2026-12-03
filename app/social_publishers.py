@@ -32,7 +32,7 @@ from .models import Project, PublicationJob
 from .publication_config import project_env, project_env_name, shared_env
 from .publish_secret_store import set_project_secrets
 from .vk_credentials import locked_vk_credentials
-from . import zernio_publisher
+from . import instagram_sponsor_notifications, zernio_publisher
 from .publications import (
     PUBLICATION_STATUS_APPROVED,
     PUBLICATION_STATUS_FAILED,
@@ -904,14 +904,7 @@ def _publish_instagram(
     # A permalink makes the admin monitor useful after delivery.  Do not turn a
     # successful publish into a failure if Meta delays or withholds the field.
     try:
-        permalink_response = requests.get(
-            f"{base_url}/{media_id}",
-            params={"fields": "permalink"},
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=DEFAULT_REQUEST_TIMEOUT,
-        )
-        permalink_payload = _response_json(permalink_response, "Instagram media permalink")
-        permalink = str(permalink_payload.get("permalink") or "").strip()
+        permalink = _instagram_media_permalink(media_id, access_token)
         if permalink.startswith("https://"):
             job.payload_json = {**(job.payload_json or {}), "external_post_url": permalink}
             if persist:
@@ -919,6 +912,18 @@ def _publish_instagram(
     except Exception:
         pass
     return media_id
+
+
+def _instagram_media_permalink(media_id: str, access_token: str) -> str:
+    version = shared_env("META_GRAPH_API_VERSION", "v27.0")
+    response = requests.get(
+        f"https://graph.facebook.com/{version}/{media_id}",
+        params={"fields": "permalink"},
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=(5, 10),
+    )
+    payload = _response_json(response, "Instagram media permalink")
+    return str(payload.get("permalink") or "").strip()
 
 
 def _instagram_hosted_video(video_path: Path, project_slug: str) -> str:
@@ -2061,6 +2066,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
         job.published_at = datetime.now(timezone.utc)
         job.scheduled_at = None
         job.publish_error = None
+        instagram_sponsor_notifications.queue_notification(job)
         session.commit()
         return {"job_id": str(job.id), "status": job.status, "external_post_id": job.external_post_id}
 
@@ -2070,6 +2076,7 @@ def publish_publication_jobs(job_ids: Iterable[str | uuid.UUID]) -> list[dict[st
 
 
 def publish_due_publication_jobs(limit: int = 20) -> list[dict[str, Any]]:
+    batch_size = max(1, int(limit or 20))
     refresh_zernio_publications(limit=limit)
     now = datetime.now(timezone.utc)
     with SessionLocal() as session:
@@ -2077,10 +2084,12 @@ def publish_due_publication_jobs(limit: int = 20) -> list[dict[str, Any]]:
             select(PublicationJob)
             .where(PublicationJob.status.in_((PUBLICATION_STATUS_APPROVED, PUBLICATION_STATUS_SCHEDULED)))
             .order_by(PublicationJob.created_at.asc())
-            .limit(max(1, int(limit or 20)))
+            .limit(batch_size)
         ).all()
         ids = [row.id for row in rows if row.scheduled_at is None or row.scheduled_at <= now]
-    return publish_publication_jobs(ids)
+    results = publish_publication_jobs(ids)
+    instagram_sponsor_notifications.deliver_pending_notifications(SessionLocal, limit=batch_size)
+    return results
 
 
 def refresh_zernio_publications(limit: int = 20) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -11,10 +10,10 @@ import requests
 
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG
 from .publication_config import project_env, shared_env
+from .publications import SYNTX_INSTAGRAM_MENTION as MENTION
 from .social_publishers import _instagram_access_token
 
 MOSCOW = ZoneInfo("Europe/Moscow")
-MENTION = re.compile(r"(?<![\w.@])@syntx_ai(?![\w]|\.[\w])", re.IGNORECASE)
 
 
 class InstagramStatsError(RuntimeError):
