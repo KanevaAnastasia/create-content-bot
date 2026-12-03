@@ -22,7 +22,7 @@ from django import forms as django_forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection, transaction
-from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Value
+from django.db.models import Count, IntegerField, OuterRef, Subquery, Value
 from django.db.models.functions import Coalesce
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
@@ -55,7 +55,6 @@ from app.guest_final_build import approved_guest_cartoon_scenes
 from app.media_file_store import local_path_from_media_uri, read_media_uri_bytes
 from app.post_production import (
     STORY_WORD_SYNC_PROJECT_SLUGS,
-    STORY_WORD_SYNC_STYLE_VERSION,
     apply_story_word_synced_subtitles,
     build_word_synced_subtitle_cues,
     build_post_production,
@@ -2972,30 +2971,12 @@ def _publication_project_choices() -> tuple[tuple[str, str], ...]:
 
 def _publication_all_final_artifacts(run: GenerationRun) -> list[GenerationArtifact]:
     try:
-        videos = list(
-            GenerationArtifact.objects.filter(
-                Q(artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES) | Q(mime_type="video/mp4"), run_id=run.id,
-            )
+        return list(
+            GenerationArtifact.objects.filter(run_id=run.id, artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES)
             .order_by("language", "-created_at", "artifact_type")
         )
     except Exception:
         return []
-    rows = []
-    for row in videos:
-        payload = row.payload_json if isinstance(row.payload_json, dict) else {}
-        variant = payload.get("publication_variant")
-        if (row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES
-                or (isinstance(variant, str) and variant in PUBLICATION_VIDEO_VARIANT_LABELS)
-                or (row.artifact_type == empty_chair.MASTER_ARTIFACT
-                    and payload.get("subtitle_style") == STORY_WORD_SYNC_STYLE_VERSION)):
-            rows.append(row)
-    canonical = {(row.language, row.uri) for row in rows if row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES}
-    chair = any(row.artifact_type == empty_chair.MASTER_ARTIFACT or (
-        isinstance(row.payload_json, dict) and row.payload_json.get("discipline_narrative_mode") == empty_chair.MODE
-    ) for row in rows)
-    return [row for row in rows
-            if (row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES or (row.language, row.uri) not in canonical)
-            and (not chair or row.artifact_type != "final_titled_subtitled_music")]
 
 
 def _publication_artifact_video_payload(artifact: GenerationArtifact) -> dict[str, str]:
@@ -3010,19 +2991,11 @@ def _publication_artifact_video_payload(artifact: GenerationArtifact) -> dict[st
     return {}
 
 
-def _publication_artifact_variant(artifact: GenerationArtifact) -> str:
-    if artifact.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES:
-        return artifact.artifact_type.removeprefix("final_")
-    return str((artifact.payload_json or {}).get("publication_variant") or "subtitled_music")
-
-
 def _publication_artifact_source_label(artifact: GenerationArtifact) -> str:
     payload = getattr(artifact, "payload_json", None)
-    payload = payload if isinstance(payload, dict) else {}
-    if (artifact.artifact_type not in FINAL_VIDEO_ARTIFACT_TYPES or payload.get("reference_mode") is True
-            or payload.get("discipline_narrative_mode") == empty_chair.MODE):
+    if isinstance(payload, dict) and payload.get("reference_mode") is True:
         return str(artifact.label or "4K")
-    variant = _publication_artifact_variant(artifact)
+    variant = artifact.artifact_type.removeprefix("final_")
     return f"{PUBLICATION_VIDEO_VARIANT_LABELS.get(variant, variant)} · {artifact.label}"
 
 
@@ -3042,11 +3015,11 @@ def _publication_video_source_initials(
     choices: dict[str, tuple[tuple[str, str], ...]],
 ) -> dict[str, str]:
     out: dict[str, str] = {}
-    preferred_label = PUBLICATION_VIDEO_VARIANT_LABELS[DEFAULT_PUBLICATION_VIDEO_VARIANT].lower()
-    chair_subtitles = empty_chair.FINAL_VARIANT_LABELS["subtitled_music"].casefold()
+    preferred_labels = [PUBLICATION_VIDEO_VARIANT_LABELS[variant].casefold()
+                        for variant in (DEFAULT_PUBLICATION_VIDEO_VARIANT, "subtitled_music")]
     for language, rows in choices.items():
-        selected = next((value for value, label in rows
-                         if preferred_label in label.casefold() or chair_subtitles in label.casefold()), None)
+        selected = next((value for preferred in preferred_labels for value, label in rows
+                         if preferred in label.casefold()), None)
         out[f"video_source_{language}"] = selected or (rows[0][0] if rows else "upload")
     return out
 
@@ -3423,7 +3396,8 @@ def _publication_post_production_from_final_artifacts(run: GenerationRun) -> dic
         language = str(artifact.language or "").strip().lower()
         payload = _publication_artifact_video_payload(artifact)
         if language in {"ru", "en"} and payload:
-            renders.setdefault(language, {}).setdefault(_publication_artifact_variant(artifact), payload)
+            variant = artifact.artifact_type.removeprefix("final_")
+            renders.setdefault(language, {}).setdefault(variant, payload)
     return {"renders_by_language": renders}
 
 
@@ -4934,7 +4908,7 @@ class GenerationRunAdmin(admin.ModelAdmin):
                 f"{run}: no final video artifacts are available yet; descriptions can still be generated from the recipe.",
                 level=messages.WARNING,
             )
-        if has_publication_video and not _is_empty_chair_run(run) and not all_final_artifacts_delivered(run.id):
+        if has_publication_video and not all_final_artifacts_delivered(run.id):
             self.message_user(
                 request,
                 f"{run}: final videos are not confirmed delivered to Telegram yet; queueing from existing final artifacts is still available.",

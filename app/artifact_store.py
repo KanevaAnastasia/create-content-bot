@@ -112,10 +112,12 @@ def file_uri(path: str | Path) -> str:
     return f"file://{raw}"
 
 
-def persist_post_production_artifacts(session: dict[str, Any], post: dict[str, Any]) -> None:
+def persist_post_production_artifacts(session: dict[str, Any], post: dict[str, Any], *, archive: bool = True) -> bool:
+    """Index completed renders under the final artifact types used by the admin."""
     renders = post.get("renders_by_language")
     if not isinstance(renders, dict):
-        return
+        return False
+    saved_artifacts = []
     for language, variants in renders.items():
         if not isinstance(variants, dict):
             continue
@@ -131,7 +133,8 @@ def persist_post_production_artifacts(session: dict[str, Any], post: dict[str, A
                 "subtitled_music": f"Final subtitled/music master ({language})",
                 "titled_subtitled_music": f"Final titled/subtitled/music master ({language})",
             }
-            label = label_by_variant.get(str(variant_key), f"Final {variant_key} master ({language})")
+            default_label = label_by_variant.get(str(variant_key), f"Final {variant_key} master ({language})")
+            label = str(payload.get("label") or default_label)
             artifact_payload = {
                 "video_path": video_path,
                 "width": payload.get("width"),
@@ -142,31 +145,28 @@ def persist_post_production_artifacts(session: dict[str, Any], post: dict[str, A
                 "subtitle_fingerprint": payload.get("subtitle_fingerprint"),
                 "scene_video_fingerprint": payload.get("scene_video_fingerprint"),
                 "approved_scene_fingerprint": payload.get("approved_scene_fingerprint"),
+                "subtitles_burned": payload.get("subtitles_burned"),
+                "subtitle_style": payload.get("subtitle_style"),
             }
             artifact_payload = {key: value for key, value in artifact_payload.items() if value is not None}
-            try:
-                upload_result = upload_file_to_yandex_disk(
-                    video_path,
-                    bundle_key=str(post.get("artifact_bundle_key") or ""),
-                    filename=Path(video_path).name,
-                )
-            except Exception as exc:
-                if yandex_disk_upload_required():
-                    raise
-                logger.warning(
-                    "artifact.yandex_disk_upload_failed type=%s path=%s err=%s",
-                    variant_key,
-                    video_path,
-                    exc,
-                )
-                artifact_payload["yandex_disk"] = {
-                    "status": "failed",
-                    "error": str(exc)[:1000],
-                }
-            else:
-                if upload_result is not None:
-                    artifact_payload["yandex_disk"] = upload_result.as_payload()
-            persist_generation_artifact(
+            if archive:
+                try:
+                    upload_result = upload_file_to_yandex_disk(
+                        video_path,
+                        bundle_key=str(post.get("artifact_bundle_key") or ""),
+                        filename=Path(video_path).name,
+                    )
+                except Exception as exc:
+                    if yandex_disk_upload_required():
+                        raise
+                    logger.warning(
+                        "artifact.yandex_disk_upload_failed type=%s path=%s err=%s", variant_key, video_path, exc,
+                    )
+                    artifact_payload["yandex_disk"] = {"status": "failed", "error": str(exc)[:1000]}
+                else:
+                    if upload_result is not None:
+                        artifact_payload["yandex_disk"] = upload_result.as_payload()
+            saved_artifacts.append(persist_generation_artifact(
                 session,
                 artifact_type=f"final_{variant_key}",
                 label=label,
@@ -174,7 +174,8 @@ def persist_post_production_artifacts(session: dict[str, Any], post: dict[str, A
                 language=str(language),
                 mime_type="video/mp4",
                 payload=artifact_payload,
-            )
+            ))
+    return bool(saved_artifacts) and all(saved_artifacts)
 
 
 def _upsert_artifact_row(

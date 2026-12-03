@@ -143,3 +143,29 @@ def test_persist_post_production_artifacts_records_yandex_disk_failure(monkeypat
 
     assert calls[0]["payload"]["yandex_disk"]["status"] == "failed"
     assert "temporary upload failure" in calls[0]["payload"]["yandex_disk"]["error"]
+
+
+def test_shared_final_writer_indexes_local_build_without_upload(monkeypatch):
+    calls = []
+
+    def persist(_session, **artifact):
+        calls.append(artifact)
+        return "artifact-id"
+
+    def unexpected_upload(*_args, **_kwargs):
+        raise AssertionError("local indexing must not upload the master")
+
+    monkeypatch.setattr(artifact_store, "persist_generation_artifact", persist)
+    monkeypatch.setattr(artifact_store, "upload_file_to_yandex_disk", unexpected_upload)
+
+    saved = artifact_store.persist_post_production_artifacts({}, {"renders_by_language": {
+        "en": {"subtitled_music": {"video_path": "/tmp/full.mp4", "label": "4K с субтитрами",
+                                  "width": 2160, "height": 3840,
+                                  "subtitles_burned": True, "subtitle_style": "word_sync"}},
+    }}, archive=False)
+
+    assert saved is True
+    assert calls[0]["artifact_type"] == "final_subtitled_music"
+    assert calls[0]["label"] == "4K с субтитрами"
+    assert calls[0]["payload"]["subtitle_style"] == "word_sync"
+    assert "yandex_disk" not in calls[0]["payload"]

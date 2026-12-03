@@ -244,7 +244,7 @@ async def send_master(message, output: Path, language: str):
 
 
 async def finish_delivery(update, session, outputs):
-    from ..artifact_store import file_uri, persist_generation_artifact
+    from ..artifact_store import file_uri, persist_generation_artifact, persist_post_production_artifacts
     from ..post_production import STORY_WORD_SYNC_STYLE_VERSION
     from ..session_store import save_session_if_possible
     from .handlers_state_media import _start_reference_description_approval
@@ -255,23 +255,25 @@ async def finish_delivery(update, session, outputs):
         for builds in outputs.values()
     ):
         raise ValueError('Не все финальные версии готовы.')
-    delivered = session.setdefault(DELIVERED_KEY, [])
-    chat_id = update.effective_chat.id
+    renders = {}
     for language, builds in outputs.items():
+        renders[language] = {}
         for variant, path in builds.items():
             finished = variant == 'subtitled_music'
             payload = {
-                'video_path': str(path), 'discipline_narrative_mode': empty_chair.MODE,
+                'video_path': str(path), 'label': empty_chair.FINAL_VARIANT_LABELS[variant],
                 'width': 1080 if variant == 'clean' else empty_chair.FINAL_WIDTH,
                 'height': 1920 if variant == 'clean' else empty_chair.FINAL_HEIGHT,
             }
             if finished:
                 payload.update(subtitles_burned=True, subtitle_style=STORY_WORD_SYNC_STYLE_VERSION)
-            if not persist_generation_artifact(
-                session, artifact_type=f'final_{variant}', label=empty_chair.FINAL_VARIANT_LABELS[variant],
-                uri=file_uri(path), language=language, mime_type='video/mp4', payload=payload,
-            ):
-                raise RuntimeError(f'Empty Chair {variant} could not be indexed')
+            renders[language][variant] = payload
+    if not persist_post_production_artifacts(session, {'renders_by_language': renders}, archive=False):
+        raise RuntimeError('Empty Chair final builds could not be indexed')
+
+    delivered = session.setdefault(DELIVERED_KEY, [])
+    chat_id = update.effective_chat.id
+    for language, builds in outputs.items():
         output = builds['subtitled_music']
         if not persist_generation_artifact(
             session, artifact_type=empty_chair.MASTER_ARTIFACT, label='Пустой стул · 4K с субтитрами',

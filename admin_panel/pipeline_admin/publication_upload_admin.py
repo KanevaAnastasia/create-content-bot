@@ -866,7 +866,7 @@ def generation_upload_view(self, request, object_id):
             "Финальные версии ещё не найдены, но можно загрузить свой MP4.",
             level=messages.WARNING,
         )
-    elif not legacy._is_empty_chair_run(run) and not legacy.all_final_artifacts_delivered(run.id):
+    elif not legacy.all_final_artifacts_delivered(run.id):
         self.message_user(
             request,
             "Финальные видео ещё не подтверждены в Telegram; существующие файлы всё равно доступны.",

@@ -904,12 +904,11 @@ def test_final_video_panel_has_single_choice_controls_next_to_versions(monkeypat
     assert "<form" not in html
 
 
-def test_run_upload_accepts_final_masters_from_any_mode(tmp_path):
+def test_run_upload_uses_common_final_artifacts(tmp_path):
     from django.db import connection
     from django.urls import reverse
 
     from app.empty_chair import MASTER_ARTIFACT
-    from app.post_production import STORY_WORD_SYNC_STYLE_VERSION
 
     assert connection.vendor == "sqlite"
     run_id = uuid.uuid4()
@@ -929,8 +928,8 @@ def test_run_upload_accepts_final_masters_from_any_mode(tmp_path):
             )
             return f"artifact:{row.id}", str(path)
 
-        ru = artifact(MASTER_ARTIFACT, "ru", "Близкие RU 4K", {"subtitle_style": STORY_WORD_SYNC_STYLE_VERSION})
-        en = artifact("new_mode_export", "en", "New mode EN 4K", {"publication_variant": "upscaled_4k"})
+        ru = artifact("final_subtitled_music", "ru", "Близкие RU 4K", {})
+        en = artifact("final_upscaled_4k", "en", "EN 4K", {})
         artifact(MASTER_ARTIFACT, "ru", "Old preview", {"subtitles_burned": True})
         artifact("scene_video_candidate", "ru", "Raw scene", {})
         artifact("document", "en", "Wrong media type", {"publication_variant": "clean"}, mime="application/pdf")
