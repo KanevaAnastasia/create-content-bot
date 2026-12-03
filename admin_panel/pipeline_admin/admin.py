@@ -2971,18 +2971,24 @@ def _publication_project_choices() -> tuple[tuple[str, str], ...]:
 
 
 def _publication_all_final_artifacts(run: GenerationRun) -> list[GenerationArtifact]:
-    custom_masters = Q(mime_type="video/mp4") & (
-        Q(payload_json__publication_variant__in=tuple(PUBLICATION_VIDEO_VARIANT_LABELS))
-        | Q(artifact_type=empty_chair.MASTER_ARTIFACT, payload_json__subtitle_style=STORY_WORD_SYNC_STYLE_VERSION)
-    )
     try:
-        rows = list(
-            GenerationArtifact.objects.filter(Q(artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES) | custom_masters,
-                                              run_id=run.id)
+        videos = list(
+            GenerationArtifact.objects.filter(
+                Q(artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES) | Q(mime_type="video/mp4"), run_id=run.id,
+            )
             .order_by("language", "-created_at", "artifact_type")
         )
     except Exception:
         return []
+    rows = []
+    for row in videos:
+        payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+        variant = payload.get("publication_variant")
+        if (row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES
+                or (isinstance(variant, str) and variant in PUBLICATION_VIDEO_VARIANT_LABELS)
+                or (row.artifact_type == empty_chair.MASTER_ARTIFACT
+                    and payload.get("subtitle_style") == STORY_WORD_SYNC_STYLE_VERSION)):
+            rows.append(row)
     canonical = {(row.language, row.uri) for row in rows if row.artifact_type in FINAL_VIDEO_ARTIFACT_TYPES}
     chair = any(row.artifact_type == empty_chair.MASTER_ARTIFACT or (
         isinstance(row.payload_json, dict) and row.payload_json.get("discipline_narrative_mode") == empty_chair.MODE
