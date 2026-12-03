@@ -46,6 +46,7 @@ _CHAT_SESSION_CACHE_KEYS = {
     "discipline_queue_idea_id",
     "inner_boss_scene_workflow",
     "empty_chair_delivered_languages",
+    "empty_chair_cuts_by_lang",
     "advertising_product_paths",
     "social_descriptions_sent",
     "social_descriptions_approved",

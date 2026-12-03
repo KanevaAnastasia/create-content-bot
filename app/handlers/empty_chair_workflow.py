@@ -16,9 +16,10 @@ logger = logging.getLogger(__name__)
 ENGLISH_BUTTON = 'Английское Veo'
 VEO_AUDIO_BUTTON = 'Собрать со звуком Veo'
 DELIVERED_KEY = 'empty_chair_delivered_languages'
+CUTS_KEY = 'empty_chair_cuts_by_lang'
 AUDIO_HINT = (
-    'Свою дорожку синхронизируйте с началом Veo-видео. '
-    'Обрежьте запись внутри последнего слова. На этом же кадре Вася исчезнет.'
+    'В монтаже каждая из трёх реплик обрывается внутри слова, и сразу появляется пустой стул. '
+    'Если используете свою дорожку, синхронизируйте её с началом Veo-видео.'
 )
 
 
@@ -185,6 +186,17 @@ async def after_video(update, session):
 async def handle_audio_text(update, session, text):
     command = text.strip().casefold()
     english = 'en' in session.get('target_languages', [])
+    manual = re.fullmatch(r'склейки\s+(ru|en)\s*:\s*(.+)', command)
+    if manual:
+        language, value = manual.groups()
+        pattern = r'\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*'
+        spans = [re.fullmatch(pattern, item) for item in value.split(',')]
+        if language not in (session.get('target_languages') or ['ru']) or len(spans) != 3 or not all(spans):
+            await update.message.reply_text('Укажите три интервала в секундах. Пример «Склейки RU: 0.1–2.05, 2.4–4.12, 4.6–6.45».')
+            return
+        session.setdefault(CUTS_KEY, {})[language] = [tuple(map(float, span.groups())) for span in spans]
+        await update.message.reply_text(f'Три интервала {language.upper()} сохранены. Нажмите «{VEO_AUDIO_BUTTON}».')
+        return
     if command.startswith('фраза en:') and not english:
         try:
             session['story_voiceover_text_en'] = _english_text(text.split(':', 1)[1])
@@ -194,7 +206,7 @@ async def handle_audio_text(update, session, text):
         await begin_english(update.message, session)
     elif command == ENGLISH_BUTTON.casefold() and not english:
         await begin_english(update.message, session)
-    elif command == VEO_AUDIO_BUTTON.casefold() and english and empty_chair.EFFECT.is_file():
+    elif command == VEO_AUDIO_BUTTON.casefold() and empty_chair.EFFECT.is_file():
         await _assemble(update, session)
     else:
         await ask_audio(update.message, session)
@@ -224,6 +236,7 @@ async def _assemble(update, session, *, russian_voice=None):
     from ..generation_store import mark_generation_run_ready
     from ..scene_media_candidates import resolve_latest_approved_scene_video_for_final_build, video_candidate_bytes
     from ..session_store import save_session_if_possible
+    from ..empty_chair_alignment import phrase_spans_for_media
     from .handlers_state_media import _safe_reply_video
 
     languages = session.get('target_languages') or ['ru']
@@ -249,9 +262,23 @@ async def _assemble(update, session, *, russian_voice=None):
                     raise ValueError(f'Не удалось открыть утверждённый клип Veo {language.upper()}.')
                 clip = temp / f'{language}.mp4'
                 clip.write_bytes(video)
+                source_voice = voice if language == 'ru' else None
+                spans = (session.get(CUTS_KEY) or {}).get(language) if source_voice is None else None
+                if spans is None:
+                    script_key = 'story_voiceover_text' if language == 'ru' else 'story_voiceover_text_en'
+                    try:
+                        spans = await asyncio.to_thread(
+                            phrase_spans_for_media, source_voice or clip, language, session[script_key],
+                        )
+                    except ValueError as exc:
+                        await update.message.reply_text(
+                            f'{exc} Можно задать три интервала для исходного аудио Veo. '
+                            f'Пример «Склейки {language.upper()}: 0.1–2.05, 2.4–4.12, 4.6–6.45».'
+                        )
+                        return
                 await asyncio.to_thread(
-                    empty_chair.render_master, clip, voice if language == 'ru' else None,
-                    empty_chair.EFFECT, empty_chair.END_FRAME, output,
+                    empty_chair.render_master, clip, source_voice, empty_chair.EFFECT, empty_chair.END_FRAME,
+                    output, phrase_spans=spans,
                 )
         for language, output in outputs.items():
             if language not in delivered:

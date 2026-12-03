@@ -100,7 +100,7 @@ def test_english_review_opens_only_missing_veo_clip(monkeypatch):
 
 
 @pytest.mark.parametrize('use_veo_audio', [False, True])
-def test_cut_uses_selected_voice_and_shared_ending(tmp_path, use_veo_audio):
+def test_three_hard_cuts_use_selected_voice_and_repeat_shared_ending(tmp_path, use_veo_audio):
     ffmpeg = _resolve_ffmpeg()
     if not ffmpeg:
         pytest.skip('ffmpeg is required for assembly')
@@ -114,13 +114,16 @@ def test_cut_uses_selected_voice_and_shared_ending(tmp_path, use_veo_audio):
     end = tmp_path / 'chair.png'
     final = tmp_path / 'final.mp4'
     create(clip, '-f', 'lavfi', '-i', 'color=red:s=90x160:r=24:d=4',
-           '-f', 'lavfi', '-i', 'sine=frequency=110:duration=2', '-af', 'apad', '-shortest',
+           '-f', 'lavfi', '-i', 'sine=frequency=110:duration=4',
            '-c:v', 'libx264', '-c:a', 'aac')
-    create(voice, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2')
+    create(voice, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4')
     create(effect, '-f', 'lavfi', '-i', 'sine=frequency=880:duration=0.25')
     create(end, '-f', 'lavfi', '-i', 'color=blue:s=90x160', '-frames:v', '1')
 
-    empty_chair.render_master(clip, None if use_veo_audio else voice, effect, end, final)
+    empty_chair.render_master(
+        clip, None if use_veo_audio else voice, effect, end, final,
+        phrase_spans=[(0, 0.5), (1, 1.5), (2, 2.5)],
+    )
 
     def sample_video(time):
         return subprocess.check_output([
@@ -138,8 +141,27 @@ def test_cut_uses_selected_voice_and_shared_ending(tmp_path, use_veo_audio):
         samples = array.array('h', result)
         return sum(a < 0 <= b for a, b in zip(samples, samples[1:]))
 
-    assert _media_duration(final) == pytest.approx(3.5, abs=0.05)
-    assert sample_video(1.95)[0] > 200
-    assert sample_video(2.01)[2] > 200
-    assert count_audio_crossings(1) == pytest.approx(11 if use_veo_audio else 44, abs=2)
-    assert count_audio_crossings(2.05) == pytest.approx(88, abs=2)
+    assert _media_duration(final) == pytest.approx(6.0, abs=0.05)
+    for onset in (0.5, 2.5, 4.5):
+        assert sample_video(onset - 0.05)[0] > 200
+        assert sample_video(onset + 0.01)[2] > 200
+        assert count_audio_crossings(onset - 0.25) == pytest.approx(11 if use_veo_audio else 44, abs=2)
+        assert count_audio_crossings(onset + 0.05) == pytest.approx(88, abs=2)
+
+
+def test_aligns_each_cut_inside_its_own_last_word():
+    script = 'Позвоню маме\nСдам проект\nПоеду на рыба…'
+    recognized = [
+        ('Позвоню', 0.1, 0.68), ('маме', 0.68, 1.24),
+        ('Сдам', 1.46, 1.72), ('проект', 1.72, 2.42),
+        ('Поеду', 2.68, 3.19), ('на', 3.19, 3.34), ('рыбалку', 3.34, 3.92),
+    ]
+
+    ranges = empty_chair.phrase_cut_spans(script, recognized)
+
+    for (segment_start, cut), first, last in zip(ranges, (0, 2, 4), (1, 3, 6), strict=True):
+        assert recognized[first][1] - 0.1 <= segment_start <= recognized[first][1]
+        assert recognized[last][1] < cut < recognized[last][2]
+
+    with pytest.raises(ValueError, match='трёх реплик'):
+        empty_chair.phrase_cut_spans(script, recognized[:-1])
