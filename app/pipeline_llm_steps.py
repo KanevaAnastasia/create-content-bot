@@ -36,13 +36,19 @@ FRUIT_ONLY_FIRST_MOMENT_RULE = (
 )
 
 
-async def gemini_text(prompt: str, *, model_profile: str = GEMINI_MODEL_PROFILE_CREATIVE) -> str:
+async def gemini_text(
+    prompt: str,
+    *,
+    model_profile: str = GEMINI_MODEL_PROFILE_CREATIVE,
+    **request_options: Any,
+) -> str:
     """Вызывает синхронный Gemini в thread pool, чтобы не блокировать event loop бота."""
     return (
         await asyncio.to_thread(
             gemini_generate_sync,
             prompt,
             model_profile=model_profile,
+            **request_options,
         )
         or ""
     ).strip()

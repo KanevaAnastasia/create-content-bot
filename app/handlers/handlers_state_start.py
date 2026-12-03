@@ -2,6 +2,8 @@ from ..story_generation import STORY_VISUAL_STYLES
 from ..discipline_modes import ARCHIVE
 import json
 
+from requests.exceptions import Timeout as RequestTimeout
+
 from ..story_style_previews import (
     PREVIEW_BUTTON, NEXT_BUTTON, PREVIOUS_BUTTON, PAGE_KEY,
     page_rows, page_description, resolve_choice, send_story_style_previews,
@@ -64,6 +66,7 @@ from ..directorial_notes import direction_for_session
 from ..dish_visuals import build_dish_visual_brief
 from ..llm_utils import TEXT_MODEL_PROFILE_SHORT
 from ..llm_utils import GEMINI_MODEL_PROFILE_EDIT, extract_json_object
+from ..llm_queue import LLMCallTimeoutError
 from ..advertising_generation import (
     ADVERTISING_CAMPAIGNS_SESSION_KEY,
     ADVERTISING_CONTENT_TYPE_SESSION_KEY,
@@ -2089,7 +2092,7 @@ async def _continue_after_recipe_approval_plan(
 
     if on_scene_plan_fail is None:
         async def on_scene_plan_fail(p: dict[str, Any]) -> None:
-            if update.message is not None:
+            if update.message is not None and p.get("phase") != "llm_error":
                 await _reply_text_chunked(update, _format_scenes_plan_attempt_notice(p))
 
     if normalize_generation_mode(session.get(GENERATION_MODE_SESSION_KEY)) == GENERATION_MODE_SILENCE:
@@ -2141,6 +2144,14 @@ async def _continue_after_recipe_approval_plan(
     except ServiceUnavailableRetriesExhaustedError as e:
         await update.message.reply_text(str(e))
         return True
+    except (RequestTimeout, LLMCallTimeoutError):
+        logger.exception("scene plan timed out")
+        await _reply_text_with_optional_markup(
+            update,
+            "Модель не ответила вовремя. Нажмите «ОК», чтобы повторить генерацию плана сцен.",
+            reply_markup=ok_only_markup(),
+        )
+        return True
     except Exception as e:
         logger.exception("scene plan failed")
         await update.message.reply_text(f"Ошибка генерации сцен: {_user_error_message(e)}")
@@ -2151,6 +2162,8 @@ async def _continue_after_recipe_approval_plan(
         if isinstance(s, dict)
     ]
     session["state"] = STATE_WAITING_SCENE_APPROVAL
+    if session.get(OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY) == OVERLAY_TITLE_NEXT_RECIPE_PLAN:
+        session.pop(OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY)
     session["viral_concept_brief"] = scenes.get("viral_concept_brief") or viral_brief
     session["romantic_drama_subplot"] = scenes.get("romantic_drama_subplot") or {}
     session["retention_review"] = scenes.get("retention_review") or {}
@@ -2183,7 +2196,7 @@ async def _handle_waiting_recipe_approval_state(
     advice_mode = normalize_generation_mode(session.get(GENERATION_MODE_SESSION_KEY)) == GENERATION_MODE_ADVICE
     if text.lower() in {"ок", "ok", "okay", "approve"}:
         async def _on_scene_plan_fail(p: dict[str, Any]) -> None:
-            if update.message is not None:
+            if update.message is not None and p.get("phase") != "llm_error":
                 await _reply_text_chunked(update, _format_scenes_plan_attempt_notice(p))
 
         full_recipe = str(session.get("recipe_full_text") or "").strip()

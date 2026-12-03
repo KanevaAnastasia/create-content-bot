@@ -29,7 +29,7 @@ from .discipline_modes import (
 )
 from .generation_modes import kling_start_frame_cast
 from .llm_payload import scene_context
-from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
+from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, SCENE_PLAN_READ_TIMEOUT_SEC, extract_json_object, gemini_generate_sync
 from .story_visual_text import STORY_VISUAL_TEXT_RULES
 
 
@@ -67,7 +67,6 @@ STATE_WAITING_STORY_CHARACTER_APPROVAL = "waiting_story_character_approval"
 STORY_MAX_DURATION_SEC = 120.0
 STORY_TARGET_DURATION_SEC = 110.0
 STORY_CLIP_DURATION_SEC = 3.0
-STORY_SCENE_PLAN_READ_TIMEOUT_SEC = 270
 STORY_VOICEOVER_MAX_CHARS = 1520
 STORY_VOICEOVER_MAX_WORDS = 230
 STORY_SAFE_ZOOM_IN_DIRECTION = "slow optical zoom-in within the existing frame"
@@ -1990,7 +1989,7 @@ def generate_story_scene_plan(
     raw = gemini_generate_sync(
         prompt,
         model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
-        read_timeout_sec=STORY_SCENE_PLAN_READ_TIMEOUT_SEC,
+        read_timeout_sec=SCENE_PLAN_READ_TIMEOUT_SEC,
         retry_transport=False,
     )
     data = extract_json_object(raw)

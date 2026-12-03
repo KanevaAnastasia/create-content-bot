@@ -266,6 +266,7 @@ from ..generation_modes import (
     GENERATION_MODE_ADVICE,
     GENERATION_MODE_ADVERTISING,
     GENERATION_MODE_COPY,
+    GENERATION_MODE_LONG,
     GENERATION_MODE_NORMAL,
     GENERATION_MODE_REFERENCE,
     GENERATION_MODE_SESSION_KEY,
@@ -6057,7 +6058,17 @@ async def _handle_waiting_overlay_title_style_approval_state(
             await _ask_series_choice(update, session)
             SESSIONS[chat_id] = session
             return True
-        if next_step == OVERLAY_TITLE_NEXT_RECIPE_PLAN:
+        # Older sessions may have lost this marker when scene planning failed.
+        if next_step == OVERLAY_TITLE_NEXT_RECIPE_PLAN or (
+            not next_step
+            and normalize_generation_mode(session.get(GENERATION_MODE_SESSION_KEY))
+            in {GENERATION_MODE_NORMAL, GENERATION_MODE_LONG, GENERATION_MODE_ADVICE}
+            and session.get("selected_concept")
+            and str(session.get("recipe_full_text") or "").strip()
+            and not session.get("scenes_plan")
+            and not session.get("production")
+        ):
+            session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] = OVERLAY_TITLE_NEXT_RECIPE_PLAN
             SESSIONS[chat_id] = session
             return await _continue_after_recipe_approval_plan(
                 update,
@@ -6308,7 +6319,7 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
     if "добавь сцен" in low_text:
         await update.message.reply_text("Сейчас работает правило 1 шаг рецепта = 1 сцена, поэтому добавить дополнительную сцену нельзя. Могу изменить последнюю сцену на подачу блюда — пришлите правку в этом формате.")
     async def _on_scene_plan_fail_refine(p: dict[str, Any]) -> None:
-        if update.message is not None:
+        if update.message is not None and p.get("phase") != "llm_error":
             await _reply_text_chunked(update, _format_scenes_plan_attempt_notice(p))
     try:
         await reply_text_without_keyboard(update.message, "Дорабатываю план сцен, ждите.")

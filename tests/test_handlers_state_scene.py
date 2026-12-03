@@ -3439,6 +3439,62 @@ def test_overlay_title_recipe_plan_continues_to_viral_plan_after_subtitle_and_st
     assert any("Если план подходит" in text for text in replies)
 
 
+@pytest.mark.parametrize("legacy_session", [False, True])
+def test_recipe_scene_plan_timeout_can_retry_from_title_approval(monkeypatch, legacy_session):
+    from requests.exceptions import ReadTimeout
+    from app.handlers import handlers_state_scene, handlers_state_start
+
+    chat_id = 1038
+    session = {
+        "state": "state_waiting_overlay_title_style_approval",
+        "generation_mode": "normal",
+        "selected_concept": "Филе в сливочном соусе",
+        "recipe_full_text": "Филе, сливки, лук. Обжарить и потушить.",
+        "overlay_title_by_lang": {"ru": "Филе в сливочном соусе"},
+        "overlay_subtitle_decided": True,
+        "scenes_plan": None,
+    }
+    if not legacy_session:
+        session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] = OVERLAY_TITLE_NEXT_RECIPE_PLAN
+    message = SimpleNamespace(text="ОК", reply_text=AsyncMock())
+    update = SimpleNamespace(message=message)
+    production = AsyncMock(side_effect=AssertionError("production cannot start before the scene plan"))
+    monkeypatch.setattr(handlers_state_scene, "_generate_production_after_overlay_title", production)
+    monkeypatch.setattr(handlers_state_scene, "set_generation_run_title_color_for_session", lambda *_: None)
+    monkeypatch.setattr(handlers_state_start, "generate_viral_concept_brief", AsyncMock(return_value={}))
+
+    async def timeout(*args, on_attempt_failure, **kwargs):
+        await on_attempt_failure({"phase": "llm_error", "continuing": False})
+        raise ReadTimeout("read timeout")
+
+    steps = AsyncMock(side_effect=[
+        {"json_plan": [{"scene": 1, "text": "Сцена"}], "text_plan": "1. Сцена"},
+    ])
+    monkeypatch.setattr(handlers_state_start, "generate_scenes_plan", timeout)
+
+    async def approve():
+        return await handlers_state_scene._handle_waiting_overlay_title_style_approval_state(
+            update, None, chat_id=chat_id, session=session, text="ОК",
+        )
+
+    asyncio.run(approve())
+
+    replies = [call.args[0] for call in message.reply_text.await_args_list]
+    assert len(replies) == 2
+    assert "Модель не ответила вовремя" in replies[-1]
+    assert "ОК" in replies[-1]
+    assert session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] == OVERLAY_TITLE_NEXT_RECIPE_PLAN
+    assert session["scenes_plan"] is None
+
+    monkeypatch.setattr(handlers_state_start, "generate_scenes_plan", steps)
+    asyncio.run(approve())
+
+    steps.assert_awaited_once()
+    assert session["state"] == "waiting_scene_approval"
+    assert OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY not in session
+    production.assert_not_called()
+
+
 def test_silence_scene_plan_feedback_regenerates_scene_plan_before_production(monkeypatch):
     replies: list[str] = []
     captured: dict[str, object] = {}

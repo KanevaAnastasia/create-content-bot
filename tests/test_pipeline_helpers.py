@@ -49,6 +49,29 @@ def _long_scene(scene: int, *, model: str = "veo3_fast", action: str | None = No
     }
 
 
+def test_recipe_scene_plan_waits_longer_without_resubmitting_read_timeout(monkeypatch):
+    from unittest.mock import Mock
+
+    from requests.exceptions import ReadTimeout
+
+    from app import llm_utils
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("TEXT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr(llm_utils, "selected_text_model", lambda: None)
+    monkeypatch.setattr(llm_utils, "resolve_llm_generate_timeout_sec", lambda: 300)
+    monkeypatch.setattr(llm_utils, "submit_llm", lambda fn: fn())
+    monkeypatch.setattr(llm_utils.time, "sleep", lambda _: None)
+    post = Mock(side_effect=ReadTimeout("read timeout"))
+    monkeypatch.setattr(llm_utils.requests, "post", post)
+
+    with pytest.raises(ReadTimeout):
+        asyncio.run(pipeline.generate_scenes_plan("Пирог", full_recipe_text="Замесить тесто и испечь."))
+
+    assert post.call_count == 1
+    assert post.call_args.kwargs["timeout"] == (15, 270)
+
+
 def test_generate_scenes_plan_long_mode_keeps_24_horizontal_veo_scenes(monkeypatch):
     scenes = [
         _long_scene(1, action="Аппетитная презентация готового блюда на тарелке."),
@@ -56,7 +79,7 @@ def test_generate_scenes_plan_long_mode_keeps_24_horizontal_veo_scenes(monkeypat
         *[_long_scene(i) for i in range(3, 25)],
     ]
 
-    async def fake_gemini_text(_prompt: str) -> str:
+    async def fake_gemini_text(_prompt: str, **_kwargs) -> str:
         return json.dumps(scenes, ensure_ascii=False)
 
     monkeypatch.setattr(pipeline_llm_steps, "gemini_text", fake_gemini_text)
@@ -514,7 +537,7 @@ def test_generate_scenes_plan_keeps_drama_in_data_not_approval_text(monkeypatch)
     )
     monkeypatch.setattr(pipeline, "get_scenes_plan", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "set_scenes_plan", lambda *a, **k: None)
-    async def _fake_gemini_text(_prompt: str) -> str:
+    async def _fake_gemini_text(_prompt: str, **_kwargs) -> str:
         return json.dumps(scenes_payload, ensure_ascii=False)
 
     monkeypatch.setattr("app.pipeline_llm_steps.gemini_text", _fake_gemini_text)
@@ -561,7 +584,7 @@ def test_generate_scenes_plan_infers_and_keeps_zaya_drama_from_refine(monkeypatc
     monkeypatch.setattr(pipeline, "get_scenes_plan", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "set_scenes_plan", lambda *a, **k: None)
 
-    async def _fake_gemini_text(_prompt: str) -> str:
+    async def _fake_gemini_text(_prompt: str, **_kwargs) -> str:
         return json.dumps(scenes_payload, ensure_ascii=False)
 
     monkeypatch.setattr("app.pipeline_llm_steps.gemini_text", _fake_gemini_text)
@@ -607,7 +630,7 @@ def test_generate_scenes_plan_remove_white_cat_feedback_strips_neighbor_subplot(
     monkeypatch.setattr(pipeline, "get_scenes_plan", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "set_scenes_plan", lambda *a, **k: None)
 
-    async def _fake_gemini_text(_prompt: str) -> str:
+    async def _fake_gemini_text(_prompt: str, **_kwargs) -> str:
         return json.dumps(scenes_payload, ensure_ascii=False)
 
     monkeypatch.setattr("app.pipeline_llm_steps.gemini_text", _fake_gemini_text)
@@ -669,7 +692,7 @@ def test_silence_scene_feedback_pins_hook_beats_asmr_and_loop(monkeypatch):
 
     captured: list[str] = []
 
-    async def _fake_gemini_text(prompt: str) -> str:
+    async def _fake_gemini_text(prompt: str, **_kwargs) -> str:
         captured.append(prompt)
         return json.dumps(scenes_payload, ensure_ascii=False)
 
@@ -1824,7 +1847,7 @@ def test_explicit_scene_only_revision_preserves_other_scenes_after_postprocessin
     generated = [{"scene": n, "text": f"Самовольная фраза {n}",
                   "action": "Бабушка ставит пергамент в аэрогриль", "model": "veo3_fast"}
                  for n in range(1, 7)]
-    async def fake_model(prompt):
+    async def fake_model(prompt, **_kwargs):
         return json.dumps(generated, ensure_ascii=False)
     monkeypatch.setattr(pipeline_llm_steps, "gemini_text", fake_model)
     result = asyncio.run(pipeline.generate_scenes_plan(
@@ -1842,7 +1865,7 @@ def test_explicit_scene_only_revision_preserves_other_scenes_after_postprocessin
 
 @pytest.mark.parametrize("numbers", [[1,2,3,4], [1,2,3,3,5,6]])
 def test_scene_only_revision_rejects_renumbering_instead_of_replacing_plan(monkeypatch, numbers):
-    async def fake_model(prompt):
+    async def fake_model(prompt, **_kwargs):
         return json.dumps([{"scene": n, "text": "новый", "action": "ставит"} for n in numbers])
     monkeypatch.setattr(pipeline_llm_steps, "gemini_text", fake_model)
     with pytest.raises(ValueError, match="структуру"):
