@@ -1829,6 +1829,14 @@ async def _generate_image(update: Update, session: dict[str, Any], *, target: st
     if target == "character":
         base = str(data.get("appearance") or "")
         feedback = list(data.get("character_feedback") or [])
+        character_intro = f"Персонаж по имени {data.get('character_name')}. Создай чистый визуальный референс персонажа."
+        if session.get("project_workspace_mode") is True:
+            short_description = str(data.get("short_description") or "").strip()
+            if short_description:
+                character_intro += f" Краткое описание: {short_description}."
+            character_intro += (
+                " Одежду и остальные детали внешности возьми из промпта пользователя, если они в нём указаны."
+            )
         style_reference = _primary_character_style_reference(session)
         refs = [style_reference[1]] if style_reference is not None else []
         style_rule = ""
@@ -1842,7 +1850,7 @@ async def _generate_image(update: Update, session: dict[str, Any], *, target: st
         prefix = "\n\n".join(
             item
             for item in (
-                f"Персонаж по имени {data.get('character_name')}. Создай чистый визуальный референс персонажа.",
+                character_intro,
                 style_rule,
             )
             if item
@@ -3201,7 +3209,10 @@ async def guest_on_text(update: Update, context: ContextTypes.DEFAULT_TYPE, iden
                 await _reply(update, "Пришлите изображение персонажа.", markup=guest_keyboard_for_session(session))
             else:
                 session["state"] = STATE_CHARACTER_APPEARANCE
-                await _reply(update, "Опишите внешность персонажа.", markup=guest_keyboard_for_session(session))
+                appearance_hint = "Опишите внешность персонажа."
+                if session.get("project_workspace_mode") is True:
+                    appearance_hint = "Опишите внешность и одежду персонажа. Например, «Дочка в платье, в полный рост»."
+                await _reply(update, appearance_hint, markup=guest_keyboard_for_session(session))
             return
 
         if state == STATE_CHARACTER_APPEARANCE:
