@@ -495,6 +495,10 @@ def test_topics_request_only_five_cards_and_enforce_four_culinary_one_household(
     assert len(calls) == 1
     assert '"candidates"' not in calls[0] and '"scores"' not in calls[0]
     assert '"examples"' not in calls[0]
+    assert "применить советы к нескольким знакомым случаям" in calls[0]
+    assert "Как выбрать посуду для духовки?" in calls[0]
+    assert "Как дольше сохранить продукты?" in calls[0]
+    assert "angle: одно короткое предложение, где видно, какие случаи разберёт статья" in calls[0]
 
 
 @pytest.mark.parametrize("problem", ["narrow", "wrong_ratio", "wrong_section", "long_title", "long_angle", "duplicate", "newline"])
