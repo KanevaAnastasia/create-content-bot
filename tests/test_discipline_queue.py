@@ -377,6 +377,38 @@ def test_review_plan_is_visible_but_never_added_to_approved_voice(db):
         assert session['story_voiceover_text']==row.script
 
 
+def test_queue_script_refinement_can_use_fact_notes_and_preserves_current_text_on_failure(db, monkeypatch):
+    from app.handlers import handlers_state_scene as handler
+    from app.story_generation import StoryVoiceoverFeedbackError, archive_story_voiceover_version
+
+    idea = add(db)
+    with db() as s:
+        row = s.get(DisciplineIdea, idea)
+        row.sources = [{'url': 'https://example.com/study', 'note': 'Обзор 317 экспериментов.'}]
+        s.commit()
+        session = q.build_story_session(row)
+    prior = archive_story_voiceover_version(session, {
+        'title': session['story_title'], 'voiceover_text': session['story_voiceover_text'],
+    }, stage='refinement', feedback='Дайте точное число экспериментов.')
+    monkeypatch.setattr(handler, 'SESSIONS', state.SESSIONS)
+
+    def reject_example(_source, **kwargs):
+        assert kwargs['source_notes'] == ['Обзор 317 экспериментов.']
+        assert kwargs['previous_feedback'] == 'Дайте точное число экспериментов.'
+        raise StoryVoiceoverFeedbackError('В конце нет объяснения.')
+
+    monkeypatch.setattr(handler, 'generate_story_voiceover', reject_example)
+    up = update('Добавьте объяснение в конце.')
+    asyncio.run(handler._handle_waiting_story_script_approval_state(up, None, chat_id=123, session=session,
+                                                                   text=up.message.text))
+
+    assert session['state'] == 'waiting_story_script_approval'
+    assert session['story_voiceover_text'] == 'Точный утверждённый текст.'
+    assert session['story_voiceover_versions'] == [prior]
+    assert 'В конце нет объяснения.' in up.message.reply_text.await_args.args[0]
+    assert up.message.reply_text.await_args.kwargs['reply_markup'] is not None
+
+
 def test_article_work_cannot_be_overwritten_by_old_card(db,monkeypatch):
     from app import article_store
     idea=add(db,status='offered')

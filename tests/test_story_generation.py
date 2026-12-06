@@ -259,6 +259,54 @@ def test_story_voiceover_returns_oversized_text_for_human_review_without_retry(m
     assert len(prompts) == 1
 
 
+def test_story_voiceover_retries_when_revision_omits_requested_ending(monkeypatch):
+    original = "Спрячьте ответ и попробуйте вспомнить слово."
+    corrected = original + " Почему это работает? Вы тренируетесь вспоминать без подсказки."
+    prompts = []
+    responses = iter([
+        {"title": "Карточки", "voiceover_text": "Попробуйте вспомнить слово, закрыв ответ."},
+        {"missing_changes": ["В финале нет вопроса и объяснения."]},
+        {"title": "Карточки", "voiceover_text": corrected},
+        {"missing_changes": []},
+    ])
+
+    def fake_gemini(prompt, **kwargs):
+        prompts.append(prompt)
+        return json.dumps(next(responses), ensure_ascii=False)
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", fake_gemini)
+    result = story_generation.generate_story_voiceover(
+        original, previous_text=original, previous_title="Карточки",
+        user_feedback="В конце добавь вопрос «Почему это работает?» и объяснение.",
+        previous_feedback="Сохрани совет закрыть ответ.",
+        source_notes=["Проверенный источник: 317 экспериментов."],
+    )
+
+    assert result["voiceover_text"] == corrected
+    assert len(prompts) == 4
+    assert all("Почему это работает?" in prompt for prompt in prompts)
+    assert all("317 экспериментов" in prompt for prompt in prompts)
+    assert "Сохрани совет закрыть ответ." in prompts[0]
+    assert "В финале нет вопроса и объяснения." in prompts[2]
+
+
+def test_story_voiceover_rejects_revision_after_second_incomplete_attempt(monkeypatch):
+    responses = iter([
+        {"title": "Карточки", "voiceover_text": "Откройте карточку завтра."},
+        {"missing_changes": ["Нет объяснения."]},
+        {"title": "Карточки", "voiceover_text": "Вернитесь к карточке завтра."},
+        {"missing_changes": ["Нет объяснения."]},
+    ])
+    monkeypatch.setattr(story_generation, "gemini_generate_sync",
+                        lambda *args, **kwargs: json.dumps(next(responses), ensure_ascii=False))
+
+    with pytest.raises(ValueError, match="Нет объяснения"):
+        story_generation.generate_story_voiceover(
+            "Вернитесь к карточкам.", previous_text="Вернитесь к карточкам.",
+            user_feedback="Объясни, почему это помогает.",
+        )
+
+
 def test_story_voiceover_versions_archive_every_text_without_overwriting():
     session: dict = {}
     first = {

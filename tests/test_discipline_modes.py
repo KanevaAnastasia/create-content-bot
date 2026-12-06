@@ -140,6 +140,8 @@ def test_scenario_generation_and_refinement_keep_format(monkeypatch,mode):
     prompts=[]
     def fake(prompt,**kwargs):
         prompts.append(prompt)
+        if 'ключом missing_changes' in prompt:
+            return json.dumps({'missing_changes': []})
         return json.dumps({'title':'Неверный заголовок','voiceover_text':'У меня нет времени. А что если пересмотреть задачи?'},ensure_ascii=False)
     monkeypatch.setattr(story_generation,'gemini_generate_sync',fake)
     result=story_generation.generate_story_voiceover('Не успеваю читать',discipline_mode=mode,user_feedback='Короче',previous_text='Предыдущий текст')

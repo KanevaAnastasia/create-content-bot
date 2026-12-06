@@ -114,6 +114,17 @@ def card_messages(row):
     return [block[i:i+3500] for block in blocks for i in range(0, len(block), 3500)]
 
 
+def story_source_notes(idea_id):
+    try:
+        key = uuid.UUID(str(idea_id))
+    except ValueError:
+        return []
+    with SessionLocal() as db:
+        idea = db.get(DisciplineIdea, key)
+        sources = idea.sources if idea and isinstance(idea.sources, list) else []
+        return [str(source['note']) for source in sources if isinstance(source, dict) and source.get('note')]
+
+
 def _session(chat_id):
     # Unlike the convenience registry, fail closed if persistence cannot be read.
     from .state import get_loaded_session, SESSIONS

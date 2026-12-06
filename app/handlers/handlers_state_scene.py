@@ -366,6 +366,7 @@ from ..story_generation import (
     STORY_VOICEOVER_EN_SESSION_KEY,
     STORY_VOICEOVER_VERSIONS_SESSION_KEY,
     STORY_VOICEOVER_VERSIONS_EN_SESSION_KEY,
+    StoryVoiceoverFeedbackError,
     archive_story_english_voiceover_version,
     archive_story_voiceover_version,
     archive_story_subject_titles,
@@ -2490,6 +2491,27 @@ async def _refine_story_voiceover(
     if not source or not previous:
         await update.message.reply_text("Не вижу исходную историю или предыдущий текст. Начните генерацию заново.")
         return True
+    title = session.get(STORY_TITLE_SESSION_KEY)
+    previous_feedback = next((
+        item.get("feedback") for item in reversed(session.get(STORY_VOICEOVER_VERSIONS_SESSION_KEY) or [])
+        if isinstance(item, dict) and item.get("voiceover_text") == previous and item.get("title") == title
+        and item.get("stage") == "refinement"
+    ), None)
+
+    def revise():
+        from ..discipline_queue import KEY as QUEUE_ID_KEY, story_source_notes
+
+        idea_id = session.get(QUEUE_ID_KEY)
+        return generate_story_voiceover(
+            source,
+            user_feedback=feedback,
+            previous_text=previous,
+            previous_title=title,
+            previous_feedback=previous_feedback,
+            source_notes=story_source_notes(idea_id) if idea_id else None,
+            discipline_mode=session.get("discipline_narrative_mode"),
+        )
+
     session["state"] = STATE_REFINING_STORY_SCRIPT
     SESSIONS[chat_id] = session
     try:
@@ -2499,14 +2521,17 @@ async def _refine_story_voiceover(
             context,
             chat_id,
             "refine_story_voiceover",
-            lambda: asyncio.to_thread(
-                generate_story_voiceover,
-                source,
-                user_feedback=feedback,
-                previous_text=previous,
-                **({"discipline_mode": session["discipline_narrative_mode"]} if session.get("discipline_narrative_mode") else {}),
-            ),
+            lambda: asyncio.to_thread(revise),
         )
+    except StoryVoiceoverFeedbackError as e:
+        session["state"] = STATE_WAITING_STORY_SCRIPT_APPROVAL
+        SESSIONS[chat_id] = session
+        await _reply_text_with_optional_markup(
+            update,
+            f"Правка внесена не полностью. Текущий текст сохранён.\n\n{str(e)[:800]}",
+            reply_markup=_story_script_approval_markup(),
+        )
+        return True
     except ServiceUnavailableRetriesExhaustedError as e:
         await update.message.reply_text(str(e))
         session["state"] = STATE_WAITING_STORY_SCRIPT_APPROVAL
