@@ -1,6 +1,6 @@
 """Editorial vocabulary and generation constraints; not a virality scoring model."""
 from textwrap import shorten
-from .camera_direction import MATCH_CUT_LABELS, format_camera_summary, next_shot_match
+from .camera_direction import MATCH_CUT_LABELS, format_camera_summary, format_scene_priority, next_shot_match
 
 TECHNIQUES = {
     'attention': (
@@ -99,8 +99,8 @@ SHOT_DIRECTION_RULES = (
     'Это секунды внутри клипа от 0 до generation_duration_sec. Интервалы идут подряд без наложений и пропусков. '
     'Привяжи ключевой жест, его видимый результат и движение камеры к отдельным интервалам. '
     'В первом интервале сразу начни действие; оставь в конце короткую паузу только если она нужна для чтения результата. '
-    'performance_direction: видимый вопрос или препятствие в начале, взгляд/подготовка, один ключевой жест, '
-    'последствие и читаемая реакция; исходная и конечная позы. Выбери один операторский акцент '
+    'В performance_direction в одном-двух коротких предложениях назови, что именно зритель должен заметить: '
+    'важную деталь действия, реакцию или перемену света, без пересказа всего плана. Выбери один операторский акцент '
     '(крупная реакция, через плечо, POV, перевод фокуса, раскрытие или мотивированное приближение) '
     'и один-два подходящих анимационных приёма (anticipation, дуга, контраст темпа, ease-out, '
     'запаздывание вторичного движения, живая пауза). Назови, что именно движется и зачем зрителю это видеть. '
@@ -131,12 +131,12 @@ def format_story_camera_plan(scene: dict) -> str:
     if scene.get('generation_mode') != 'story':
         return ''
 
-    camera = format_camera_summary(scene)
-    lines = [camera] if camera else []
+    priority = format_scene_priority(scene)
+    lines = list(filter(None, (format_camera_summary(scene), priority)))
     match = next_shot_match(scene)
     details = (
         ('В начале', scene.get('opening_match_pose')),
-        ('В кадре', scene.get('performance_direction') or scene.get('display_action') or scene.get('action')),
+        ('В кадре', None if priority else scene.get('display_action') or scene.get('action')),
         (MATCH_CUT_LABELS[match[0]] if match else 'Финал плана', scene.get('cut_to_next')),
     )
     for label, value in details:

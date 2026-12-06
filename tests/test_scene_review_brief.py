@@ -180,6 +180,7 @@ def test_planned_camera_motion_is_visible_in_review_and_applies_only_to_video():
 def test_story_end_frame_review_shows_purpose_and_compact_camera():
     scene = {
         "generation_mode": "story", "shot_type": "close-up", "action": "Вася тянется к карточке.",
+        "performance_direction": "Зазор между пальцами и меткой виден на фоне тёплого света лампы.",
         "camera_design": {"planned_move": "stationary_handheld", "framing": "Низко у столешницы.",
                           "camera_motion": "Едва заметное покачивание по ходу движения ладони."},
         "end_frame_requested": True, "end_frame_prompt": "Ладонь зависла над карточкой.",
@@ -189,6 +190,7 @@ def test_story_end_frame_review_shows_purpose_and_compact_camera():
     scenes = [scene, {"action": "Вася отводит руку."}]
     review = format_scene_review(scenes, 0, stage="end")
     assert "Камера. Крупный план." in review
+    assert f"Что важно. {scene['performance_direction']}" in review
     assert "Едва заметное покачивание по ходу движения" not in review
     assert "Зачем нужен конечный кадр. Склейка по композиции. На следующее утро ладонь в том же месте." in review
     assert review.count(scene["next_start_pose"]) == 1

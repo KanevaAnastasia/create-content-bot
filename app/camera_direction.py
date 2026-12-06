@@ -51,8 +51,8 @@ SCENE_REVIEW_PLANNING = (
     "Если выбран код, укажи в camera_motion только привязку к действию и нужную точку остановки, без второй команды камеры. "
     "Для особого движения вне каталога оставь planned_move пустым. Для такого движения в Kling добавь camera_prompt_en. "
     "Поле selected_move в новых планах не заполняй, оно сохраняется для ручного выбора. "
-    "Для каждой сцены опиши performance_direction по-русски: что зритель замечает первым, "
-    "какое действие и его результат нужно увидеть. В start_frame_state отдельно опиши неподвижную позу, расстояние "
+    "Для каждой сцены запиши в performance_direction главное, что зритель должен заметить, в одном-двух коротких "
+    "предложениях. В start_frame_state отдельно опиши неподвижную позу, расстояние "
     "от руки до предмета и исходное состояние предметов за мгновение до первого нового действия клипа. "
     "Поза «садится» или «берёт» недостаточна: уточни, что сиденье ещё свободно или рука ещё не касается предмета. "
     "Если сцена открывается посреди уже идущего процесса, зафиксируй состояние до первого изменения в этом клипе. "
@@ -318,6 +318,14 @@ def format_camera_summary(scene: dict) -> str:
     return ". ".join(parts) + "." if parts else ""
 
 
+def format_scene_priority(scene: dict) -> str:
+    priority = _scene_note(scene, "performance_direction", width=500)
+    action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step", width=500)
+    if not priority or priority.rstrip(".") == action.rstrip("."):
+        return ""
+    return f"Что важно. {shorten(priority, width=180, placeholder='…')}"
+
+
 def next_shot_match(scene: dict) -> tuple[str, str] | None:
     kind = str(scene.get("match_cut") or "").strip().lower()
     pose = " ".join(str(scene.get("next_start_pose") or "").split())[:500]
@@ -392,11 +400,14 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     lines = [f"Сцена {index + 1}/{len(scenes)}. {title}"]
     if action:
         lines.append(f"Действие. {action}")
-    if direction and direction != action and (not story or not action):
+    if not story and direction and direction != action:
         lines.append(f"Акцент. {direction}")
     camera_summary = format_camera_summary(scene) if story else framing or camera
     if camera_summary:
         lines.append(f"Камера. {camera_summary}")
+    priority = format_scene_priority(scene) if story else ""
+    if priority:
+        lines.append(priority)
     state = _scene_note(scene, "start_frame_state", width=360)
     if state:
         lines.append(f"Стартовая поза и предметы. {state}")

@@ -19,7 +19,7 @@ from typing import Any
 from . import inner_boss_mix
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL, apply_camera_design,
-    effective_camera_move, format_camera_summary, format_end_frame_purpose, next_shot_match, prefix_camera_move,
+    effective_camera_move, format_camera_summary, format_end_frame_purpose, format_scene_priority, next_shot_match, prefix_camera_move,
     scene_camera_design, selected_camera_move,
 )
 from .day_story_silent import SILENT_KEY
@@ -2509,6 +2509,9 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
         camera = format_camera_summary(scene)
         if camera:
             block += f"\nКамера. {camera}"
+        priority = format_scene_priority(scene)
+        if priority:
+            block += f"\n{priority}"
         purpose = format_end_frame_purpose(scene, has_next_scene=index < len(scenes))
         if purpose and index < len(scenes) and next_shot_match(scene):
             block += f"\nКонечный кадр. {str(scene['cut_to_next']).strip()}"
