@@ -24,7 +24,7 @@ from .camera_direction import (
 from .day_story_silent import SILENT_KEY
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
 from .discipline_modes import (
-    ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
+    ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LEARNING, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
     SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
     script_direction, visual_direction,
 )
@@ -34,7 +34,7 @@ from .llm_utils import (
     GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT, SCENE_PLAN_READ_TIMEOUT_SEC,
     extract_json_object, gemini_generate_sync,
 )
-from .story_visual_text import STORY_VISUAL_TEXT_RULES
+from .story_visual_text import clean_learning_visual_text, apply_story_visual_text_policy, story_visual_text_rules
 from .text_settings import LEGACY_GUEST_TEXT
 
 
@@ -1969,7 +1969,7 @@ def generate_story_scene_plan(
             "Обе панели «Двух исходов» сохраняют один ракурс и видимую границу. "
             "Выбранное движение синхронно в обеих панелях, граница панелей остаётся на месте. "
         )
-    if narrative_format in {*STORY_CAST_MODES, DAY_STORY}:
+    if narrative_format in {*STORY_CAST_MODES, DAY_STORY, LEARNING}:
         camera_instruction = (
             "Крупный план реакции и предметная деталь приветствуются. Выбирай крупность по смыслу. "
             "В большинстве клипов одно мотивированное движение камеры. "
@@ -2021,10 +2021,6 @@ def generate_story_scene_plan(
             "короткая законченная ключевая реплика, заслуживающая отдельного экранного акцента. "
             "Для остальных поставь accent=false. Надписи добавит монтаж. "
         )
-    prop_example = (
-        "Для истории Кинга важны машинка и рукопись; не создавай отдельный референс каждому листу. "
-        if narrative_format != LITERARY else ""
-    )
     prompt = (
         "Ты режиссёр короткой немой визуальной истории под уже утверждённую закадровую дорожку. "
         "Верни только JSON-объект с ключами characters, props, scenario_environment, historical_environment и beats. "
@@ -2038,10 +2034,8 @@ def generate_story_scene_plan(
         "requires_reference. Description фиксирует лицо, волосы, телосложение и отличительные признаки; одежда исторически точна.\n"
         "props — только основной сюжетный реквизит, узнаваемый в двух или более сценах, обычно 0–2 предмета, максимум 3. "
         "Не включай чашки, столы, комнаты, карандаши и бытовые мелочи: сохраняй их описанием в location и continuity_anchors. "
-        f"{prop_example}"
         "Каждый prop: id с префиксом prop_, display_name, description (форма, размер, материал, цвет), reference_prompt, is_key_story_prop. Последнее true только для главного сюжетного предмета, не для фонового реквизита. "
-        "В description и reference_prompt предмета явно зафиксируй язык необходимой надписи и точное оригинальное название, если оно известно из источника. "
-        f"{STORY_VISUAL_TEXT_RULES}\n"
+        f"{story_visual_text_rules(narrative_format)}\n"
         "В каждом clip_visual добавь props: точные id только видимых в этом кадре предметов из props. "
         f"Каждый beat: beat, visual_concept, clip_visuals. Число clip_visuals равно числу {clips_key} "
         "этого semantic_beat. Если в клипе нет narration_excerpt, возьми его из указанного semantic_beat. "
@@ -2132,6 +2126,10 @@ def generate_story_scene_plan(
         and item["display_name"].casefold() not in {"анастасия", "anastasia", "кнопка", "knopka"}
     } if discipline_project and narrative_format not in STORY_CAST_MODES else {}
     props = _normalize_story_character_bible(data.get("props"))
+    if narrative_format == LEARNING:
+        for prop in props:
+            for key in ("description", "reference_prompt"):
+                prop[key] = clean_learning_visual_text(prop[key]) or "Предмет с чистой матовой поверхностью."
     if len(props) > 3 or any(not p["id"].startswith("prop_") for p in props):
         raise ValueError("Выберите не более трёх основных предметов с id prop_. Мелочи опишите в сценах.")
     prop_ids = {p["id"] for p in props}
@@ -2160,6 +2158,8 @@ def generate_story_scene_plan(
         if any(v not in prop_ids for v in scene_props):
             raise ValueError("В сцене указан предмет без описания в props.")
         visual = " ".join(str(candidate.get("visual") or window["narration_excerpt"] or "Переходный атмосферный кадр").split())
+        if narrative_format == LEARNING:
+            visual = clean_learning_visual_text(visual) or "Герой смотрит на предмет опыта перед следующим действием."
         age = _normalize_grandma_age(candidate.get("grandma_age"))
         cat_present = bool(candidate.get("cat_present"))
         chars = [_story_character_id(item) for item in candidate.get("characters") or []]
@@ -2603,9 +2603,9 @@ def _fallback_start_prompt(scene: dict[str, Any]) -> str:
         f"Цветовая гамма: {scene.get('color_palette') or 'гармоничная цветная палитра проекта'}. "
         f"{era_line}Начальный план: {scene.get('shot_type')}. "
         "Без добавленных логотипов, водяных знаков и субтитров. "
-        + STORY_VISUAL_TEXT_RULES
+        + story_visual_text_rules(scene.get(MODE_KEY))
     )
-    return _ensure_story_environment_in_start_prompt(prompt, scene)
+    return apply_story_visual_text_policy(_ensure_story_environment_in_start_prompt(prompt, scene), scene.get(MODE_KEY))
 
 
 def story_video_generation_duration(scene: dict[str, Any]) -> int:
@@ -2730,6 +2730,7 @@ def generate_story_production(
     )
     style_config = story_visual_style_config(style_key)
     reference_style_only = story_style_uses_character_references_only(style_key)
+    visual_text_mode = LEARNING if any(scene.get(MODE_KEY) == LEARNING for scene in safe_scenes_plan) else None
     payload = {
         "scenes": safe_scenes_plan,
         "previous_prompts": previous_enriched_scenes or [],
@@ -2759,10 +2760,10 @@ def generate_story_production(
         "Later clips may use the approved varied tracking shot, POV shot, optical zoom-in, over-the-shoulder shot, gentle orbit shot "
         "or another planned camera technique that stays within the source frame. "
     )
-    if any(scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} for scene in safe_scenes_plan):
+    if any(scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY, LEARNING} for scene in safe_scenes_plan):
         camera_instruction = (
             "Respect each approved camera preset, or camera_direction if there is no preset. "
-            "Do not add an unplanned zoom or camera move. Stay inside the source-image boundaries. "
+            "Keep the camera inside the source-image boundaries unless the approved move calls for a reveal. "
         )
     prompt = (
         "Create production prompts for an approved narrated story timeline. Return only a JSON object with key prompts, "
@@ -2786,7 +2787,7 @@ def generate_story_production(
         + style_instruction
         +
         "No added text overlays, subtitles, logos or watermarks.\n"
-        f"{STORY_VISUAL_TEXT_RULES}\n"
+        f"{story_visual_text_rules(visual_text_mode)}\n"
         "VIDEO: use each scene's generation_duration_sec exactly as planned for the Kling 3.0 image-to-video motion prompt in English. "
         f"{audio_instruction}"
         f"{camera_instruction}"
@@ -2885,6 +2886,11 @@ def generate_story_production(
         video_prompt = prefix_camera_move(scene, video_prompt)
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
         video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)
+        mode = scene.get(MODE_KEY)
+        start_prompt = apply_story_visual_text_policy(start_prompt, mode)
+        if end_frame_requested:
+            end_prompt = apply_story_visual_text_policy(end_prompt, mode)
+        video_prompt = apply_story_visual_text_policy(video_prompt, mode)
         excerpt = str(scene.get("narration_excerpt") or scene.get("text") or "").strip()
         scene_out = dict(scene)
         scene_out.update(

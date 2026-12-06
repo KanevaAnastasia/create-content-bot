@@ -582,7 +582,7 @@ async def _translate_overlay_title_to_en(
     prompt = (
         "Translate this short social-video title from Russian to natural English.\n"
         "Keep it concise, catchy, and suitable as an on-video title.\n"
-        "Do not transliterate Cyrillic letters; translate the meaning.\n"
+        "Do not transliterate.\n"
         "Examples: Кабачковая икра -> Zucchini Caviar; Малосольные огурцы -> Quick Pickles.\n"
         "Return only the English title, no quotes and no comments.\n\n"
         f"Russian title:\n{ru_title.strip()}"
@@ -2184,23 +2184,27 @@ def _story_character_reference_prompt(
     story_visual_style: str | None = None,
     feedback: str = "",
     has_project_style_reference: bool = False,
+    narrative_mode: str | None = None,
 ) -> str:
-    from ..story_visual_text import STORY_VISUAL_TEXT_RULES
+    from ..story_visual_text import apply_story_visual_text_policy, story_visual_text_rules
+
+    rules = story_visual_text_rules(narrative_mode)
     if character.get("entity_type") == "prop":
         style = story_visual_style_config(story_visual_style)
         style_direction = style.get('prop_prompt') or style['prompt']
         if not style_direction and has_project_style_reference:
             style_direction = 'Сохрани технику изображения и материалы приложенного стилевого референса.'
         style_clause = f"Стиль {style['label']}. {style_direction} " if style_direction else ''
-        return (
+        prompt = (
             f"Создай референс одного сюжетного предмета: {character.get('display_name')}. "
             f"{style_clause}"
             "На нейтральном фоне покажи предмет целиком и один дополнительный ракурс. "
             "Без людей, лиц, рук, окружения и добавленных логотипов. Форма и масштаб предмета едины. "
             f"Описание: {character.get('description')}. {character.get('reference_prompt')}. "
             f"Правка пользователя: {feedback}\n"
-            + STORY_VISUAL_TEXT_RULES
+            + rules
         )
+        return apply_story_visual_text_policy(prompt, narrative_mode)
     age_stage = str(character.get("age_stage") or "adult")
     same_group = str(character.get("same_person_group") or character.get("id") or "")
     style_config = story_visual_style_config(story_visual_style)
@@ -2223,7 +2227,7 @@ def _story_character_reference_prompt(
         "Создай чистый character reference sheet для повторяющегося персонажа художественной книги. "
         if literary else "Создай чистый character reference sheet для повторяющегося героя истории. "
     )
-    return (
+    prompt = (
         reference_subject
         + "Вертикальное изображение 9:16, без текста, букв, подписей, логотипов и рамок. "
         "Покажи одного и того же персонажа дважды: крупный портрет лица и фигуру в полный рост в нейтральной позе. "
@@ -2238,8 +2242,9 @@ def _story_character_reference_prompt(
         f"Описание героя: {character.get('description')}.\n"
         f"Уточнение для референса: {character.get('reference_prompt')}.\n"
         + (f"Правка пользователя: {feedback.strip()}.\n" if feedback.strip() else "")
-        + STORY_VISUAL_TEXT_RULES
+        + rules
     )
+    return apply_story_visual_text_policy(prompt, narrative_mode)
 
 
 def _store_story_character_image(chat_id: int, character_id: str, image_bytes: bytes) -> str:
@@ -2342,6 +2347,7 @@ async def _generate_story_character_reference(
                 story_visual_style=style_key,
                 feedback=feedback,
                 has_project_style_reference=bool(primary_style_refs),
+                narrative_mode=session.get("discipline_narrative_mode"),
             ) + identity_direction,
             reference_images=references or None,
             aspect_ratio="9:16",

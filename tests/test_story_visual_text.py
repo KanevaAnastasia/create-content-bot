@@ -1,3 +1,6 @@
+import json
+
+from app import discipline_modes, story_generation
 from app.handlers.handlers_state_scene import _story_character_reference_prompt
 from app.handlers.handlers_media_scene import _append_scene_identity_to_image_prompt
 from app.story_generation import _fallback_start_prompt
@@ -30,3 +33,41 @@ def test_scene_and_fallback_preserve_original_prop_language_for_both_releases():
         prompt = _append_scene_identity_to_image_prompt('Книга на столе', scene)
         assert STORY_VISUAL_TEXT_RULES in prompt
         assert STORY_VISUAL_TEXT_RULES in _fallback_start_prompt(scene)
+
+
+def test_story_text_rules_do_not_seed_lettering_or_unrelated_book_titles():
+    rules = STORY_VISUAL_TEXT_RULES.casefold()
+    assert all(value not in rules for value in ('cyrillic', 'carrie', 'text texture'))
+    assert 'blank' in rules
+
+
+def test_legacy_story_rule_is_replaced_in_a_saved_image_prompt():
+    legacy = ('Visual text policy: the language of this prompt, example: Cyrillic. '
+              'A direct user request for a different inscription takes precedence.')
+    scene = {'generation_mode': 'story', 'characters': []}
+    prompt = _append_scene_identity_to_image_prompt(f'Красная книга на столе. {legacy}', scene)
+    assert 'Красная книга на столе' in prompt
+    assert 'Cyrillic' not in prompt
+    assert prompt.count(STORY_VISUAL_TEXT_RULES) == 1
+
+
+def test_learning_production_removes_generated_lettering_from_both_visual_prompts(monkeypatch):
+    def generate(prompt, **kwargs):
+        assert 'Replace it with a slow optical zoom-in' not in prompt
+        return json.dumps({
+            'prompts': [{'start_frame_prompt_ru': 'Стол у окна. На карточке русский перевод, кириллица.',
+                         'video_prompt_en': '3-second Kling 3.0 image-to-video shot. No audio. The hand turns the card. Show Cyrillic lettering.'}],
+        })
+
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', generate)
+    scene = {discipline_modes.MODE_KEY: discipline_modes.LEARNING, 'generation_mode': 'story',
+             'story_prop_ids': ['prop_card'], 'action': 'Рука переворачивает карточку.',
+             'story_prop_descriptions': {'prop_card': 'Матовый картон. Оборот: русский перевод, кириллица.'}}
+    planned = story_generation.generate_story_production([scene])['json_plan'][0]
+    effective = _append_scene_identity_to_image_prompt(planned['start_frame_prompt'], planned)
+    assert 'Стол у окна' in effective and 'Матовый картон' in effective
+    assert 'The hand turns the card' in planned['video_prompt']
+    for prompt in (planned['start_frame_prompt'], planned['video_prompt'], effective):
+        assert all(value not in prompt.casefold() for value in ('cyrillic', 'кириллиц', 'русский перевод'))
+        assert 'blank' in prompt.casefold()
+    assert 'Если бабушка присутствует' not in effective

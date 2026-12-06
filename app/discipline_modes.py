@@ -16,10 +16,10 @@ LITERARY = 'literary_story'
 STORY_CAST_MODES = {ARCHIVE, LITERARY}
 BOSS = 'inner_boss'
 DAY_STORY = 'day_story'
-FLEXIBLE_SHOT_MODES = {*STORY_CAST_MODES, BOSS, DAY_STORY}
-SELECTABLE_STYLE_MODES = {ARCHIVE, DAY_STORY}
-BOSS_VOICE_ID = 'vfaqCOvlrKi4Zp7C2IAm'
 LEARNING = 'learning_lab'
+FLEXIBLE_SHOT_MODES = {*STORY_CAST_MODES, BOSS, DAY_STORY}
+SELECTABLE_STYLE_MODES = {ARCHIVE, DAY_STORY, LEARNING}
+BOSS_VOICE_ID = 'vfaqCOvlrKi4Zp7C2IAm'
 MALE_VOICE_ID = '6Pm064JKx8KhPSIAdbHd'
 
 
@@ -154,17 +154,17 @@ SHORT_FORMATS[LITERARY] = ShortFormat(
     'silhouette, character proportions and architecture. Keep the gaze and screen axis for the next cut.',
 )
 SHORT_FORMATS[LEARNING] = ShortFormat(
-    'Учимся учиться', 'storybook_gouache',
+    'Учимся учиться', '',
     'Один метод обучения в рисованном опыте Васи и Кнопки, с источником и проверкой.',
     LEARNING_RULES,
-    '2D книжная гуашь, учебная мастерская Васи и Кнопки. Один опыт, один главный предмет. '
+    'Учебная мастерская Васи и Кнопки в выбранной стилистике. Один опыт, один главный предмет. '
     'Вид сверху или через плечо выбирается в раскадровке. Камера может сопровождать руку, сохраняя читаемость опыта. '
     'Покажи условие, попытку, сверку и новую проверку. Прошедшие дни обозначаются монтажом. '
     'Кнопка меняет условие или проверяет результат, не просто украшает кадр. '
     'Учебные формулы, слова и даты добавляются при монтаже; геометрия и действия понятны без мелкого текста.',
-    'Плоская книжная гуашь в 2D. Вася и Кнопка по референсам, ясный учебный предмет и свободный фон.',
-    'Hand-painted 2D gouache. Follow the approved camera path and keep the diagram readable. One learning experiment, '
-    'controlled hand movement and visible verification. Preserve the exact diagram and character models.',
+    'Выбранная стилистика. Вася и Кнопка по референсам, ясный учебный предмет и свободный фон.',
+    'Keep the approved visual style. Follow the approved camera path and keep the layout readable. One learning experiment, '
+    'controlled hand movement and visible verification. Preserve the approved props and character models.',
 )
 SHORT_FORMATS[DAY_STORY] = ShortFormat(
     'История одного дня', 'primary',

@@ -353,7 +353,7 @@ def build_story_session(row, *, english=True):
         session = {KEY: str(row.id), 'story_title': row.title}
         empty_chair.initialize(session, row.script)
         return session
-    from .discipline_modes import ARCHIVE, BOSS, DAY_STORY, LITERARY, MODE_KEY, SHORT_FORMATS
+    from .discipline_modes import ARCHIVE, BOSS, DAY_STORY, LEARNING, LITERARY, MODE_KEY, SHORT_FORMATS
     from .directorial_notes import remember_notes
     from .handlers.handlers_state_start import STATE_WAITING_STORY_SCRIPT_APPROVAL
     creative_headings = ('Ведущий приём внимания\n', 'Операторское решение\n', 'Анимационное решение\n')
@@ -376,12 +376,12 @@ def build_story_session(row, *, english=True):
         session['state'] = STATE_WAITING_GENERATION_MODE
         session['series_title_by_lang'] = {'ru': row.series, 'en': 'Stories of Imperfect Mistakes'}
         session['series_counter_by_lang'] = {'ru': f'История {row.episode}', 'en': f'Story {row.episode}'}
-    if row.mode == DAY_STORY:
-        from .day_story_silent import SILENT_KEY
+    if row.mode in {DAY_STORY, LEARNING}:
         from .story_generation import STATE_WAITING_STORY_STYLE_CHOICE
         session.pop('story_visual_style', None)
         session['state'] = STATE_WAITING_STORY_STYLE_CHOICE
-        if not row.script.strip():
+        if row.mode == DAY_STORY and not row.script.strip():
+            from .day_story_silent import SILENT_KEY
             session[SILENT_KEY] = True
             session['story_english_requested'] = False
     if row.mode == LITERARY:
@@ -394,7 +394,6 @@ def build_story_session(row, *, english=True):
         if series.narrator_voice_id:
             session['series_voice_id'] = series.narrator_voice_id.strip()
             session['project_voice_id'] = session['series_voice_id']
-    from .discipline_modes import LEARNING
     if row.mode == LEARNING:
         session.setdefault('series_title_by_lang', {'ru': row.series, 'en': 'Learning to Learn'})
         session['series_counter_by_lang'] = {'ru': f'Метод {row.episode}', 'en': f'Method {row.episode}'}

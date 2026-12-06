@@ -17,6 +17,7 @@ from ..character_catalog import character_identity_lines, format_character_short
 from ..constants import STATE_READY_FOR_PRODUCTION
 from ..camera_direction import format_scene_review, kling_scene_motion_prompt, stage_start_frame_prompt
 from ..camera_moves import CAMERA_MOVE_BUTTON
+from ..discipline_modes import LEARNING, MODE_KEY
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
 from .handlers_media_core import (
     _decode_b64,
@@ -30,6 +31,7 @@ from ..pipeline_llm_steps import RUSSIAN_YO_RULE
 from ..pipeline_history import record_checkpoint, restore_scene_prompt_fields_from_history
 from ..scene_media_candidates import selected_image_bytes_for_video
 from ..session_store import save_session_if_possible
+from ..story_visual_text import apply_story_visual_text_policy, story_visual_text_rules
 from ..vertex_images import generate_image_vertex, generate_image_vertex_result, next_image_generation_model
 from ..visual_props import append_visual_prop_descriptions
 from ..grandma_scene_contract import append_episode_prop_locks
@@ -981,9 +983,8 @@ def _append_scene_identity_to_image_prompt(
     include_location: bool = False,
     allow_grandma_face_crop_rule: bool = True,
 ) -> str:
-    """
-    Фиксирует персонажей в промпте image generation.
-    """
+    """Фиксирует персонажей в промпте image generation."""
+    narrative_mode = scene.get(MODE_KEY)
     text = sanitize_character_names_and_keys(base_prompt).strip()
     scene_generation_mode = str(scene.get("generation_mode") or "").strip().lower()
     scene_model = str(scene.get("model") or "").strip().lower()
@@ -1068,10 +1069,11 @@ def _append_scene_identity_to_image_prompt(
         description = (scene.get("story_prop_descriptions") or {}).get(key, "")
         character_lines.append(f"Основной предмет {key}: {description}. Сохранять форму, материал и цвет по утверждённому референсу.")
     if scene.get("generation_mode") == "story":
-        from ..story_visual_text import STORY_VISUAL_TEXT_RULES
-        character_lines.append(STORY_VISUAL_TEXT_RULES)
-    if scene.get("story_prop_ids") and scene.get("story_prop_reference_catalog"):
-        character_lines.append("Утверждённое оформление предметов, включая рисунок и надписи на самих предметах, сохранять по приложенным референсам. Это исключение из общего запрета текста: не добавлять субтитры, интерфейс и посторонние надписи поверх кадра.")
+        text_rules = story_visual_text_rules(narrative_mode)
+        if text_rules not in text:
+            character_lines.append(text_rules)
+    if narrative_mode != LEARNING and scene.get("story_prop_ids") and scene.get("story_prop_reference_catalog"):
+        character_lines.append("Сохранять утверждённые цвета, рисунок предметов и только согласованные точные надписи по их референсам.")
     for key in normalized_keys:
         approved_look = (scene.get("story_character_reference_prompts") or {}).get(key, "")
         if approved_look:
@@ -1120,7 +1122,7 @@ def _append_scene_identity_to_image_prompt(
     ).strip()
     if advertising_product_lock:
         identity_lines.append(advertising_product_lock)
-    if allow_grandma_face_crop_rule:
+    if allow_grandma_face_crop_rule and (not story_scene or "grandma" in normalized_keys):
         identity_lines.append(
             "Если бабушка присутствует в кадре, её лицо и голова должны быть полностью внутри кадра: глаза, нос, рот, "
             "подбородок и головной убор не должны быть обрезаны верхним или боковым краем."
@@ -1142,14 +1144,13 @@ def _append_scene_identity_to_image_prompt(
         identity_block = f"{identity_block}\nФоновая драма этой сцены должна быть видна в кадре: {drama_beat}"
     if descriptions:
         identity_block = f"{identity_block}\n{descriptions}"
-    if not text:
-        return append_episode_prop_locks(identity_block if story_scene else append_visual_prop_descriptions(identity_block), scene)
-    combined = f"{text}\n\n{identity_block}"
+    combined = f"{text}\n\n{identity_block}" if text else identity_block
     # The shared prop catalog belongs to the culinary/grandmother project.
     # Story scenes (including Discipline) carry their own setting and props;
     # injecting the kitchen table/window locks would pull every scene back
     # into the same room and can contradict outdoor or public locations.
-    return append_episode_prop_locks(combined if story_scene else append_visual_prop_descriptions(combined), scene)
+    prompt = append_episode_prop_locks(combined if story_scene else append_visual_prop_descriptions(combined), scene)
+    return apply_story_visual_text_policy(prompt, narrative_mode)
 
 
 _IMAGE_PROMPT_REFERENCE_KEYS = ("start_frame_prompt", "start_frame_prompt_ru", "end_frame_prompt", "end_frame_prompt_ru", "video_prompt")

@@ -474,6 +474,9 @@ def test_learning_series_voice_and_bilingual_titles(db):
         row.content_series = series
         s.commit()
         session = q.build_story_session(row)
+    assert session['state'] == 'waiting_story_style_choice'
+    assert 'story_visual_style' not in session
+    assert session['story_voiceover_text'] == 'Точный утверждённый текст.'
     assert resolve_story_voice_id(session) == 'anastasia-test'
     assert session['story_english_requested'] is True
     assert 'series_voice_id' in _CHAT_SESSION_CACHE_KEYS

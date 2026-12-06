@@ -22,6 +22,7 @@ from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, SILENT_KEY, end_title_scene, prepare_end_caption_audio,
 )
+from ..discipline_modes import MODE_KEY
 from ..advertising_generation import (
     advertising_product_reference_bytes,
     advertising_video_continuity_en,
@@ -77,6 +78,7 @@ from ..reference_generation import (
 )
 from ..pipeline_history import restore_scene_prompt_fields_from_history
 from ..story_image_postprocess import finish_story_historical_frame
+from ..story_visual_text import apply_story_visual_text_policy
 from ..story_generation import (
     apply_story_motion_timing,
     ensure_story_video_camera_safety,
@@ -305,7 +307,7 @@ SCENE_IMAGE_MODEL_CHOICE_PENDING_KEY = "image_model_choice_pending"
 SCENE_IMAGE_REGEN_REFERENCE_KEY = "image_regeneration_reference"
 _SCENE_FRAME_OVERLAY_RULE = (
     "Не рисуй титры, субтитры, подписи и облачка с репликами. "
-    "Сохраняй только те надписи на предметах, которые нужны по описанию кадра или референсу самого предмета."
+    "На предметах сохраняй только точные надписи, которые пользователь явно утвердил."
 )
 SCENE_IMAGE_MODEL_RETRY_BUTTON = "ПОВТОРИТЬ СИЛЬНУЮ"
 SCENE_IMAGE_MODEL_DOWNGRADE_BUTTON = "ПОНИЗИТЬ МОДЕЛЬ"
@@ -766,6 +768,7 @@ def _syntax_prompt_hash(prompt: str) -> str:
 def _scene_syntax_prompt_for_language(scene: dict, language: str, prompt: str, *, provider: str | None = None) -> str:
     lang = normalize_language_code(str(language or "")) or "ru"
     source = kling_scene_motion_prompt(scene, lang, str(prompt or "").strip(), provider=provider)
+    source = apply_story_visual_text_policy(source, scene.get(MODE_KEY))
     if not source:
         return source
     source = _prefix_video_prompt_with_language(source, lang)
@@ -5730,7 +5733,8 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
             base = _sync_scene_text_into_video_prompt(base, speech)
         return prefix_camera_move(scene, base.strip())
     if _is_speechless_video_scene(scene):
-        return prefix_camera_move(scene, _compose_speechless_video_prompt(scene, language, prompt))
+        compiled = prefix_camera_move(scene, _compose_speechless_video_prompt(scene, language, prompt))
+        return apply_story_visual_text_policy(compiled, scene.get(MODE_KEY))
     prompt_dialogue = _manual_dialogue_from_video_prompt(prompt)
     base_prompt = append_prompt_timing_hints(sanitize_character_names_and_keys(prompt), None, duration_sec=0.0)
     out = enforce_video_prompt_voice_requirements(base_prompt, scene, target_language=language)
@@ -7086,6 +7090,7 @@ async def _scene_media_start_ok(
     prompt = append_dish_visual_brief_to_prompt(
         prompt, _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True),
     )
+    prompt = apply_story_visual_text_policy(prompt, scene.get(MODE_KEY))
     scene["start_frame_prompt_effective"] = prompt
     scene["start_frame_ref_count"] = len(scene_refs)
     logger.info("scene=%s start_image_generation prompt_len=%s refs=%s", idx + 1, len(prompt), len(scene_refs))
@@ -7420,6 +7425,7 @@ async def _scene_media_edit_generated_image(
     except ValueError as exc:
         await update.message.reply_text(str(exc))
         return True
+    edit_prompt = apply_story_visual_text_policy(edit_prompt, scene.get(MODE_KEY))
     await update.message.reply_text("Изменяю текущий кадр по вашему описанию.")
     await _send_image_reference_debug(
         update,
@@ -7568,6 +7574,7 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
     )
     if not raw_end_mode:
         end_full = f"{end_full}\n\n{_end_frame_delta_instruction(scene)}\n\n{_SCENE_FRAME_OVERLAY_RULE}"
+    end_full = apply_story_visual_text_policy(end_full, scene.get(MODE_KEY))
     await _safe_reply_text(
         update.message,
         _scene_generation_phrase_notice_text(scene, idx=idx, target="end"),
