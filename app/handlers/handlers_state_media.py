@@ -7744,6 +7744,7 @@ async def handle_reference_video_comment_state(
                 update, context, chat_id, "generate_reference_video_prompt",
                 lambda: asyncio.to_thread(
                     generate_reference_video_prompt, frame_bytes, characters=scene.get("characters"),
+                    **({"discipline": True} if session.get("selected_project_key") == "discipline" else {}),
                 ),
             )
             if not video_prompt:

@@ -13,10 +13,11 @@ class CameraMove:
     command: str
     example_id: str
     description_ru: str
+    example_link: str = ""
 
     @property
     def example_url(self) -> str:
-        return f"{CAMERA_CATALOG_URL}#shot-{self.example_id}"
+        return self.example_link or f"{CAMERA_CATALOG_URL}#shot-{self.example_id}"
 
 
 CAMERA_MOVE_GROUPS = {
@@ -58,6 +59,12 @@ CAMERA_MOVE_GROUPS = {
         ),
     ),
     "Зум и объектив": (
+        CameraMove(
+            "dolly_zoom", "Dolly zoom · фон приближается",
+            "Dolly backward while zooming in at a matching rate. Keep the hero the same size and screen position as the background grows closer.",
+            example_id="", description_ru="Камера отъезжает, объектив приближает. Герой сохраняет размер и положение, фон приближается.",
+            example_link="https://www.adobe.com/creativecloud/video/production/cinematography/camera-shots-and-angles/dolly-zoom-shot.html",
+        ),
         CameraMove(
             "slow_zoom_in", "Медленное приближение зумом",
             "Gradually increase focal length to tighten the shot from the original camera position.",
@@ -194,6 +201,11 @@ CAMERA_MOVE_GROUPS = {
         ),
     ),
     "Ручная и нательная камера": (
+        CameraMove(
+            "stationary_handheld", "Лёгкое покачивание с места",
+            "Keep the camera position, framing and focal length steady with only a tiny natural handheld sway. Keep faces, the horizon and any panel divider stable.",
+            example_id="23", description_ru="Камера остаётся на месте и едва покачивается. Герой и главное действие остаются читаемыми.",
+        ),
         CameraMove(
             "handheld", "Ручная камера",
             "Use restrained handheld drift and small natural corrections while keeping the main action readable.",

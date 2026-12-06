@@ -22,6 +22,7 @@ from .camera_direction import (
     effective_camera_move, prefix_camera_move, scene_camera_design, selected_camera_move,
 )
 from .day_story_silent import SILENT_KEY
+from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
 from .discipline_modes import (
     ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
     SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
@@ -81,7 +82,6 @@ STORY_CAMERA_DIRECTION_SEQUENCE = (
     "small lateral slide within the existing framing",
     "gentle orbit shot",
 )
-_FIXED_STORY_CAMERA_MODES = {FLOW, FORK, TWO_LIVES}
 STORY_PRESENT_ENVIRONMENT_SEQUENCE = (
     (
         "уютный домашний кабинет у большого окна",
@@ -1290,6 +1290,22 @@ def archive_story_subject_titles(characters: Any) -> dict[str, str]:
     return {language: title for language, title in (("ru", title_ru), ("en", title_en)) if title}
 
 
+def enforce_discipline_reconstruction_cast(scenes, character_bible):
+    """Keep the same approved cast through every clip of a reconstruction."""
+    historical = [scene for scene in scenes if scene.get("time_period") == "past"
+                  and scene.get(MODE_KEY) not in STORY_CAST_MODES]
+    if not historical:
+        return
+    cast = {c["id"]: c for c in character_bible if c.get("story_role") == "historical_reconstruction"}
+    for scene in historical:
+        ids = list(dict.fromkeys(key for key in scene.get("characters") or [] if key in cast))
+        if not ids:
+            raise ValueError(f"Для исторической сцены {scene.get('scene', '?')} нужны отдельные герои и их референсы. Уточните план.")
+        scene["characters"] = ids
+        scene["story_character_descriptions"] = {key: cast[key]["description"] for key in ids}
+        scene["story_character_labels"] = {key: cast[key]["display_name"] for key in ids}
+
+
 def enforce_discipline_narrative_cast(scenes, project_characters):
     """Bind scenes to their own historical bible or to the regular project cast."""
     historical = [scene for scene in scenes if scene.get(MODE_KEY) == ARCHIVE]
@@ -1309,6 +1325,10 @@ def enforce_discipline_narrative_cast(scenes, project_characters):
         scenes = [scene for scene in scenes if scene.get(MODE_KEY) != ARCHIVE]
         if not scenes:
             return
+    enforce_discipline_reconstruction_cast(scenes, project_characters)
+    scenes = [scene for scene in scenes if scene.get("time_period") != "past" or scene.get(MODE_KEY) == LITERARY]
+    if not scenes:
+        return
     if scenes and scenes[0].get(MODE_KEY) == LITERARY:
         named_cast = {str(character["id"]): character for character in project_characters
                       if character.get("entity_type") != "prop"}
@@ -1334,6 +1354,7 @@ def enforce_discipline_narrative_cast(scenes, project_characters):
             scene['story_character_descriptions'] = {key: cast[key]['description'] for key in ids}
             scene['story_character_labels'] = {key: cast[key]['display_name'] for key in ids}
         return
+    project_characters = [c for c in project_characters if c.get("story_role") != "historical_reconstruction"]
     anastasia = _discipline_anastasia_character_id(project_characters)
     vasily = next((_story_character_id(c.get("id")) for c in project_characters
                    if str(c.get("display_name") or "").casefold() in {"василий", "вася", "vasily", "vasiliy"}
@@ -1589,12 +1610,18 @@ def _story_camera_direction(
     return direction
 
 
-def _planned_story_camera(scene, index, mode, previous, *, approved=False):
+def _planned_story_camera(scene, index, mode, previous, *, approved=False, discipline=False):
     design = scene_camera_design(scene)
-    if mode in _FIXED_STORY_CAMERA_MODES:
-        design.pop("camera_motion", None)
-        design["planned_move"] = "static"
-        return design, "locked-off camera"
+    requested = design.get("camera_motion") or scene.get("camera_direction") or scene.get("camera_movement")
+    if discipline or mode in LABELS:
+        preset = design.get("planned_move")
+        stationary = not requested or re.match(
+            r"\s*(?:locked.off|fixed camera|static(?:\s+camera)?\b|tripod\b|неподвижн|статичн)", str(requested), re.I,
+        )
+        if (preset == "static" and not design.get("static_reason")) or (not preset and stationary):
+            design["planned_move"] = "stationary_handheld"
+            design.pop("camera_motion", None)
+            return design, "stationary handheld"
 
     motion = design.get("camera_motion")
     if preset := design.get("planned_move"):
@@ -1604,8 +1631,7 @@ def _planned_story_camera(scene, index, mode, previous, *, approved=False):
             return design, STORY_SAFE_ZOOM_IN_DIRECTION
         # A preset owns the trajectory. The plan may still describe its cue.
         return design, "locked-off camera" if preset == "static" else preset.replace("_", " ")
-    requested = motion or scene.get("camera_direction") or scene.get("camera_movement")
-    preserve = bool(approved or motion or design.get("framing") or mode in {*STORY_CAST_MODES, DAY_STORY})
+    preserve = bool(approved or discipline or motion or design.get("framing") or mode in LABELS)
     direction = _story_camera_direction(index, requested, previous=previous, preserve_requested=preserve)
     if motion and motion != direction:
         design.pop("camera_motion")
@@ -1871,13 +1897,12 @@ def generate_story_scene_plan(
         primary_ids_text = ", ".join(primary_ids)
         project_character_direction = (
             f"Это проект «Дисциплина». Доступные основные современные герои: {primary_ids_text}. "
-            "В каждом clip_visual обязательно должен быть хотя бы один утверждённый герой проекта; предметные кадры без героев запрещены. "
+            "В каждом современном clip_visual основной линии должен быть утверждённый герой проекта. "
             "Не добавляй всех героев автоматически: выбирай состав, нужный действию. Анастасия может быть как одна, так и вместе с Василием "
             "или Кнопкой. Василия часто показывай вместе с Кнопкой — минимум в 60% кадров с Василием. "
             "Каждый метод из narration_excerpt показывай конкретным наблюдаемым действием, "
             "а не абстрактным символом. Современные сцены складываются в ясную дугу: выбранный герой применяет названные методы, "
             "становится последовательнее, а в последней современной сцене обязательно доводит начатое дело до конца и фиксирует результат. "
-            "Если нужен исторический эпизод, всё равно оставь хотя бы одного утверждённого героя проекта в кадре как наблюдателя или визуального рассказчика. "
         )
     elif primary_id:
         project_character_direction = (
@@ -1901,22 +1926,33 @@ def generate_story_scene_plan(
     if narrative_format == ARCHIVE:
         project_character_direction += " Показывай самих реальных людей из исходной истории, а не персонажей проекта в их ролях. Создай для каждого собственный id и полное настоящее имя в display_name. В description и reference_prompt укажи полное имя, возраст на момент событий, узнаваемые черты реального лица, волосы и одежду эпохи. Стилизуй внешность, сохраняя сходство; не делай фотореализм. В исторических событиях не используй Василия, Анастасию или Кнопку. Исключение: последний современный кадр вывода с Васей из modern_epilogue_character. Включи его в characters с точным id проекта, story_role=modern_epilogue, same_person_group равным id проекта; сохрани внешность, но перерисуй в выбранной стилистике. Последний clip_visual: time_period=present, location_transition=true, конкретная узнаваемая проблема зрителя и одно действие, связанное с выводом. Никакого выдуманного успеха за пять секунд. Каждый используемый образ сначала утверждает пользователь."
     elif narrative_format == BOSS:
-        project_character_direction += " Используй точный id Василия, его тень описывай в действии."
+        project_character_direction += " В основной линии используй точный id Василия, его тень описывай в действии."
     elif narrative_format and narrative_format != LITERARY:
-        project_character_direction += " Используй только точные id Василия и Кнопки из project_characters, не придумывай им новые id."
+        project_character_direction += " В основной линии используй точные id Василия и Кнопки из project_characters."
     if short_format and narrative_format not in STORY_CAST_MODES:
-        project_character_direction += " В этих выпусках весь актёрский состав ограничен project_characters."
+        project_character_direction += " В обычных сценах состав ограничен project_characters."
+    if discipline_project and narrative_format != ARCHIVE:
+        project_character_direction += (
+            " Реконструкция реального события или эксперимента из озвучки выделяется в отдельные клипы "
+            "с time_period=past, включая недавние исследования. Покажи, что делали участники, в месте и эпохе исследования. "
+            "В этих клипах действуют отдельные персонажи, без Васи, Кнопки и Анастасии. "
+            "В characters задай каждому story_role=historical_reconstruction, отдельный id и устойчивые черты лица, "
+            "волосы, возраст и одежду. Безымянным студентам и другим участникам дай роли без вымышленных имён. "
+            "У реальных названных людей сохрани имя и подтверждённые черты. Каждый образ сначала утверждаем отдельно. "
+            "Сохраняй эти id и внешность во всех клипах реконструкции. "
+            "Современный пример упражнения снова показывай с обычными героями. При конфликте с правилами актёрского состава "
+            "основной линии к реконструкции применяй это правило. "
+        )
     if continuous:
-        project_character_direction += " Начни с Василия и Кнопки вместе и держи их в одной декорации до конца."
+        project_character_direction += " В основной непрерывной линии держи Василия и Кнопку вместе в одной декорации."
     if project_final_scene_rule:
         project_character_direction += (
             " Обязательное постоянное правило финальной сцены этого проекта: "
             f"{project_final_scene_rule} "
         )
     camera_instruction = (
-        "Всю историю снимай в одной декорации неподвижной камерой с одной точки. "
-        "В camera_direction каждого клипа указывай locked-off camera и в camera_design.planned_move указывай static. "
-        "Положение, свет и палитра постоянны. "
+        "В непрерывной части держи декорацию, свет и палитру. Продолжай утверждённую траекторию камеры через стык, "
+        "сохрани ось, положение героя и скорость движения. "
         "Варьируй действие и позу, сохраняя один главный визуальный факт в кадре. "
         if continuous else
         "Чередуй общий, средний, крупный и макро-планы; сохраняй один главный визуальный факт на кадр. "
@@ -1931,7 +1967,7 @@ def generate_story_scene_plan(
     if narrative_format == FORK:
         camera_instruction = (
             "Обе панели «Двух исходов» сохраняют один ракурс и видимую границу. "
-            "Внутри клипа camera_direction=locked-off camera, camera_design.planned_move=static. "
+            "Выбранное движение синхронно в обеих панелях, граница панелей остаётся на месте. "
         )
     if narrative_format in {*STORY_CAST_MODES, DAY_STORY}:
         camera_instruction = (
@@ -1943,12 +1979,14 @@ def generate_story_scene_plan(
         )
     if narrative_format == TWO_LIVES:
         camera_instruction = (
-            "Две фиксированные горизонтальные панели. Во всех клипах camera_direction=locked-off camera и camera_design.planned_move=static. "
-            "Ракурс и граница панелей неизменны. Время сверху и снизу может расходиться по сценарию. "
-            "Переходы по совпадающей позе, без случайных приближений и перемещения камеры. "
+            "Две горизонтальные панели со стабильной границей. Используй синхронное движение камеры в панелях. "
+            "Время сверху и снизу может расходиться по сценарию. Переходы по совпадающей позе. "
         )
+    if discipline_project:
+        camera_instruction += DISCIPLINE_CAMERA_RULES
     location_instruction = (
-        "В каждом клипе сохраняй исходную локацию и выставляй location_transition=false. "
+        "В клипах непрерывной линии сохраняй исходную локацию и выставляй location_transition=false. "
+        "При переходе к отдельной реконструкции или возвращении из неё укажи новую локацию и причину склейки. "
         if continuous else
         "Сменить место внутри ролика можно только как ясное сюжетное событие: герои вышли из дома, пришли в ресторан, спортивный зал, "
         "парк, офис или другое нужное для действия место. Для первого кадра новой локации поставь location_transition=true и в "
@@ -2082,8 +2120,17 @@ def generate_story_scene_plan(
                 raise ValueError("Для книжной истории нужны персонажи из книги и их собственные образы.")
             character["asset_uri"] = ""
         character_bible = generated_character_bible
-    elif not short_format:
+    elif not short_format or discipline_project:
         character_bible.extend(item for item in generated_character_bible if item["id"] not in fixed_character_ids)
+    declared_project_cast = [item for item in (project_characters or []) if isinstance(item, dict)]
+    regular_project_ids = {_story_character_id(item.get("id")) for item in declared_project_cast}
+    regular_project_labels = {str(item.get("display_name") or "").casefold() for item in declared_project_cast}
+    reconstruction_cast = {
+        item["id"]: item for item in character_bible
+        if item["id"] not in regular_project_ids and item["display_name"].casefold() not in regular_project_labels
+        and not _is_vasily_identity(item)
+        and item["display_name"].casefold() not in {"анастасия", "anastasia", "кнопка", "knopka"}
+    } if discipline_project and narrative_format not in STORY_CAST_MODES else {}
     props = _normalize_story_character_bible(data.get("props"))
     if len(props) > 3 or any(not p["id"].startswith("prop_") for p in props):
         raise ValueError("Выберите не более трёх основных предметов с id prop_. Мелочи опишите в сценах.")
@@ -2148,10 +2195,18 @@ def generate_story_scene_plan(
             visual=visual,
             grandma_age=age,
         )
-        if continuous and normalized:
-            time_period = normalized[0]["time_period"]
+        if any(reconstruction_cast[key].get("story_role") == "historical_reconstruction"
+               for key in chars if key in reconstruction_cast):
+            time_period = "past"
         historical_scene = time_period == "past"
-        location_transition = not continuous and _story_location_transition(candidate)
+        if discipline_project and historical_scene and narrative_format not in STORY_CAST_MODES:
+            chars = [key for key in chars if key in reconstruction_cast]
+            for key in chars:
+                reconstruction_cast[key].update(story_role="historical_reconstruction", asset_uri="", requires_reference=True)
+        period_transition = bool(normalized and normalized[-1]["time_period"] != time_period)
+        location_transition = (discipline_project and period_transition) or (
+            not continuous and _story_location_transition(candidate)
+        )
         location, lighting, color_palette = _story_scene_environment(
             candidate,
             historical_scene=historical_scene,
@@ -2164,7 +2219,7 @@ def generate_story_scene_plan(
             lighting = str(candidate.get('lighting') or '').strip() or lighting
         environment_locks[time_period] = (location, lighting, color_palette)
         camera_design, camera_direction = _planned_story_camera(
-            candidate, index, narrative_format, previous_camera_direction,
+            candidate, index, narrative_format, previous_camera_direction, discipline=discipline_project,
         )
         previous_camera_direction = camera_direction
         if reference_style_only:
@@ -2198,6 +2253,7 @@ def generate_story_scene_plan(
                 **window,
                 **({SILENT_KEY: True, 'narration_excerpt': ''} if visual_beats else {}),
                 **({MODE_KEY: narrative_format} if short_format else {}),
+                **({"project_slug": normalized_project_slug} if discipline_project else {}),
                 "duration_sec": float(window.get("generation_duration_sec") or STORY_CLIP_DURATION_SEC),
                 "timeline_duration_sec": round(float(window["end_sec"]) - float(window["start_sec"]), 3),
                 "model": "kling_3_0",
@@ -2210,7 +2266,7 @@ def generate_story_scene_plan(
                 "recipe_step": f"{window['start_sec']:.0f}–{window['end_sec']:.0f} сек: {window['narration_excerpt']}",
                 "action": visual,
                 "display_action": visual,
-                "shot_type": normalized[0]["shot_type"] if continuous and normalized else str(candidate.get("shot_type") or "medium").strip(),
+                "shot_type": normalized[-1]["shot_type"] if continuous and normalized and not period_transition else str(candidate.get("shot_type") or "medium").strip(),
                 "camera_direction": camera_direction,
                 "camera_design": camera_design,
                 "start_frame_state": str(candidate.get("start_frame_state") or "").strip()[:600],
@@ -2277,19 +2333,19 @@ def generate_story_scene_plan(
             or STORY_CLIP_DURATION_SEC
         )
         final_scene["visualization_output_policy"] = dict(visualization_output_policy)
+    if reconstruction_cast:
+        historical_ids = {item["id"] for item in reconstruction_cast.values() if item.get("story_role") == "historical_reconstruction"}
+        for scene in normalized:
+            if scene["time_period"] == "present":
+                scene["characters"] = [key for key in scene["characters"] if key not in historical_ids]
+        if short_format:
+            character_bible = [item for item in character_bible if item["id"] in fixed_character_ids or item["id"] in historical_ids]
     if narrative_format:
-        enforce_discipline_narrative_cast(normalized, character_bible if narrative_format in STORY_CAST_MODES else fixed_project_characters)
+        enforce_discipline_narrative_cast(normalized, character_bible)
     if discipline_project and not narrative_format:
+        enforce_discipline_reconstruction_cast(normalized, character_bible)
         present_scenes = [item for item in normalized if str(item.get("time_period") or "present") == "present"]
-        first_person_scenes = [
-            item
-            for item in normalized
-            if discipline_anastasia_id
-            and _contains_russian_first_person_pronoun(item.get("narration_excerpt"))
-        ]
-        managed_scenes = list(present_scenes)
-        managed_scenes.extend(item for item in first_person_scenes if item not in present_scenes)
-        for item in managed_scenes:
+        for item in present_scenes:
             first_person_scene = bool(
                 discipline_anastasia_id
                 and _contains_russian_first_person_pronoun(item.get("narration_excerpt"))
@@ -2414,9 +2470,13 @@ def generate_story_scene_plan(
             group_usage = sum(bool(members.intersection(scene["characters"])) for scene in normalized)
         else:
             group_usage = sum(character_usage.get(member, 0) for member in members)
-        character["requires_reference"] = bool(
-            group_usage >= 2 and (narrative_format in FLEXIBLE_SHOT_MODES or not str(character.get("asset_uri") or "").strip())
+        historical_use = discipline_project and character_usage[character_id] and (
+            (narrative_format == ARCHIVE and character.get("story_role") != "modern_epilogue")
+            or any(scene["time_period"] == "past" and character_id in scene["characters"] for scene in normalized)
         )
+        character["requires_reference"] = bool(historical_use or (
+            group_usage >= 2 and (narrative_format in FLEXIBLE_SHOT_MODES or not str(character.get("asset_uri") or "").strip())
+        ))
     if narrative_format == ARCHIVE:
         from .historical_people import validate_story_people
         validate_story_people(source_story, character_bible, normalized)
@@ -2448,9 +2508,12 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
             continue
         block = f"{index}. {action}"
         preset = effective_camera_move(scene)
-        move = preset.label if preset else scene_camera_design(scene).get("camera_motion")
+        camera_cue = scene_camera_design(scene).get("camera_motion")
+        move = preset.label if preset else camera_cue
         if move:
             block += f"\nДвижение камеры. {move}"
+        if preset and camera_cue:
+            block += f". {camera_cue}"
         match = next_shot_match(scene) if index < len(scenes) else None
         if match:
             kind, pose = match
@@ -2651,6 +2714,7 @@ def generate_story_production(
         scene["opening_match_pose"] = match[1] if match else ""
         scene["camera_design"], scene["camera_direction"] = _planned_story_camera(
             scene, index, scene.get(MODE_KEY), previous_camera_direction, approved=True,
+            discipline=scene.get("project_slug") == "discipline",
         )
         previous_camera_direction = str(scene["camera_direction"])
         safe_scenes_plan.append(scene)
@@ -2685,9 +2749,9 @@ def generate_story_production(
         "Any narration or scene sounds are added in post-production.\n"
     )
     camera_instruction = (
-        "One continuous locked-off cel-animation shot. Begin each clip in the exact previous ending pose, "
+        "For consecutive clips in the same continuous cel-animation sequence, begin in the exact previous ending pose, "
         "carry the prop's movement across the boundary and preserve its direction, pace and screen position. "
-        "No reframing, cuts or dissolves. Both project characters stay on model. "
+        "Continue the approved camera path without a reset. Keep each clip unbroken and its own cast on model. "
         if continuous else
         "When a camera preset is missing, use the scene's camera_direction literally. "
         "Never use tilt up, pan up or any bottom-to-top camera travel. Replace it with a slow optical zoom-in that remains strictly "
@@ -2775,17 +2839,22 @@ def generate_story_production(
             )
             if arriving:
                 end_prompt += f" После появления в кадре видны: {arriving_names}."
+        reconstruction = scene.get("project_slug") == "discipline" and scene.get("time_period") == "past"
+        reconstruction = reconstruction and scene.get(MODE_KEY) not in STORY_CAST_MODES
         # Motion in cast-led stories uses the accepted action and camera; a second
         # free-form camera interpretation can contradict the approved blocking.
-        video_prompt = (_fallback_video_prompt(scene) if scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} else
+        video_prompt = (_fallback_video_prompt(scene) if reconstruction or scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} else
                         str(candidate.get("video_prompt_en") or "").strip() or _fallback_video_prompt(scene))
         if not video_prompt.lower().startswith(required_prefix.lower()):
             video_prompt = _fallback_video_prompt(scene)
         short_format = SHORT_FORMATS.get(scene.get(MODE_KEY))
-        if short_format:
+        if reconstruction:
+            names = ", ".join(str((scene.get("story_character_labels") or {}).get(key) or key) for key in opening_cast)
+            start_prompt += f" В кадре только участники реконструкции по утверждённым референсам: {names}."
+            video_prompt += " Preserve the approved cast identities for this reconstruction. " + MOTION_RULES
+        elif short_format:
             # The model may omit production constraints even when its JSON is valid.
             start_prompt = f"{start_prompt} {short_format.frame}"
-            from .discipline_craft import MOTION_RULES
             video_prompt = f"{video_prompt} {short_format.motion} {MOTION_RULES}"
             if scene.get(MODE_KEY) == BOSS and inner_boss_mix.cue_name(scene) == "alarm_click":
                 video_prompt += " Show the hero pressing the alarm button about 0.55 seconds after the clip begins. Generate silently."
@@ -2809,6 +2878,10 @@ def generate_story_production(
             video_prompt += " Finish on the approved ending frame at the planned cut."
         if arriving:
             video_prompt += " Begin with the approved opening cast. Introduce the remaining characters at the scripted moment."
+        if (scene.get("project_slug") == "discipline" or scene.get(MODE_KEY) in LABELS) and effective_camera_move(scene):
+            camera_cue = scene_camera_design(scene).get("camera_motion")
+            if camera_cue:
+                video_prompt += f" Camera timing and focus: {camera_cue}"
         video_prompt = prefix_camera_move(scene, video_prompt)
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
         video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)

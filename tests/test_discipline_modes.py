@@ -96,11 +96,11 @@ def test_continuous_plan_preserves_timeline_camera_cast_and_mode_on_restore(monk
                 alignment={}, project_characters=cast, project_slug='discipline', discipline_mode=modes.FLOW)
     plan = story_generation.generate_story_scene_plan(**args)['json_plan']
     assert len(plan) == 5
-    assert all(s['duration_sec'] == 4 and s['camera_direction'] == 'locked-off camera' for s in plan)
+    assert all(s['duration_sec'] == 4 and s['camera_design']['planned_move'] == 'stationary_handheld' for s in plan)
     assert all(s['characters'] == ['vasily','knopka'] for s in plan)
     assert sum(s['timeline_duration_sec'] for s in plan) == pytest.approx(20.3)
     produced = story_generation.generate_story_production(scenes_plan=plan)['json_plan']
-    assert all(s['video_prompt'].startswith('4-second') and 'locked-off camera' in s['video_prompt'] for s in produced)
+    assert all('4-second Kling' in s['video_prompt'] and 'tiny natural handheld sway' in s['video_prompt'] for s in produced)
     assert modes.MODE_KEY in SCENE_META_SNAPSHOT_KEYS
     scene = {}
     merge_scene_prompt_payload(scene, {'prompt_meta_json': {modes.MODE_KEY: produced[1][modes.MODE_KEY]}})
@@ -316,11 +316,10 @@ def test_short_plans_preserve_clip_timing_and_follow_mode_camera_rules(monkeypat
         assert all(0 <= row['duration_sec'] - row['timeline_duration_sec'] < 1.01 for row in plan)
     else:
         assert all(row['duration_sec'] >= 4 for row in plan)
-    fixed_frame = mode in {modes.FLOW, modes.FORK, modes.TWO_LIVES}
-    assert all((row['camera_direction'] == 'locked-off camera') == fixed_frame for row in plan)
+    assert all(row['camera_direction'] != 'locked-off camera' for row in plan)
+    assert plan[0]['camera_direction'] == 'orbit shot'
+    assert 'stationary_handheld' in captured[0]
     assert sum(row['timeline_duration_sec'] for row in plan)==pytest.approx(12.4)
-    if fixed_frame:
-        assert 'Не повторяй одно и то же движение камеры' not in captured[0]
     result=story_generation.generate_story_production(scenes_plan=plan)['json_plan']
     assert all(MOTION_RULES in row['video_prompt'] for row in result)
     if mode==modes.LEARNING:
@@ -330,6 +329,41 @@ def test_short_plans_preserve_clip_timing_and_follow_mode_camera_rules(monkeypat
         assert 'Время сверху и снизу может расходиться' in captured[0]
         assert plan[0]['location_transition'] is True
         assert 'по явно заданным действиям сценария' in captured[0]
+
+
+def test_learning_reenactment_uses_its_own_cast_and_requires_even_single_scene_references(monkeypatch):
+    plan_response = {
+        'characters': [
+            {'id': 'student', 'display_name': 'Студент', 'description': 'Короткие кудри, зелёная рубашка.'},
+            {'id': 'researcher', 'display_name': 'Исследователь', 'description': 'Тёмные волосы, синий пиджак.'},
+        ],
+        'scenes': [
+            {'time_period': 'past', 'characters': ['student', 'researcher', 'vasily'],
+             'visual': 'Студент вслух отвечает исследователю.',
+             'camera_design': {'planned_move': 'dolly_in', 'camera_motion': 'Начать с реакции студента.'}},
+            {'time_period': 'past', 'characters': ['student'], 'visual': 'Студент закрывает карточку.'},
+            {'time_period': 'present', 'characters': ['vasily'], 'visual': 'Вася проверяет себя.'},
+        ],
+    }
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', lambda *args, **kwargs: json.dumps(plan_response))
+    project_cast = [{'id': 'vasily', 'description': 'Вася'}, {'id': 'knopka', 'description': 'Кнопка'}]
+    result = story_generation.generate_story_scene_plan(
+        source_story='Эксперимент со студентами, затем совет зрителю.', voiceover_text='Студенты вспоминали слова.',
+        duration_sec=12, alignment={}, project_slug='discipline', discipline_mode=modes.LEARNING,
+        project_characters=project_cast,
+    )
+    scenes, bible = result['json_plan'], result['character_bible']
+    assert scenes[0]['characters'] == ['student', 'researcher']
+    assert scenes[1]['characters'] == ['student']
+    assert scenes[2]['characters'] == ['vasily', 'knopka']
+    assert {item['id'] for item in bible if item.get('story_role') == 'historical_reconstruction'} == {'student', 'researcher'}
+    assert all(item['requires_reference'] for item in bible if item['id'] in {'student', 'researcher'})
+    story_generation.enforce_discipline_narrative_cast(scenes, bible)
+    assert scenes[0]['characters'] == ['student', 'researcher']
+    produced = story_generation.generate_story_production(scenes)['json_plan']
+    assert 'В кадре только участники реконструкции по утверждённым референсам: Студент, Исследователь.' in produced[0]['start_frame_prompt']
+    assert 'Camera timing and focus: Начать с реакции студента.' in produced[0]['video_prompt']
+    assert 'Вася и Кнопка по референсам' not in produced[0]['start_frame_prompt']
 
 
 def test_inner_boss_pilot_preserves_two_speakers_and_project_menu(monkeypatch):
@@ -558,7 +592,7 @@ def test_literary_story_reuses_only_approved_recurring_book_characters(monkeypat
     assert [scene["characters"] for scene in scenes] == [["alan_greenmor", "baker"], ["alan_greenmor"]]
     assert [scene["duration_sec"] for scene in scenes] == [6.0, 6.0]
     assert sum(scene["timeline_duration_sec"] for scene in scenes) == pytest.approx(11)
-    assert scenes[0]["camera_direction"] == "locked-off camera"
+    assert scenes[0]["camera_design"]["planned_move"] == "stationary_handheld"
     assert scenes[1]["camera_direction"] != scenes[0]["camera_direction"]
     assert all(scene["story_visual_style_key"] == "literary_illustration" for scene in scenes)
     bible = result["character_bible"]
@@ -592,5 +626,5 @@ def test_literary_story_reuses_only_approved_recurring_book_characters(monkeypat
     assert all(scene["references"] == {"alan_greenmor": str(reference)} for scene in scenes)
 
     produced = story_generation.generate_story_production(scenes_plan=scenes)["json_plan"]
-    assert all(scene["video_prompt"].startswith("6-second Kling") for scene in produced)
+    assert all("6-second Kling" in scene["video_prompt"] for scene in produced)
     assert all("hand-painted 2D book illustration" in scene["video_prompt"] for scene in produced)

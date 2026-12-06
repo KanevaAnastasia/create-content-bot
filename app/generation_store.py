@@ -40,6 +40,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "episode_prop_catalog",
     "scene_purpose",
     "discipline_narrative_mode",
+    "project_slug",
     "discipline_cast_override",
     "story_camera_reveal_requested",
     "continuation_source_video_candidate_id",

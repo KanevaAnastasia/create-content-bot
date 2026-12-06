@@ -2427,6 +2427,9 @@ def _attach_story_character_references(session: dict) -> None:
     if active_mode(session):
         from ..story_generation import enforce_discipline_narrative_cast
         enforce_discipline_narrative_cast(scenes, list(bible.values()))
+    elif session.get("selected_project_key") == "discipline":
+        from ..story_generation import enforce_discipline_reconstruction_cast
+        enforce_discipline_reconstruction_cast(scenes, list(bible.values()))
     prop_catalog = {
         key: {"display_name": item.get("display_name", key),
               "description": item.get("description", ""),

@@ -997,12 +997,13 @@ def test_discipline_present_scenes_keep_only_needed_characters_and_finish_the_ta
         captured_prompt = prompt
         return json.dumps(
             {
+                "characters": [{"id": "researcher", "description": "Исследователь с очками и тёмным жилетом."}],
                 "scenes": [
                     {
                         "visual": "Архивный пример происхождения метода.",
                         "shot_type": "wide",
                         "time_period": "past",
-                        "characters": [],
+                        "characters": ["researcher"],
                     },
                     {
                         "visual": "Герой применяет метод из озвучки к своей задаче.",
@@ -1045,9 +1046,9 @@ def test_discipline_present_scenes_keep_only_needed_characters_and_finish_the_ta
 
     past_scene, present_scene = result["json_plan"]
     assert "Это проект «Дисциплина»" in captured_prompt
-    assert "В каждом clip_visual обязательно должен быть хотя бы один" in captured_prompt
-    assert "предметные кадры без героев запрещены" in captured_prompt
-    assert past_scene["characters"] == ["hero"]
+    assert "В каждом современном clip_visual основной линии должен быть утверждённый герой проекта" in captured_prompt
+    assert "В этих клипах действуют отдельные персонажи" in captured_prompt
+    assert past_scene["characters"] == ["researcher"]
     assert present_scene["characters"] == ["assistant"]
     assert present_scene["story_character_labels"] == {
         "assistant": "Второй основной герой",

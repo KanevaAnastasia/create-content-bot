@@ -56,17 +56,19 @@ def initialize(session: dict, script: str = '') -> None:
 
 
 def speaking_prompt(script: str, language: str) -> str:
+    from .camera_moves import CAMERA_MOVES
+
     lines = dialogue_lines(script)
     language_name = {'ru': 'Russian', 'en': 'English'}[language]
     return (
         'Use the supplied still as the exact first frame of one continuous vertical 9:16 shot. '
-        'Locked-off camera. Keep the drawn Vasya, chair, warm side light and bare room exactly in place. '
+        f"{CAMERA_MOVES['stationary_handheld'].command} Keep the drawn Vasya, chair, warm side light and bare room in place. "
         f'He remains seated and speaks directly to camera in conversational {language_name}, with readable mouth '
         'movement and one small natural hand gesture. Start speaking immediately. Leave a short, audible '
         'pause between each of the three exact lines so they can be cut independently. Fit the three lines '
         'into eight seconds. On the final line, begin the last word as '
         'written and stop abruptly in the middle of the word, without slowing down or completing it. '
-        'Continue holding the same composition through the end. No exit, darkness, transition, '
+        'Settle back to the exact opening composition at the end for the match cut to the empty chair. No exit, darkness, transition, '
         'music, captions or other voices. Speak only these exact three lines, in order:\n'
         + '\n'.join(f'«{line}»' for line in lines)
     )

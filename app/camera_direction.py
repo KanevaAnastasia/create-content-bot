@@ -90,7 +90,7 @@ MOTION_CAMERA_GUIDANCE = (
 def normalize_camera_design(value):
     if not isinstance(value, dict):
         return {}
-    fields = ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en')
+    fields = ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en', 'static_reason')
     design = {
         key: value[key].strip()[:500]
         for key in fields if isinstance(value.get(key), str) and value[key].strip()

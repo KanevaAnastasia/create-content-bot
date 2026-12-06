@@ -39,9 +39,9 @@ SHORT_FORMATS = {
         EMPTY_CHAIR_LABEL, 'minimal_retro_cartoon',
         'Вася произносит три реплики. На обрыве речи остаётся пустой стул в темноте.',
         'Три короткие реплики Васи, последняя обрывается.',
-        'Один неподвижный план. На обрыве сразу покажи пустой стул в темноте.',
+        'Один общий план с лёгким покачиванием камеры. На обрыве сразу покажи пустой стул в темноте.',
         'Используй общие кадры Васи и пустого стула.',
-        'Вася говорит сидя. Небольшие жесты, неподвижная камера.',
+        'Вася говорит сидя и делает небольшие жесты. Камера слегка покачивается с места и возвращается к исходной композиции перед склейкой.',
     ),
     FLOW: ShortFormat(
         'Плавная 2D-история', 'classic_cel_cartoon',
@@ -53,7 +53,7 @@ SHORT_FORMATS = {
         'и конечную позу с направлением и скоростью. Следующий клип продолжает тот же жест. '
         'Движение идёт по дуге, с коротким замахом и плавным замедлением. Линия, фон и пропорции стабильны.',
         'Рисованная 2D cel-анимация. Вася и Кнопка по утверждённым референсам. Один план, плоские цветовые заливки и стабильный контур.',
-        'Hand-drawn 2D cel animation. Locked-off camera. Continue the gesture on the same arc and screen axis, '
+        'Hand-drawn 2D cel animation. Continue the approved camera path and the gesture on the same arc and screen axis, '
         'with consistent outlines and palette. No cut or camera reset.',
     ),
     FORK: ShortFormat(
@@ -101,7 +101,7 @@ SHORT_FORMATS.update({
         'Между клипами match cut по позе, предмету и оси. Не обещать бесшовность без проверки стыков.',
         'Плоская 2D cel-анимация. Две горизонтальные панели, фиксированная геометрия. '
         'Те же Вася и Кнопка в обеих версиях, стабильные лица, одежда, контур и палитра.',
-        '2D cel animation. Locked-off camera, fixed stacked split screen. Keep panel identities and '
+        '2D cel animation. Keep the stacked split-screen divider fixed and synchronize the approved camera motion across the panels. Keep panel identities and '
         'character models constant. One readable action per panel. Match end poses to the next shot.',
     ),
     ARCHIVE: ShortFormat(

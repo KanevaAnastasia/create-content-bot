@@ -60,10 +60,10 @@ def test_history_style_duration_camera_survive_scene_and_production(monkeypatch)
     assert plan[0]['story_visual_style_key']=='history_comic'
     assert plan[0]['characters']==['tabitha_king']
     out=g.generate_story_production(scenes_plan=plan)['json_plan'][0]
-    assert plan[0]['camera_direction']=='locked-off camera'
-    assert out['camera_direction']=='locked-off camera'
+    assert plan[0]['camera_design']['planned_move']=='stationary_handheld'
+    assert out['camera_design']['planned_move']=='stationary_handheld'
     assert out['generation_duration_sec']==7
-    assert out['video_prompt'].startswith('7-second')
+    assert '7-second Kling' in out['video_prompt']
     assert 'gouache paper theatre' not in out['video_prompt']
 
 
@@ -97,8 +97,9 @@ def test_history_planner_rejects_unknown_actor_before_filter(monkeypatch):
 
 def test_history_video_prompt_cannot_override_locked_camera(monkeypatch):
     monkeypatch.setattr(g,'gemini_generate_sync',lambda *a,**kw:json.dumps({'prompts':[{'video_prompt_en':'5-second Kling 3.0 image-to-video shot. No audio. Start with a slow optical zoom-in within the existing frame.'}]}))
-    scene={m.MODE_KEY:m.ARCHIVE,'generation_duration_sec':5,'camera_direction':'locked-off camera','action':'Табита читает лист.','story_visual_style_key':'history_comic'}
+    scene={m.MODE_KEY:m.ARCHIVE,'generation_duration_sec':5,'camera_direction':'locked-off camera','action':'Табита читает лист.','story_visual_style_key':'history_comic',
+           'camera_design':{'planned_move':'static','static_reason':'Точный стык по положению листа.'}}
     video=g.generate_story_production(scenes_plan=[scene])['json_plan'][0]['video_prompt']
-    assert 'locked-off camera' in video
+    assert 'Lock the camera for the entire shot' in video
     assert 'Start with a slow optical zoom-in' not in video
     assert 'Animate only this visual beat: Табита читает лист.' in video

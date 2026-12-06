@@ -162,8 +162,15 @@ def generate_reference_video_prompt(
     frame_bytes: bytes,
     *,
     characters: list[str] | None = None,
+    discipline: bool = False,
 ) -> str:
     cast = reference_character_summary(characters) if characters else "only the cast visible in the approved frame"
+    camera_default = (
+        "Use a single movement motivated by the action. If framing should stay steady, use stationary_handheld. "
+        "Use static only when an exact still composition is essential. For an expressive change in perspective, "
+        "dolly_zoom keeps the hero the same size while the background moves closer. "
+        if discipline else "Use static if motion does not help the action. "
+    )
     prompt = (
         "Напиши один точный English production prompt for Veo from the attached approved vertical start frame. "
         "This is one continuous 8-second 9:16 shot. Preserve the exact character identities, clothing, set, props, "
@@ -172,7 +179,7 @@ def generate_reference_video_prompt(
         "Use the visible foreground, subject plane and background to retain depth. Keep the doorway edge or shoulder in view "
         "if present and preserve the subject's sightline. When supported by the image, specify timed "
         "wind movement, falling snow or a leaf crossing between lens and subject. Keep the main action readable. "
-        f"Choose one restrained camera preset from: {CAMERA_PRESET_IDS}. Use static if motion does not help the action. "
+        f"Choose one restrained camera preset from: {CAMERA_PRESET_IDS}. {camera_default}"
         "Return the first line as Camera preset: <code> and the rest as the final Veo prompt. "
         "Keep any scene-specific camera timing and target inside the supplied view. The preset supplies the trajectory. "
         "Keep the audio to natural room ambience and action sounds. No speech, narration, captions, logos or music.\n\n"

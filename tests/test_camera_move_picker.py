@@ -10,7 +10,7 @@ from app.camera_moves import CAMERA_MOVE_BUTTON, CAMERA_MOVE_GROUPS, CAMERA_MOVE
 from app.discipline_craft import format_story_camera_plan
 from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
 from app import pipeline, story_generation
-from app.discipline_modes import MODE_KEY, TWO_LIVES
+from app.discipline_modes import LEARNING, MODE_KEY, TWO_LIVES
 from app.handlers import handlers_state_media, inner_boss_workflow
 from app.handlers.camera_move_picker import GROUP_BACK, MENU_CLOSE, camera_menu_action
 from app.handlers.handlers_media_core import _encode_b64
@@ -18,9 +18,10 @@ from app.inner_boss_scenes import parse_script
 
 
 def test_catalogue_covers_all_source_variants():
-    assert [len(moves) for moves in CAMERA_MOVE_GROUPS.values()] == [7, 6, 9, 11, 2, 5, 6]
-    assert len({move.label for move in CAMERA_MOVES.values()}) == len(CAMERA_MOVES) == 46
-    assert len({move.example_url for move in CAMERA_MOVES.values()}) == 46
+    assert [len(moves) for moves in CAMERA_MOVE_GROUPS.values()] == [7, 7, 9, 11, 3, 5, 6]
+    assert len({move.label for move in CAMERA_MOVES.values()}) == len(CAMERA_MOVES) == 48
+    assert len({move.example_url for move in CAMERA_MOVES.values()}) == 47
+    assert CAMERA_MOVES['stationary_handheld'].example_url == CAMERA_MOVES['handheld'].example_url
     assert all(move.description_ru for move in CAMERA_MOVES.values())
 
 
@@ -104,7 +105,9 @@ def test_production_carries_planned_camera_to_saved_video_prompt(monkeypatch):
 @pytest.mark.parametrize(("mode", "chosen", "expected"), [
     (None, "dolly_in", "dolly_in"),
     (None, "tilt_up", "slow_zoom_in"),
-    (TWO_LIVES, "dolly_in", "static"),
+    (TWO_LIVES, "dolly_in", "dolly_in"),
+    (TWO_LIVES, "static", "stationary_handheld"),
+    (LEARNING, "dolly_zoom", "dolly_zoom"),
 ])
 def test_story_production_respects_mode_and_source_frame(monkeypatch, mode, chosen, expected):
     monkeypatch.setattr(story_generation, "gemini_generate_sync", Mock(return_value='{"prompts": []}'))

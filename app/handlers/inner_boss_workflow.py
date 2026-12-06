@@ -136,17 +136,18 @@ async def announce(message, session):
 
 def draft_script(idea: str) -> str:
     from ..camera_direction import CAMERA_STAGING_RULES
+    from ..discipline_craft import DISCIPLINE_CAMERA_RULES
     from ..llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
     from ..writing_style import with_writing_style
 
     return str(extract_json_object(gemini_generate_sync(
         with_writing_style(
-            CAMERA_STAGING_RULES + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
+            CAMERA_STAGING_RULES + DISCIPLINE_CAMERA_RULES + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
             "Все заголовки строго «Сцена N. Название · 7 секунд», подставь длительность от 3 до 15 секунд. "
             "Внутри сцены чередуй описания действия и отдельные реплики в порядке монтажа. "
             "После описания действия пиши отдельной строкой «Движение камеры: код». "
             f"Выбери один код по смыслу из списка: {CAMERA_PRESET_IDS}. "
-            "Для фиксированного ракурса укажи static. Соблюдай стороны кадра и стык с предыдущей сценой. "
+            "Для неподвижного ракурса по умолчанию укажи stationary_handheld. Соблюдай стороны кадра и стык с предыдущей сценой. "
             "Если перед объективом движется деталь, укажи её траекторию отдельной строкой «Движение перед камерой:». "
             "Речь оформляй только Босс: «реплика» или Герой: «реплика». Не используй имена в диалоге. "
             "Звуковые эффекты пиши отдельной строкой «Звук:». Надписи без озвучки пиши строками «Титр:». "
@@ -710,7 +711,7 @@ def _strip_video_prompt_boilerplate(text):
 
 
 def _video_prompt(scene, duration, opening, appearance):
-    from ..camera_direction import MOTION_CAMERA_GUIDANCE, append_approved_motion
+    from ..camera_direction import MOTION_CAMERA_GUIDANCE, append_approved_motion, scene_camera_design
 
     override = _strip_video_prompt_boilerplate(str(scene.get("video_prompt_override") or ""))
     performance_cue = _video_dialogue_direction(scene)
@@ -733,6 +734,9 @@ def _video_prompt(scene, duration, opening, appearance):
         MOTION_CAMERA_GUIDANCE,
         " ".join(filter(None, (opening, appearance))), entrance, performance_cue, cue_notes,
     )))
+    design = scene_camera_design(scene)
+    if not effective_camera_move(scene) and not design.get("camera_motion"):
+        scene = {**scene, "camera_design": {**design, "planned_move": "stationary_handheld"}}
     return append_approved_motion(scene, prompt)
 
 
