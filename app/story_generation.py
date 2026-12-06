@@ -36,7 +36,11 @@ from .llm_utils import (
     GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT, SCENE_PLAN_READ_TIMEOUT_SEC,
     extract_json_object, gemini_generate_sync,
 )
-from .story_visual_text import apply_scene_visual_text_policy, clean_learning_visual_text, story_visual_text_rules
+from .story_visual_text import (
+    APPROVED_LETTERING_KEY, DISCIPLINE_LETTERING_PLANNING, apply_scene_visual_text_policy,
+    clean_learning_visual_text, format_scene_lettering, normalize_approved_lettering,
+    scene_approved_lettering, story_visual_text_rules,
+)
 from .text_settings import LEGACY_GUEST_TEXT
 
 
@@ -2065,8 +2069,11 @@ def generate_story_scene_plan(
         +
         "Исторические окна должны быть достоверны по эпохе: одежда, интерьер и транспорт соответствуют времени. "
         + style_direction
-        +
-        "Никакого текста, логотипов, субтитров или говорящих губ в кадре. Вертикальная композиция 9:16.\n"
+        + (
+            "Логотипы, наложенные титры, субтитры и говорящие губы исключены. " if discipline_project else
+            "Никакого текста, логотипов, субтитров или говорящих губ в кадре. "
+        )
+        + "Вертикальная композиция 9:16.\n"
         "Если дан feedback, измени previous_scenes по нему, не меняя утверждённый voiceover и тайминг окон.\n\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
@@ -2080,7 +2087,8 @@ def generate_story_scene_plan(
             "В последнем плане Вася закрывает ноутбук, последние две секунды остаются спокойными для монтажного титра.\n"
             + prompt
         )
-    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + prompt
+    lettering_instruction = DISCIPLINE_LETTERING_PLANNING if discipline_project else ""
+    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + lettering_instruction + prompt
     raw = gemini_generate_sync(
         prompt,
         model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
@@ -2156,6 +2164,11 @@ def generate_story_scene_plan(
             candidate = beat_clips[clip_index]
         else:
             candidate = legacy_scenes[index] if index < len(legacy_scenes) and isinstance(legacy_scenes[index], dict) else {}
+        lettering = candidate.get(APPROVED_LETTERING_KEY)
+        if discipline_project and APPROVED_LETTERING_KEY not in candidate and previous_scenes and index < len(previous_scenes):
+            previous = previous_scenes[index]
+            if isinstance(previous, dict) and all(previous.get(key) == window.get(key) for key in ("semantic_beat", "semantic_clip_index")):
+                lettering = scene_approved_lettering(previous)
         scene_props = list(dict.fromkeys(_story_character_id(v) for v in candidate.get("props") or []))
         if any(v not in prop_ids for v in scene_props):
             raise ValueError("В сцене указан предмет без описания в props.")
@@ -2255,7 +2268,8 @@ def generate_story_scene_plan(
                 **window,
                 **({SILENT_KEY: True, 'narration_excerpt': ''} if visual_beats else {}),
                 **({MODE_KEY: narrative_format} if short_format else {}),
-                **({"project_slug": normalized_project_slug} if discipline_project else {}),
+                **({"project_slug": normalized_project_slug, APPROVED_LETTERING_KEY: normalize_approved_lettering(lettering)}
+                   if discipline_project else {}),
                 "duration_sec": float(window.get("generation_duration_sec") or STORY_CLIP_DURATION_SEC),
                 "timeline_duration_sec": round(float(window["end_sec"]) - float(window["start_sec"]), 3),
                 "model": "kling_3_0",
@@ -2513,6 +2527,9 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
         priority = format_scene_priority(scene)
         if priority:
             block += f"\n{priority}"
+        lettering = format_scene_lettering(scene)
+        if lettering:
+            block += f"\nНадписи в кадре\n{lettering}"
         purpose = format_end_frame_purpose(scene, has_next_scene=index < len(scenes))
         if purpose and index < len(scenes) and next_shot_match(scene):
             block += f"\nКонечный кадр. {str(scene['cut_to_next']).strip()}"
@@ -2555,6 +2572,7 @@ def format_story_scene_plan(scenes: list[dict[str, Any]]) -> str:
                 if label and label not in clip_cast:
                     clip_cast.append(label)
             clip_period = "прошлое" if str(scene.get("time_period") or "present") == "past" else "настоящее"
+            lettering = format_scene_lettering(scene)
             clip_lines.append(
                 f"  КЛИП {beat_number}.{scene.get('semantic_clip_index') or 1} · {clip_start:.0f}–{clip_end:.0f} сек\n"
                 f"  Персонажи: {', '.join(clip_cast) if clip_cast else 'без персонажей'}\n"
@@ -2564,6 +2582,7 @@ def format_story_scene_plan(scenes: list[dict[str, Any]]) -> str:
                 f"  Видеоряд: {scene.get('action') or '—'}\n"
                 + (f"  Действие и внимание: {scene['performance_direction']}\n" if scene.get("performance_direction") else "")
                 + (f"  Стык: {scene['cut_to_next']}\n" if scene.get("cut_to_next") else "")
+                + (f"  Надписи в кадре\n{lettering}\n" if lettering else "")
                 +
                 f"  План: {scene.get('shot_type') or '—'}; камера: {scene.get('camera_direction') or '—'}; "
                 f"стиль/эпоха: {scene.get('era_style') or '—'}\n"
@@ -2769,7 +2788,7 @@ def generate_story_production(
         "that are already visible in the opening frame. Exclude only characters whose later entrance is explicit in the action. "
         "If everyone is visible at the start, use the full list. An approved match_cut with cut_to_next and next_start_pose "
         "requires an ending still of the outgoing scene in its own location, including when only the background changes at the edit. "
-        "A later entrance also requires an ending still after that entrance. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
+        "A later entrance or an approved end lettering instruction also requires an ending still. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
         "Use start_frame_state as the exact frozen starting pose and prop state. If it contradicts the later action, "
         "the frozen state takes priority. Show the visible gap before sitting, touching, picking up or closing an object. "
@@ -2785,8 +2804,8 @@ def generate_story_production(
         +
         "No added text overlays, subtitles, logos or watermarks.\n"
         f"{story_visual_text_rules(visual_text_mode)}\n"
-        "When story_approved_lettering is supplied, use only its exact wording and placement for the corresponding start, end or video. "
-        "Keep the supplied English translations verbatim for either release.\n"
+        "Exact wording and placement from story_approved_lettering override the blank-surface default for the corresponding start, end or video. "
+        "Keep any specified English translations verbatim for either release.\n"
         "END: describe the visible final pose and prop state in cut_to_next, in the outgoing scene's setting. "
         "Use the light at the end of this action. Leave the following shot's scene and light for its own START.\n"
         "VIDEO: use each scene's generation_duration_sec exactly as planned for the Kling 3.0 image-to-video motion prompt in English. "
@@ -2825,7 +2844,8 @@ def generate_story_production(
             opening_cast = cast
         arriving = [name for name in cast if name not in opening_cast]
         outgoing_match = index + 1 < len(safe_scenes_plan) and next_shot_match(scene) is not None
-        end_frame_requested = bool(arriving or outgoing_match)
+        end_lettering = scene_approved_lettering(scene).get("end")
+        end_frame_requested = bool(arriving or outgoing_match or end_lettering)
         end_prompt = "пусто"
         if arriving:
             labels = scene.get("story_character_labels") or {}
@@ -2842,6 +2862,10 @@ def generate_story_production(
             )
             if arriving:
                 end_prompt += f" После появления в кадре видны: {arriving_names}."
+        if end_lettering and end_prompt == "пусто":
+            end_prompt = str(candidate.get("end_frame_prompt_ru") or "").strip()
+            if not end_prompt or end_prompt.casefold() == "пусто":
+                end_prompt = f"Конечный момент действия в той же локации и ракурсе. {scene.get('cut_to_next') or ''}".strip()
         reconstruction = scene.get("project_slug") == "discipline" and scene.get("time_period") == "past"
         reconstruction = reconstruction and scene.get(MODE_KEY) not in STORY_CAST_MODES
         # Motion in cast-led stories uses the accepted action and camera; a second

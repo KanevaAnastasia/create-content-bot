@@ -100,3 +100,45 @@ def test_learning_visible_words_are_specific_to_the_approved_frame(monkeypatch):
                         lambda prompt, *, max_len: 'The student pauses.')
     compact, shortened = _prepare_prompt_for_syntax(f'{"Detail. " * 300}\n{video}', max_len=400)
     assert shortened and compact.count(video.splitlines()[-1]) == 1
+
+
+def test_discipline_plans_exact_digits_before_approval_and_passes_them_to_each_prompt(monkeypatch):
+    words = {
+        'start': 'Show "12" on the scoreboard.',
+        'end': 'Show "13" on the same scoreboard.',
+        'video': 'Change the scoreboard from "12" to "13" after the button press.',
+    }
+    source = {'scenes': [{'visual': 'Вася нажимает кнопку рядом с табло.', 'characters': ['vasily'],
+                          'story_approved_lettering': {**words, 'draft': 'Invent another number.'}}]}
+    requests = []
+
+    def generate(prompt, **kwargs):
+        requests.append(prompt)
+        return json.dumps(source if len(requests) == 1 else {'prompts': []})
+
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', generate)
+    plan = story_generation.generate_story_scene_plan(
+        source_story='На табло меняется счёт с 12 на 13.', voiceover_text='Счёт меняется.', duration_sec=4,
+        alignment={}, project_slug='discipline', discipline_mode=discipline_modes.REFRAME,
+        project_characters=[{'id': 'vasily', 'description': 'Вася'}, {'id': 'knopka', 'description': 'Кнопка'}],
+    )
+    scene = plan['json_plan'][0]
+    assert 'story_approved_lettering' in requests[0]
+    assert scene['story_approved_lettering'] == words
+    overview = story_generation.format_story_visual_overview(plan['json_plan'])
+    assert all(value in overview for value in words.values())
+    output = story_generation.generate_story_production(plan['json_plan'])['json_plan'][0]
+    assert output['end_frame_requested']
+    assert words['start'] in output['start_frame_prompt'] and words['end'] not in output['start_frame_prompt']
+    assert words['end'] in output['end_frame_prompt'] and words['start'] not in output['end_frame_prompt']
+    assert words['video'] in output['video_prompt']
+
+
+def test_discipline_visible_text_requires_a_specific_literal():
+    from app.story_visual_text import normalize_approved_lettering
+
+    assert normalize_approved_lettering({
+        'start': 'Show the final number.',
+        'end': 'Show "двадцать".',
+        'video': 'Display "12.5%" on the screen.',
+    }) == {'video': 'Display "12.5%" on the screen.'}

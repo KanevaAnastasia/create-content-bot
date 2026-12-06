@@ -18,6 +18,19 @@ LEARNING_VISUAL_TEXT_RULES = (
 )
 APPROVED_LETTERING_KEY = "story_approved_lettering"
 EXACT_LETTERING_LABEL = "Exact visible lettering"
+DISCIPLINE_LETTERING_PLANNING = (
+    f"Если зритель должен прочитать в самом кадре слово, надпись или число, заполни {APPROVED_LETTERING_KEY} у clip_visual. "
+    "Ключи start, end и video задают отдельно старт, отдельный конечный кадр и движение. "
+    "Для каждого нужного этапа дай короткое указание на английском с точным текстом в двойных кавычках и его местом: экран, табло, карточка или другой видимый предмет. "
+    "Сохрани написание, цифры и единицы из исходника. Числа и цитаты из источника не выдумывай. "
+    "Если нужен учебный пример, приведи конкретную пару и оставь перевод на английском в обеих версиях. "
+    "Если текст меняется внутри клипа, зафиксируй порядок в video. При склейке повтори то же значение во всех кадрах, где оно должно быть видно. "
+    "Ключ end используй, только если нужен отдельный конечный кадр. "
+    "Где надписи не нужны, оставь поле пустым. Титры и субтитры относятся к монтажу. "
+    "При правке сохрани точные надписи из предыдущего плана, если пользователь не просит менять их.\n"
+)
+_LETTERING_STAGES = {"start": "Стартовый кадр", "end": "Конечный кадр", "video": "В клипе"}
+_QUOTED_LETTERING = re.compile(r'"[^"\n]+"|“[^”\n]+”')
 _LETTERING_END = "Keep every other surface free of lettering, simulated writing and added text overlays."
 _LETTERING_BLOCK = re.compile(rf"{EXACT_LETTERING_LABEL}: .*?{re.escape(_LETTERING_END)}", re.S)
 _LEGACY_STORY_TEXT_RULES = re.compile(r"Visual text policy: the language of this prompt,.*?a different inscription takes precedence\.", re.S)
@@ -58,20 +71,43 @@ def apply_story_visual_text_policy(text: str, mode: str | None) -> str:
     return clean.strip() if rule in clean else f"{clean.strip()}\n\n{rule}".strip()
 
 
-def apply_scene_visual_text_policy(text: str, scene: dict, stage: str) -> str:
-    mode = scene.get(MODE_KEY)
-    if mode != LEARNING or not text.strip():
-        return apply_story_visual_text_policy(text, mode)
+def normalize_approved_lettering(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        stage: " ".join(instruction.strip().splitlines())
+        for stage in _LETTERING_STAGES
+        if isinstance(instruction := value.get(stage), str)
+        and _QUOTED_LETTERING.search(instruction)
+        and not re.search(r"[А-Яа-яЁё]", instruction)
+    }
+
+
+def scene_approved_lettering(scene: dict) -> dict[str, str]:
+    if scene.get(MODE_KEY) != LEARNING and scene.get("project_slug") != "discipline":
+        return {}
     metadata = scene.get("prompt_meta_json")
     lettering = scene.get(APPROVED_LETTERING_KEY)
     if lettering is None and isinstance(metadata, dict):
         lettering = metadata.get(APPROVED_LETTERING_KEY)
-    instruction = lettering.get(stage) if isinstance(lettering, dict) else None
+    return normalize_approved_lettering(lettering)
+
+
+def format_scene_lettering(scene: dict) -> str:
+    lettering = scene_approved_lettering(scene)
+    return "\n".join(f"{_LETTERING_STAGES[stage]}. {instruction}" for stage, instruction in lettering.items())
+
+
+def apply_scene_visual_text_policy(text: str, scene: dict, stage: str) -> str:
+    mode = scene.get(MODE_KEY)
+    if not text.strip() or (mode != LEARNING and scene.get("project_slug") != "discipline"):
+        return apply_story_visual_text_policy(text, mode)
     body = _LETTERING_BLOCK.sub("", text).strip()
-    if not isinstance(instruction, str) or not instruction.strip() or re.search(r"[А-Яа-яЁё]", instruction):
+    instruction = scene_approved_lettering(scene).get(stage)
+    if not instruction:
         return apply_story_visual_text_policy(body, mode)
     body = clean_learning_visual_text(body).replace(LEARNING_VISUAL_TEXT_RULES, "")
-    body = re.sub(r"\bno on[- ]screen text\b", "no added text overlays", body, flags=re.I).strip()
-    instruction = " ".join(instruction.split()).rstrip(".")
-    block = f"{EXACT_LETTERING_LABEL}: {instruction}. {_LETTERING_END}"
+    body = re.sub(r"\bno (?:on[- ]screen|readable) text\b", "no added text overlays", body, flags=re.I).strip()
+    body = re.sub(r"\bбез читаем(?:ого текста|ых надписей)\b", "без наложенных надписей", body, flags=re.I)
+    block = f"{EXACT_LETTERING_LABEL}: {instruction.rstrip('.')}. {_LETTERING_END}"
     return "\n\n".join(filter(None, (body, block)))
