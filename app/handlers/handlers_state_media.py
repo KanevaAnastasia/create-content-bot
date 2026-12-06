@@ -88,6 +88,7 @@ from ..scheduled_comments import scheduled_generation_every_start_prompt_comment
 from .handlers_media_scene import (
     SCENE_MEDIA_ADD_CHARACTER_BUTTON,
     SCENE_START_CHARACTER_ADDITIONS_KEY,
+    _end_frame_review_purpose,
     append_selected_start_characters,
 )
 from .handlers_media_core import SyntaxFallbackDispatchError
@@ -7283,13 +7284,15 @@ async def _scene_media_start_ok(
         return True
     if auto_approve:
         return True
+    purpose = _end_frame_review_purpose(session, scene, idx)
     await _reply_text_with_optional_markup(
         update,
         "Проверьте стартовый кадр.\n"
         "«ОК» — перейти дальше к видео/конечному кадру.\n"
         "«ИЗМЕНИТЬ» — поправить текущее изображение по вашему описанию.\n"
         "«ФИДБЕК» — перепишу промпт и создам новый кадр без предыдущей картинки.\n"
-        "«ПЕРЕГЕНЕРИРОВАТЬ» — создам новый кадр с тем же промптом и моделью, без предыдущей картинки.",
+        "«ПЕРЕГЕНЕРИРОВАТЬ» — создам новый кадр с тем же промптом и моделью, без предыдущей картинки."
+        + (f"\n\n{purpose}" if purpose else ""),
         reply_markup=scene_generated_image_approval_markup(
             include_model_upgrade=_can_escalate_scene_image_model(scene, "start"),
             include_end_frame_choice=_scene_has_available_end_frame_prompt(scene),
@@ -7687,13 +7690,15 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
         return True
     if auto_approve:
         return True
+    purpose = _end_frame_review_purpose(session, scene, idx)
     await _reply_text_with_optional_markup(
         update,
         "Проверьте конечный кадр.\n"
         "«ОК» — перейти к видео.\n"
         "«ИЗМЕНИТЬ» — поправить текущее изображение по вашему описанию.\n"
         "«ФИДБЕК» — перепишу промпт и создам новый кадр без предыдущей картинки.\n"
-        "«ПЕРЕГЕНЕРИРОВАТЬ» — создам новый кадр с тем же промптом и моделью, без предыдущей картинки.",
+        "«ПЕРЕГЕНЕРИРОВАТЬ» — создам новый кадр с тем же промптом и моделью, без предыдущей картинки."
+        + (f"\n\n{purpose}" if purpose else ""),
         reply_markup=scene_generated_image_approval_markup(
             include_model_upgrade=_can_escalate_scene_image_model(scene, "end"),
             session=session,

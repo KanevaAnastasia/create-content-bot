@@ -4,7 +4,9 @@ import re
 from textwrap import shorten
 
 from .camera_moves import CAMERA_MOVES, CameraMove
-from .generation_modes import SYNTAX_PROVIDER_KLING, is_story_generation, syntax_provider_for_scene_generation
+from .generation_modes import (
+    SYNTAX_PROVIDER_KLING, is_story_generation, kling_start_frame_cast, syntax_provider_for_scene_generation,
+)
 from .grandma_video_prompt import is_compact_grandma_video_prompt
 
 CAMERA_PRESET_IDS = ", ".join(CAMERA_MOVES)
@@ -66,6 +68,27 @@ MATCH_CUT_LABELS = {
     "gesture": "Склейка по жесту",
     "composition": "Склейка по композиции",
     "occlusion": "Склейка через перекрытие",
+}
+
+_SHOT_LABELS = {
+    "close-up": "Крупный план",
+    "extreme close-up": "Сверхкрупный план",
+    "tight medium close-up": "Плотный средне-крупный план",
+    "medium close-up": "Средне-крупный план",
+    "medium": "Средний план",
+    "medium shot": "Средний план",
+    "wide": "Общий план",
+    "wide shot": "Общий план",
+    "detail": "Деталь",
+}
+_CAMERA_LABELS = {
+    "locked-off camera": "Камера неподвижна",
+    "slow optical zoom-in within the existing frame": "Плавное приближение внутри кадра",
+    "slow optical zoom-in": "Плавное приближение",
+    "tracking shot": "Камера следует за героем",
+    "pov shot": "Кадр глазами героя",
+    "over-the-shoulder shot": "Съёмка через плечо",
+    "gentle orbit shot": "Камера плавно огибает героя",
 }
 
 SHOT_REVIEW_CHECKS = {
@@ -280,6 +303,49 @@ def scene_camera_design(scene: dict) -> dict:
     return normalize_camera_design(design)
 
 
+def format_camera_summary(scene: dict) -> str:
+    design = scene_camera_design(scene)
+    shot = _scene_note(scene, "shot_type", width=55)
+    framing = _SHOT_LABELS.get(shot.lower(), shot) or shorten(design.get("framing", ""), width=90, placeholder="…")
+    move = effective_camera_move(scene)
+    if move:
+        motion = move.label
+    else:
+        cue = design.get("camera_motion") or _scene_note(scene, "camera_direction", width=95)
+        motion = _CAMERA_LABELS.get(cue.lower().rstrip("."), cue)
+        motion = shorten(motion, width=95, placeholder="…")
+    parts = dict.fromkeys(part.rstrip(".") for part in (framing, motion) if part)
+    return ". ".join(parts) + "." if parts else ""
+
+
+def next_shot_match(scene: dict) -> tuple[str, str] | None:
+    kind = str(scene.get("match_cut") or "").strip().lower()
+    pose = " ".join(str(scene.get("next_start_pose") or "").split())[:500]
+    if kind in MATCH_CUT_LABELS and pose and str(scene.get("cut_to_next") or "").strip():
+        return kind, pose
+    return None
+
+
+def format_end_frame_purpose(scene: dict, *, has_next_scene: bool = True) -> str:
+    if scene.get("end_frame_requested") is False:
+        return ""
+    match = next_shot_match(scene) if has_next_scene else None
+    if match:
+        kind, pose = match
+        return f"Зачем нужен конечный кадр. {MATCH_CUT_LABELS[kind]}. {shorten(pose, width=220, placeholder='…')}"
+    if not is_story_generation(scene.get("generation_mode")) or not scene.get("end_frame_requested"):
+        return ""
+    if not _scene_note(scene, "end_frame_prompt", "end_frame_prompt_ru"):
+        return ""
+    opening = kling_start_frame_cast(scene)
+    arriving = [name for name in scene.get("characters", []) if name not in opening] if opening is not None else []
+    if arriving:
+        labels = scene.get("story_character_labels") or {}
+        names = ", ".join(str(labels.get(name) or name) for name in arriving)
+        return f"Зачем нужен конечный кадр. Показать, где в конце сцены окажутся вошедшие персонажи ({names})."
+    return "Зачем нужен конечный кадр. Зафиксировать позу и положение предметов к концу действия."
+
+
 def _review_composition(scene: dict) -> str:
     return scene_camera_design(scene).get("framing", "")
 
@@ -302,6 +368,8 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     scene = scenes[index]
     previous = scenes[index - 1] if index > 0 else {}
     following = scenes[index + 1] if index + 1 < len(scenes) else {}
+    story = is_story_generation(scene.get("generation_mode"))
+    purpose = format_end_frame_purpose(scene, has_next_scene=index + 1 < len(scenes))
     design = scene_camera_design(scene)
     framing = design.get("framing")
     move = effective_camera_move(scene)
@@ -309,7 +377,7 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     camera = _scene_note(scene, "camera_direction", "shot_type")
     action = _scene_note(scene, "display_action", "action", "visual_description", "recipe_step", width=360)
     direction = _scene_note(scene, "performance_direction", width=360)
-    if not any((framing, camera, action, direction, camera_motion, design.get('foreground_motion'))):
+    if not any((framing, camera, action, direction, camera_motion, design.get('foreground_motion'), purpose)):
         return ""
 
     previous_pose = _scene_note(previous, "cut_to_next", "display_action", "action")
@@ -320,19 +388,21 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     next_pose = (_scene_note(scene, "next_start_pose") if match else "") or _review_composition(following) or _scene_note(
         following, "display_action", "action", "visual_description", "recipe_step",
     )
-    lines = [f"Сцена {index + 1}/{len(scenes)}. Режиссёрская и операторская задумка"]
+    title = "Задумка сцены" if story else "Режиссёрская и операторская задумка"
+    lines = [f"Сцена {index + 1}/{len(scenes)}. {title}"]
     if action:
         lines.append(f"Действие. {action}")
-    if direction and direction != action:
+    if direction and direction != action and (not story or not action):
         lines.append(f"Акцент. {direction}")
-    if framing or camera:
-        lines.append(f"Камера. {framing or camera}")
+    camera_summary = format_camera_summary(scene) if story else framing or camera
+    if camera_summary:
+        lines.append(f"Камера. {camera_summary}")
     state = _scene_note(scene, "start_frame_state", width=360)
     if state:
         lines.append(f"Стартовая поза и предметы. {state}")
-    if camera_motion:
+    if camera_motion and not story:
         lines.append(f"Движение камеры. {camera_motion}")
-    if not camera_motion and framing and camera and not camera.isascii() and camera.casefold() not in framing.casefold():
+    if not story and not camera_motion and framing and camera and not camera.isascii() and camera.casefold() not in framing.casefold():
         lines.append(f"Ракурс. {camera}")
     if stage in {"start", "video"} and design.get("foreground_motion"):
         lines.append(f"Движение перед камерой. {design['foreground_motion']}")
@@ -341,17 +411,22 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
             sound = _scene_note(scene, "sound_design")
             if sound:
                 lines.append(f"Звук на монтаже. {sound}")
-    if index == 0:
+    if index == 0 and not story:
         lines.append("Вход. Открытие ролика.")
-    else:
-        details = " ".join(dict.fromkeys(part for part in (previous_pose, opening_pose or planned_entry) if part))
-        lines.append(f"Вход из сцены {index}. {details}".rstrip())
+    elif index > 0:
+        details = opening_pose or planned_entry or previous_pose if story else " ".join(
+            dict.fromkeys(part for part in (previous_pose, opening_pose or planned_entry) if part)
+        )
+        if details:
+            lines.append(f"Вход из сцены {index}. {details}")
     if outgoing:
         lines.append(f"Конец плана. {outgoing}")
-    if following:
+    if purpose:
+        lines.append(purpose)
+    if following and not (purpose and match):
         details = f"{match}. {next_pose}" if match and _scene_note(scene, "next_start_pose") else next_pose
         lines.append(f"В сцену {index + 2}. {details}".rstrip())
-    else:
+    elif not following:
         lines.append("Финал ролика.")
     label, check = SHOT_REVIEW_CHECKS[stage]
     lines.append(f"{label}. {check}")

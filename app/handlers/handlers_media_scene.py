@@ -15,7 +15,7 @@ from telegram import ReplyKeyboardMarkup, Update
 from ..assets import ASSETS
 from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
-from ..camera_direction import format_scene_review, kling_scene_motion_prompt, stage_start_frame_prompt
+from ..camera_direction import format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, stage_start_frame_prompt
 from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import LEARNING, MODE_KEY
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
@@ -429,6 +429,13 @@ def _scene_needs_end_frame_step(scene: dict) -> bool:
     return bool(scene.get("end_frame_requested"))
 
 
+def _end_frame_review_purpose(session: dict, scene: dict, idx: int) -> str:
+    if session.get("guest_mode") or not _scene_needs_end_frame_step(scene):
+        return ""
+    scenes = (session.get("production") or {}).get("json_plan") or []
+    return format_end_frame_purpose(scene, has_next_scene=idx + 1 < len(scenes))
+
+
 def _raw_end_frame_text(scene: dict) -> str:
     return str(scene.get("end_frame_prompt", "") or scene.get("end_frame_prompt_ru", "")).strip()
 
@@ -681,11 +688,12 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
             b.name = f"scene_{idx + 1}_start_approval.png"
             await safe_reply_photo(update.message, photo=b, caption=f"Сцена {idx + 1}: стартовый кадр.")
         end_prompt = _raw_end_frame_text(scene)
+        purpose = _end_frame_review_purpose(session, scene, idx)
         await _reply_text_with_optional_markup(
             update,
             "Проверьте стартовый кадр.\n"
             "«ОК» — перейти дальше.\n"
-            "При необходимости выберите, использовать ли конечный кадр.",
+            + (purpose or "При необходимости выберите, использовать ли конечный кадр."),
             reply_markup=scene_generated_image_approval_markup(
                 include_end_frame_choice=bool(end_prompt and end_prompt.lower() != "пусто"),
                 session=session,
@@ -701,10 +709,12 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
             eb = io.BytesIO(end_img)
             eb.name = f"scene_{idx + 1}_end_approval.png"
             await safe_reply_photo(update.message, photo=eb, caption=f"Сцена {idx + 1}: конечный кадр.")
+        purpose = _end_frame_review_purpose(session, scene, idx)
         await _reply_text_with_optional_markup(
             update,
             "Проверьте конечный кадр.\n"
-            "«ОК» — перейти к апруву видео.",
+            "«ОК» — перейти к апруву видео."
+            + (f"\n\n{purpose}" if purpose else ""),
             reply_markup=scene_generated_image_approval_markup(session=session),
         )
         return

@@ -19,7 +19,8 @@ from typing import Any
 from . import inner_boss_mix
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL, apply_camera_design,
-    effective_camera_move, prefix_camera_move, scene_camera_design, selected_camera_move,
+    effective_camera_move, format_camera_summary, format_end_frame_purpose, next_shot_match, prefix_camera_move,
+    scene_camera_design, selected_camera_move,
 )
 from .day_story_silent import SILENT_KEY
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
@@ -2499,26 +2500,20 @@ def generate_story_scene_plan(
 
 def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
     """Show the actions and matched cuts without repeating the technical plan."""
-    from .discipline_craft import MATCH_CUT_LABELS, next_shot_match
-
     blocks = ["Как будет выглядеть видео"]
     for index, scene in enumerate(scenes, 1):
         action = " ".join(str(scene.get("display_action") or scene.get("action") or "").split())
         if not action:
             continue
         block = f"{index}. {action}"
-        preset = effective_camera_move(scene)
-        camera_cue = scene_camera_design(scene).get("camera_motion")
-        move = preset.label if preset else camera_cue
-        if move:
-            block += f"\nДвижение камеры. {move}"
-        if preset and camera_cue:
-            block += f". {camera_cue}"
-        match = next_shot_match(scene) if index < len(scenes) else None
-        if match:
-            kind, pose = match
+        camera = format_camera_summary(scene)
+        if camera:
+            block += f"\nКамера. {camera}"
+        purpose = format_end_frame_purpose(scene, has_next_scene=index < len(scenes))
+        if purpose and index < len(scenes) and next_shot_match(scene):
             block += f"\nКонечный кадр. {str(scene['cut_to_next']).strip()}"
-            block += f"\n{MATCH_CUT_LABELS[kind]}. {pose}"
+        if purpose:
+            block += f"\n{purpose}"
         blocks.append(block)
     return "\n\n".join(blocks)
 
@@ -2704,8 +2699,6 @@ def generate_story_production(
     user_feedback: str | None = None,
     previous_enriched_scenes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    from .discipline_craft import next_shot_match
-
     safe_scenes_plan: list[dict[str, Any]] = []
     previous_camera_direction = ""
     for index, source_scene in enumerate(scenes_plan):

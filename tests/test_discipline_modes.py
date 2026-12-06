@@ -457,14 +457,18 @@ def test_literary_story_keeps_cast_when_one_interval_spans_two_beats(monkeypatch
 def test_story_overview_shows_actions_and_connection_without_technical_fields():
     scenes = [
         {"scene": 1, "action": "Алан поднимает взгляд.", "start_sec": 0, "lighting": "Охра",
+         "shot_type": "close-up", "camera_design": {"planned_move": "stationary_handheld",
+                                                       "camera_motion": "Камера слегка покачивается в ожидании реакции."},
          "match_cut": "gaze", "cut_to_next": "Алан заканчивает в левом профиле.",
          "next_start_pose": "На башне тот же левый профиль, взгляд вправо."},
         {"scene": 2, "action": "Алан встречает незнакомца.", "end_sec": 10.0},
     ]
     overview = story_generation.format_story_visual_overview(scenes)
     assert "1. Алан поднимает взгляд." in overview
+    assert "Камера. Крупный план." in overview
+    assert "Камера слегка покачивается в ожидании реакции" not in overview
     assert "Конечный кадр. Алан заканчивает в левом профиле." in overview
-    assert "Склейка по взгляду. На башне тот же левый профиль, взгляд вправо." in overview
+    assert "Зачем нужен конечный кадр. Склейка по взгляду. На башне тот же левый профиль, взгляд вправо." in overview
     assert "2. Алан встречает незнакомца." in overview
     assert "Охра" not in overview and "10.0" not in overview
 

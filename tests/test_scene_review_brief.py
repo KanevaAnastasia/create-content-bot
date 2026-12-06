@@ -175,3 +175,37 @@ def test_planned_camera_motion_is_visible_in_review_and_applies_only_to_video():
     review = format_scene_review([scene], 0, stage="video")
     assert "Движение камеры. " + move in review
     assert "Движение перед камерой. " + foreground in review
+
+
+def test_story_end_frame_review_shows_purpose_and_compact_camera():
+    scene = {
+        "generation_mode": "story", "shot_type": "close-up", "action": "Вася тянется к карточке.",
+        "camera_design": {"planned_move": "stationary_handheld", "framing": "Низко у столешницы.",
+                          "camera_motion": "Едва заметное покачивание по ходу движения ладони."},
+        "end_frame_requested": True, "end_frame_prompt": "Ладонь зависла над карточкой.",
+        "match_cut": "composition", "cut_to_next": "Рука в сантиметре над карточкой.",
+        "next_start_pose": "На следующее утро ладонь в том же месте.",
+    }
+    scenes = [scene, {"action": "Вася отводит руку."}]
+    review = format_scene_review(scenes, 0, stage="end")
+    assert "Камера. Крупный план." in review
+    assert "Едва заметное покачивание по ходу движения" not in review
+    assert "Зачем нужен конечный кадр. Склейка по композиции. На следующее утро ладонь в том же месте." in review
+    assert review.count(scene["next_start_pose"]) == 1
+    assert "Зачем нужен конечный кадр" not in format_scene_review(
+        [dict(scene, end_frame_requested=False), scenes[1]], 0, stage="end",
+    )
+
+
+@pytest.mark.parametrize("substep", ["start_image_approval", "end_image_approval"])
+def test_image_approval_explains_planned_end_frame(monkeypatch, substep):
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    scene = {
+        "generation_mode": "story", "end_frame_requested": True, "end_frame_prompt": "Ладонь над столом.",
+        "match_cut": "gesture", "cut_to_next": "Ладонь замирает.", "next_start_pose": "Та же поза у окна.",
+    }
+    session = {"scene_media_substep": substep, "production": {"json_plan": [scene, {}]}}
+    monkeypatch.setattr(state, "_maybe_ask_title_on_first_frame", AsyncMock(return_value=False))
+    asyncio.run(media._send_next_scene_media_step(update, session))
+    message = update.message.reply_text.await_args.args[0]
+    assert "Зачем нужен конечный кадр. Склейка по жесту. Та же поза у окна." in message
