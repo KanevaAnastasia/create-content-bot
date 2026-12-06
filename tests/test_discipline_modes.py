@@ -429,6 +429,7 @@ def test_story_overview_shows_actions_and_connection_without_technical_fields():
     ]
     overview = story_generation.format_story_visual_overview(scenes)
     assert "1. Алан поднимает взгляд." in overview
+    assert "Конечный кадр. Алан заканчивает в левом профиле." in overview
     assert "Склейка по взгляду. На башне тот же левый профиль, взгляд вправо." in overview
     assert "2. Алан встречает незнакомца." in overview
     assert "Охра" not in overview and "10.0" not in overview
@@ -455,6 +456,37 @@ def test_matched_story_frame_uses_approved_previous_video_only(monkeypatch):
     raw_scene = {**scenes[1], "start_frame_prompt_raw_mode": True}
     assert asyncio.run(media.story_match_reference(session, raw_scene, 1)) is None
     extract.assert_called_once_with(video_bytes=b"approved video")
+
+
+def test_kling_matched_scene_waits_for_its_end_frame_even_with_all_characters_visible(monkeypatch):
+    from app.handlers import handlers_state_media as media
+    from app.scene_media_candidates import register_image_candidate
+
+    scene = {"generation_mode": "story", "model": "kling_3_0", "characters": ["vasily"],
+             "start_frame_characters": ["vasily"], "end_frame_requested": True,
+             "end_frame_prompt": "Вася удерживает карточку на уровне глаз.",
+             "video_prompt": "4-second Kling 3.0 Keyframes. No audio. Vasya raises a card.",
+             "duration_sec": 4}
+    register_image_candidate(scene, kind="start", image_bytes=b"start")
+    session = {"generation_mode": "story", "target_languages": ["ru"]}
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    monkeypatch.setattr(media, "_send_next_scene_media_step", AsyncMock())
+    generate = AsyncMock(return_value=b"video")
+    monkeypatch.setattr(media, "_generate_video_bytes_with_high_load_retry", generate)
+    monkeypatch.setattr(media, "_deliver_scene_video_result", AsyncMock())
+
+    assert asyncio.run(media._scene_media_video_ok(update, session=session, scene=scene, idx=0, total=2))
+
+    generate.assert_not_awaited()
+    assert session["scene_media_substep"] == media.SCENE_MEDIA_SUBSTEP_END
+    composed = media._compose_speechless_video_prompt(scene, "ru", scene["video_prompt"])
+    assert composed.count("Kling 3.0") == 1
+    assert "Kling 3.0 Keyframes" in composed
+
+    end = register_image_candidate(scene, kind="end", image_bytes=b"end")
+    end["approved_for_video"] = True
+    assert asyncio.run(media._scene_media_video_ok(update, session=session, scene=scene, idx=0, total=2))
+    assert generate.await_args.kwargs["end_image"] == b"end"
 
 
 def test_story_keeps_motion_and_cut_out_of_opening_image_prompt(monkeypatch):

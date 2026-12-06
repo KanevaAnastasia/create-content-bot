@@ -5506,7 +5506,7 @@ def _strip_story_speechless_boilerplate(prompt: str) -> str:
     """Remove Story/Kling transport rules before adding one canonical copy."""
     out = str(prompt or "").strip()
     out = re.sub(
-        r"\b\d+(?:\.\d+)?-second\s+Kling\s+3\.0\s+image-to-video\s+shot\.\s*No audio\.\s*",
+        r"\b\d+(?:\.\d+)?-second\s+Kling\s+3\.0\s+(?:image-to-video\s+shot|Keyframes(?:\s+shot)?)\.\s*No audio\.\s*",
         " ",
         out,
         flags=re.IGNORECASE,
@@ -5551,7 +5551,8 @@ def _compose_speechless_video_prompt(scene: dict, language: str, prompt: str) ->
     duration = max(3, min(4, duration))
     scene["duration_sec"] = duration
     if str(scene.get("generation_mode") or "").strip().lower() == "story":
-        prefix = f"{duration}-second Kling 3.0 image-to-video shot. No audio."
+        mode = "Keyframes" if _scene_needs_end_frame_step(scene) else "image-to-video shot"
+        prefix = f"{duration}-second Kling 3.0 {mode}. No audio."
         if base and base[-1] not in ".!?":
             base = f"{base}."
         suffix = (
@@ -8571,9 +8572,9 @@ async def _scene_media_video_ok(
     model, syntax_provider, video_audio_enabled = _scene_video_runtime_policy(scene, session)
     if syntax_provider == SYNTAX_PROVIDER_KLING:
         start_cast = kling_start_frame_cast(scene)
-        needs_end_frame = _scene_needs_end_frame_step(scene) if start_cast is None else any(
-            character not in start_cast for character in scene["characters"]
-        )
+        needs_end_frame = (start_cast is None or is_story_generation(scene)) and _scene_needs_end_frame_step(scene)
+        if start_cast is not None:
+            needs_end_frame = needs_end_frame or any(character not in start_cast for character in scene["characters"])
         if not needs_end_frame:
             end_bytes = None
         elif not end_bytes:

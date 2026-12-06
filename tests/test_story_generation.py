@@ -770,6 +770,33 @@ def test_story_clips_request_end_frame_only_for_a_later_entrance(monkeypatch):
     assert "Keyframes" in second["video_prompt"] and "Ещё не появились: knopka" in second["start_frame_prompt"]
 
 
+def test_story_background_match_uses_an_end_frame_from_the_outgoing_scene(monkeypatch):
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+    from app.handlers.handlers_media_scene import _scene_needs_end_frame_step
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", lambda *_args, **_kwargs: json.dumps({
+        "prompts": [{"start_frame_characters": ["vasily"], "end_frame_prompt_ru": "Вася уже на улице."}],
+    }))
+    first, following = story_generation.generate_story_production([
+        {"characters": ["vasily"], "location": "комната", "action": "Вася поднимает карточку.",
+         "cut_to_next": "Вася держит карточку напротив лица, справа от центра.",
+         "match_cut": "composition", "next_start_pose": "Вася держит карточку на том же месте."},
+        {"characters": ["vasily"], "location": "улица", "location_transition": True,
+         "action": "Вася опускает карточку."},
+    ])["json_plan"]
+
+    assert first["end_frame_requested"] is True
+    assert "держит карточку напротив лица" in first["end_frame_prompt"]
+    assert "улице" not in first["end_frame_prompt"]
+    assert "Kling 3.0 Keyframes" in first["video_prompt"]
+    assert "Вася держит карточку на том же месте." in following["start_frame_prompt"]
+    assert following["end_frame_requested"] is False
+
+    restored = {}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(first))
+    assert _scene_needs_end_frame_step(restored)
+
+
 def test_story_production_keeps_approved_action_timing_in_cast_led_video_prompt(monkeypatch):
     monkeypatch.setattr(story_generation, "gemini_generate_sync", lambda *_args, **_kwargs: '{"prompts":[{}]}')
     scene = {

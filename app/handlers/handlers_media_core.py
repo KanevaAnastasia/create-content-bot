@@ -705,6 +705,12 @@ def _image_end_scene_prompt(scene: dict) -> str | None:
     end_prompt = str(scene.get("end_frame_prompt", "")).strip() or str(scene.get("end_frame_prompt_ru", "")).strip()
     if not end_prompt or end_prompt.lower() == "пусто":
         return None
+    if str(scene.get("generation_mode") or "").strip().lower() == "story":
+        return (
+            f"{end_prompt}\n\n"
+            "Стартовый референс задаёт внешность героев, предметы и фон текущей сцены. "
+            "Покажи их состояние в конце действия. Сохрани ось съёмки и выполни только описанное изменение ракурса."
+        )
     continuity_block = (
         "Референс: приложенный стартовый кадр — полная база композиции. "
         "Текст ниже задаёт ТОЛЬКО отличия финала от старта (дельта): кто вошёл в кадр, что сдвинулось, степень готовности еды. "

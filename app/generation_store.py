@@ -87,6 +87,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "match_cut",
     "next_start_pose",
     "opening_match_pose",
+    "end_frame_requested",
     "start_sec",
     "end_sec",
     "timeline_duration_sec",

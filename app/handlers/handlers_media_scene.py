@@ -1476,7 +1476,13 @@ def _end_frame_delta_instruction(scene: dict) -> str:
     chars = scene.get("characters")
     ch_list = [str(c).strip() for c in chars] if isinstance(chars, list) else []
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
-    if not story_scene and "grandma" not in [c.lower() for c in ch_list]:
+    if story_scene:
+        return (
+            "Используй стартовый кадр как референс внешности, предметов и пространства. "
+            "Зафиксируй конечную позу, направление взгляда, положение предметов и ракурс по промпту. "
+            "Если дальше меняется фон, на этом кадре пока остаётся прежний фон."
+        )
+    if "grandma" not in [c.lower() for c in ch_list]:
         ch_list.insert(0, "grandma")
     chars_text = format_character_short_descriptions(ch_list) if ch_list else "бабушка"
     return (

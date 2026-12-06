@@ -2454,6 +2454,7 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
         match = next_shot_match(scene) if index < len(scenes) else None
         if match:
             kind, pose = match
+            block += f"\nКонечный кадр. {str(scene['cut_to_next']).strip()}"
             block += f"\n{MATCH_CUT_LABELS[kind]}. {pose}"
         blocks.append(block)
     return "\n\n".join(blocks)
@@ -2704,8 +2705,9 @@ def generate_story_production(
         "one item per input scene in exactly the same order. Each item has start_frame_prompt_ru, video_prompt_en, "
         "start_frame_characters and end_frame_prompt_ru. start_frame_characters lists IDs from the approved scene cast "
         "that are already visible in the opening frame. Exclude only characters whose later entrance is explicit in the action. "
-        "If everyone is visible at the start, use the full list and return 'пусто' for end_frame_prompt_ru. "
-        "If a character enters later, describe the final pose after that entrance with the same scene and framing.\n"
+        "If everyone is visible at the start, use the full list. An approved match_cut with cut_to_next and next_start_pose "
+        "requires an ending still of the outgoing scene in its own location, including when only the background changes at the edit. "
+        "A later entrance also requires an ending still after that entrance. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
         "Use start_frame_state as the exact frozen starting pose and prop state. If it contradicts the later action, "
         "the frozen state takes priority. Show the visible gap before sitting, touching, picking up or closing an object. "
@@ -2755,6 +2757,8 @@ def generate_story_production(
         if opening_cast is None:
             opening_cast = cast
         arriving = [name for name in cast if name not in opening_cast]
+        outgoing_match = index + 1 < len(safe_scenes_plan) and next_shot_match(scene) is not None
+        end_frame_requested = bool(arriving or outgoing_match)
         end_prompt = "пусто"
         if arriving:
             labels = scene.get("story_character_labels") or {}
@@ -2764,6 +2768,13 @@ def generate_story_production(
             end_prompt = str(candidate.get("end_frame_prompt_ru") or "").strip()
             if not end_prompt or end_prompt.casefold() == "пусто":
                 end_prompt = f"В том же ракурсе после описанного появления в кадре видны: {arriving_names}. {scene.get('action') or ''}"
+        if outgoing_match:
+            end_prompt = (
+                f"Последний момент текущей сцены. {scene['cut_to_next']} "
+                "Сохрани фон текущей сцены. Выдержи конечный ракурс и положение героя для склейки."
+            )
+            if arriving:
+                end_prompt += f" После появления в кадре видны: {arriving_names}."
         # Motion in cast-led stories uses the accepted action and camera; a second
         # free-form camera interpretation can contradict the approved blocking.
         video_prompt = (_fallback_video_prompt(scene) if scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} else
@@ -2793,9 +2804,11 @@ def generate_story_production(
         video_prompt = ensure_story_video_camera_safety(video_prompt, allow_reveal=bool(
             selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
         ))
+        if end_frame_requested:
+            video_prompt = video_prompt.replace("Kling 3.0 image-to-video shot", "Kling 3.0 Keyframes", 1)
+            video_prompt += " Finish on the approved ending frame at the planned cut."
         if arriving:
-            video_prompt = video_prompt.replace("Kling 3.0 image-to-video", "Kling 3.0 Keyframes", 1)
-            video_prompt += " Begin with the approved opening cast. Introduce the remaining characters at the scripted moment; use the approved ending frame."
+            video_prompt += " Begin with the approved opening cast. Introduce the remaining characters at the scripted moment."
         video_prompt = prefix_camera_move(scene, video_prompt)
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
         video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)
@@ -2812,7 +2825,7 @@ def generate_story_production(
                 "start_frame_prompt": start_prompt,
                 "start_frame_characters": opening_cast,
                 "end_frame_prompt": end_prompt,
-                "end_frame_requested": bool(arriving),
+                "end_frame_requested": end_frame_requested,
                 "video_prompt": video_prompt,
                 "video_prompt_by_lang": {"ru": video_prompt},
                 "speech_by_lang": {"ru": excerpt},
