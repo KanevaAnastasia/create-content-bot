@@ -36,7 +36,7 @@ from .llm_utils import (
     GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT, SCENE_PLAN_READ_TIMEOUT_SEC,
     extract_json_object, gemini_generate_sync,
 )
-from .story_visual_text import clean_learning_visual_text, apply_story_visual_text_policy, story_visual_text_rules
+from .story_visual_text import apply_scene_visual_text_policy, clean_learning_visual_text, story_visual_text_rules
 from .text_settings import LEGACY_GUEST_TEXT
 
 
@@ -2604,7 +2604,7 @@ def _fallback_start_prompt(scene: dict[str, Any]) -> str:
         "Без добавленных логотипов, водяных знаков и субтитров. "
         + story_visual_text_rules(scene.get(MODE_KEY))
     )
-    return apply_story_visual_text_policy(_ensure_story_environment_in_start_prompt(prompt, scene), scene.get(MODE_KEY))
+    return apply_scene_visual_text_policy(_ensure_story_environment_in_start_prompt(prompt, scene), scene, "start")
 
 
 def story_video_generation_duration(scene: dict[str, Any]) -> int:
@@ -2785,6 +2785,8 @@ def generate_story_production(
         +
         "No added text overlays, subtitles, logos or watermarks.\n"
         f"{story_visual_text_rules(visual_text_mode)}\n"
+        "When story_approved_lettering is supplied, use only its exact wording and placement for the corresponding start, end or video. "
+        "Keep the supplied English translations verbatim for either release.\n"
         "END: describe the visible final pose and prop state in cut_to_next, in the outgoing scene's setting. "
         "Use the light at the end of this action. Leave the following shot's scene and light for its own START.\n"
         "VIDEO: use each scene's generation_duration_sec exactly as planned for the Kling 3.0 image-to-video motion prompt in English. "
@@ -2887,11 +2889,10 @@ def generate_story_production(
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
         video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)
         video_prompt = append_story_video_priority(scene, video_prompt)
-        mode = scene.get(MODE_KEY)
-        start_prompt = apply_story_visual_text_policy(start_prompt, mode)
+        start_prompt = apply_scene_visual_text_policy(start_prompt, scene, "start")
         if end_frame_requested:
-            end_prompt = apply_story_visual_text_policy(end_prompt, mode)
-        video_prompt = apply_story_visual_text_policy(video_prompt, mode)
+            end_prompt = apply_scene_visual_text_policy(end_prompt, scene, "end")
+        video_prompt = apply_scene_visual_text_policy(video_prompt, scene, "video")
         excerpt = str(scene.get("narration_excerpt") or scene.get("text") or "").strip()
         scene_out = dict(scene)
         scene_out.update(

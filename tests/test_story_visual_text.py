@@ -71,3 +71,32 @@ def test_learning_production_removes_generated_lettering_from_both_visual_prompt
         assert all(value not in prompt.casefold() for value in ('cyrillic', 'кириллиц', 'русский перевод'))
         assert 'blank' in prompt.casefold()
     assert 'Если бабушка присутствует' not in effective
+
+
+def test_learning_visible_words_are_specific_to_the_approved_frame(monkeypatch):
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+    from app.story_visual_text import apply_scene_visual_text_policy
+    from app.syntax_telethon_fallback import _prepare_prompt_for_syntax
+
+    scene = {discipline_modes.MODE_KEY: discipline_modes.LEARNING, 'generation_mode': 'story',
+             'story_approved_lettering': {
+                 'start': 'On the monitor show "mashua" above "boat".',
+                 'video': 'Keep "mashua" visible. Leave the answer field blank.',
+             }}
+    start = _append_scene_identity_to_image_prompt('A small monitor.', scene)
+    assert 'Exact visible lettering: On the monitor show "mashua" above "boat".' in start
+    assert 'have blank surfaces' not in start
+    end = apply_scene_visual_text_policy('A close look at the keyboard.', scene, 'end')
+    assert 'mashua' not in end and 'have blank surfaces' in end
+    legacy = f'No on-screen text. {start}'.replace('\n', ' ')
+    video = apply_scene_visual_text_policy(legacy, scene, 'video')
+    assert 'boat' not in video and 'No on-screen text' not in video
+    assert video.count('Exact visible lettering: Keep "mashua" visible. Leave the answer field blank.') == 1
+    assert apply_scene_visual_text_policy(video, scene, 'video') == video
+    restored = {discipline_modes.MODE_KEY: discipline_modes.LEARNING}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(scene))
+    assert apply_scene_visual_text_policy('Monitor.', restored, 'video').endswith(video.splitlines()[-1])
+    monkeypatch.setattr('app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync',
+                        lambda prompt, *, max_len: 'The student pauses.')
+    compact, shortened = _prepare_prompt_for_syntax(f'{"Detail. " * 300}\n{video}', max_len=400)
+    assert shortened and compact.count(video.splitlines()[-1]) == 1

@@ -224,7 +224,10 @@ def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provid
     overrides = scene.get('video_prompt_raw_by_lang')
     raw = isinstance(overrides, dict) and overrides.get(language)
     if not raw and is_story_generation(scene):
+        from .story_visual_text import apply_scene_visual_text_policy
+
         prompt = append_story_video_priority(scene, prompt)
+        prompt = apply_scene_visual_text_policy(prompt, scene, "video")
     if effective_camera_move(scene):
         return prefix_camera_move(scene, prompt, allow_planned=not raw)
     if provider is None:

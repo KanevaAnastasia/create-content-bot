@@ -33,7 +33,7 @@ from ..pipeline_llm_steps import RUSSIAN_YO_RULE
 from ..pipeline_history import record_checkpoint, restore_scene_prompt_fields_from_history
 from ..scene_media_candidates import selected_image_bytes_for_video
 from ..session_store import save_session_if_possible
-from ..story_visual_text import apply_story_visual_text_policy, story_visual_text_rules
+from ..story_visual_text import apply_scene_visual_text_policy, story_visual_text_rules
 from ..vertex_images import generate_image_vertex, generate_image_vertex_result, next_image_generation_model
 from ..visual_props import append_visual_prop_descriptions
 from ..grandma_scene_contract import append_episode_prop_locks
@@ -579,6 +579,7 @@ def _end_frame_approval_text(scene: dict, scene_index: int, total: int) -> str:
         raw = "—"
     else:
         raw = stage_end_frame_prompt(scene, raw)
+        raw = apply_scene_visual_text_policy(raw, scene, "end")
     shot = scene.get("shot_type", "medium")
     anchors = scene.get("continuity_anchors") or []
     anchors_text = ", ".join(str(x) for x in anchors if str(x).strip()) or "—"
@@ -996,6 +997,7 @@ def _append_scene_identity_to_image_prompt(
     *,
     include_location: bool = False,
     allow_grandma_face_crop_rule: bool = True,
+    visual_stage: str = "start",
 ) -> str:
     """Фиксирует персонажей в промпте image generation."""
     narrative_mode = scene.get(MODE_KEY)
@@ -1164,7 +1166,7 @@ def _append_scene_identity_to_image_prompt(
     # injecting the kitchen table/window locks would pull every scene back
     # into the same room and can contradict outdoor or public locations.
     prompt = append_episode_prop_locks(combined if story_scene else append_visual_prop_descriptions(combined), scene)
-    return apply_story_visual_text_policy(prompt, narrative_mode)
+    return apply_scene_visual_text_policy(prompt, scene, visual_stage)
 
 
 _IMAGE_PROMPT_REFERENCE_KEYS = ("start_frame_prompt", "start_frame_prompt_ru", "end_frame_prompt", "end_frame_prompt_ru", "video_prompt")

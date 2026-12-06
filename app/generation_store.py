@@ -115,6 +115,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "story_required_reference_ids",
     "characters_absent_reason",
     "story_prop_descriptions",
+    "story_approved_lettering",
     "continuity_manifest_path",
     "story_character_labels",
     "style_reference_paths",
