@@ -4,6 +4,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from random import randint
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from .db import SessionLocal
@@ -18,23 +19,46 @@ OPEN = 'Очередь Дисциплины'
 ACCEPT = 'Разобрать и создать'
 SKIP = 'Отклонить и следующая'
 LATER = 'Оставить на потом'
+MOVE_TO_MIDDLE = 'Убрать в середину очереди'
 ACTIVE = ('ready', 'offered', 'deferred', 'in_progress', 'paused')
 
 
 def markup(idea_id=None, *, paused=False):
     if not idea_id:
         return None
-    return InlineKeyboardMarkup([
+    buttons = [
         [InlineKeyboardButton('Заново с текста' if paused else ACCEPT, callback_data=f'dq:{"r" if paused else "a"}:{idea_id}')],
         [InlineKeyboardButton(SKIP, callback_data=f'dq:s:{idea_id}')],
         [InlineKeyboardButton(LATER, callback_data=f'dq:l:{idea_id}')],
-    ])
+    ]
+    if not paused:
+        buttons.append([InlineKeyboardButton(MOVE_TO_MIDDLE, callback_data=f'dq:m:{idea_id}')])
+    return InlineKeyboardMarkup(buttons)
+
+
+def _pending_ideas():
+    return (select(DisciplineIdea).where(DisciplineIdea.status == 'pending')
+        .order_by(DisciplineIdea.position, DisciplineIdea.created_at, DisciplineIdea.id)
+        .with_for_update())
 
 
 def _next(db):
-    return db.scalars(select(DisciplineIdea).where(DisciplineIdea.status == 'pending')
-        .order_by(DisciplineIdea.position, DisciplineIdea.created_at, DisciplineIdea.id)
-        .with_for_update()).first()
+    return db.scalars(_pending_ideas().limit(1)).first()
+
+
+def _move_to_middle(db, row):
+    pending = list(db.scalars(_pending_ideas()))
+    if not pending:
+        return False
+    # Keep the first waiting idea next and insert before the last when possible.
+    pending.insert(randint(1, max(1, len(pending) - 1)), row)
+    for position, idea in enumerate(pending, start=1):
+        idea.position = position
+    row.status = 'pending'
+    row.delivery_index = 0
+    row.offered_at = None
+    pending[0].status = 'ready'
+    return True
 
 
 def claim_due(now=None, *, force=False):
@@ -189,7 +213,7 @@ async def deliver(bot, chat_id, *, force=False, locked=False):
     if session.get('state') == STATE and session.get(KEY):
         with SessionLocal() as db:
             previous = db.get(DisciplineIdea, uuid.UUID(session[KEY]))
-            if previous is None or previous.status in {'skipped', 'completed'}:
+            if previous is None or previous.status in {'pending', 'skipped', 'completed'}:
                 _persist(chat_id, {})
                 session = {}
     idea_id = claim_due(force=force)
@@ -409,7 +433,7 @@ async def callback(update, context):
         idea_id = uuid.UUID(raw_id)
     except (ValueError, TypeError):
         return
-    if prefix != 'dq' or action not in {'a','r','s','l'}:
+    if prefix != 'dq' or action not in {'a','r','s','l','m'}:
         return
     async with chat_lock(chat_id):
         session = _session(chat_id)
@@ -432,6 +456,17 @@ async def callback(update, context):
                     following.status = 'ready'
                 db.commit()
                 _persist(chat_id, {})
+            elif action == 'm':
+                if row.status == 'paused' or row.run_id:
+                    await context.bot.send_message(chat_id, 'По этой идее уже начата генерация.')
+                    return
+                if not _move_to_middle(db, row):
+                    await context.bot.send_message(chat_id, 'В очереди пока нет других идей. Эта карточка остаётся текущей.')
+                    return
+                db.commit()
+                if own_offer:
+                    _persist(chat_id, {})
+                await context.bot.send_message(chat_id, 'Идея возвращена в очередь.')
             elif action == 'l':
                 row.status = 'deferred'
                 now = datetime.now(timezone.utc)
@@ -450,7 +485,7 @@ async def callback(update, context):
                 _persist(chat_id, story)
                 row.status = 'in_progress'
                 db.commit()
-        if action == 's':
+        if action in {'s', 'm'}:
             await deliver(context.bot, chat_id, force=True, locked=True)
         else:
             if await _show_empty_chair_step(context.bot, chat_id, story):

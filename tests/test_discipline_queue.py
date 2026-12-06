@@ -129,6 +129,107 @@ def test_skip_immediately_offers_next_and_preserves_cadence(db):
         assert s.get(DisciplineQueueSchedule,1).next_run_at==next_at
 
 
+@pytest.mark.parametrize('slot', [1, 3])
+def test_move_to_middle_offers_next_and_preserves_the_remaining_order(db, monkeypatch, slot):
+    current = add(db, 10)
+    queued = [add(db, pos) for pos in (20, 30, 40, 50)]
+    archived = add(db, 60, status='completed')
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(q.deliver(bot, 123, force=True))
+    buttons = bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard
+    button = next(button for row in buttons for button in row if button.text == 'Убрать в середину очереди')
+    assert button.callback_data == f'dq:m:{current}'
+    with db() as s:
+        next_at = s.get(DisciplineQueueSchedule, 1).next_run_at
+
+    def pick_position(first, last):
+        assert (first, last) == (1, 3)
+        return slot
+
+    monkeypatch.setattr(q, 'randint', pick_position)
+    for _ in range(2):
+        asyncio.run(q.callback(click('m', current), SimpleNamespace(bot=bot)))
+
+    expected_order = queued.copy()
+    expected_order.insert(slot, current)
+    with db() as s:
+        order = s.scalars(select(DisciplineIdea).where(DisciplineIdea.status.in_(['offered', 'pending']))
+                          .order_by(DisciplineIdea.position, DisciplineIdea.created_at, DisciplineIdea.id)).all()
+        assert [row.id for row in order] == expected_order
+        assert order[0].status == 'offered'
+        moved = s.get(DisciplineIdea, current)
+        assert (moved.status, moved.delivery_index, moved.offered_at) == ('pending', 0, None)
+        assert moved.script == 'Точный утверждённый текст.'
+        assert s.get(DisciplineIdea, archived).position == 60
+        assert s.get(DisciplineQueueSchedule, 1).next_run_at == next_at
+    assert state.SESSIONS[123][q.KEY] == str(queued[0])
+
+
+def test_move_to_middle_with_only_one_other_idea(db):
+    current = add(db, status='offered')
+    following = add(db, 2)
+    bot = SimpleNamespace(send_message=AsyncMock())
+
+    asyncio.run(q.callback(click('m', current), SimpleNamespace(bot=bot)))
+
+    with db() as s:
+        assert s.get(DisciplineIdea, current).status == 'pending'
+        assert s.get(DisciplineIdea, following).status == 'offered'
+    assert state.SESSIONS[123][q.KEY] == str(following)
+
+
+def test_move_to_middle_without_another_idea_keeps_current_offer(db):
+    current = add(db, status='offered')
+    offer = {'state': q.STATE, q.KEY: str(current)}
+    state.SESSIONS[123] = offer
+    bot = SimpleNamespace(send_message=AsyncMock())
+
+    asyncio.run(q.callback(click('m', current), SimpleNamespace(bot=bot)))
+
+    with db() as s:
+        assert s.get(DisciplineIdea, current).status == 'offered'
+    assert state.SESSIONS[123] == offer
+    assert 'других идей' in bot.send_message.await_args.args[1]
+
+
+def test_move_to_middle_cannot_requeue_a_paused_generation(db):
+    current = add(db, status='paused', run_id='existing')
+    following = add(db, 2)
+    bot = SimpleNamespace(send_message=AsyncMock())
+
+    asyncio.run(q.deliver(bot, 123, force=True))
+    buttons = bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard
+    assert all(button.callback_data != f'dq:m:{current}' for row in buttons for button in row)
+    asyncio.run(q.callback(click('m', current), SimpleNamespace(bot=bot)))
+
+    with db() as s:
+        row = s.get(DisciplineIdea, current)
+        assert (row.status, row.run_id) == ('paused', 'existing')
+        assert s.get(DisciplineIdea, following).status == 'pending'
+
+
+def test_queue_resumes_after_move_commits_but_offer_session_cannot_be_cleared(db, monkeypatch):
+    current = add(db, status='offered')
+    following = add(db, 2)
+    state.SESSIONS[123] = {'state': q.STATE, q.KEY: str(current)}
+    bot = SimpleNamespace(send_message=AsyncMock())
+
+    def fail_save(*args):
+        raise RuntimeError('Session store unavailable')
+
+    with monkeypatch.context() as broken:
+        broken.setattr(session_store, 'save_session', fail_save)
+        with pytest.raises(RuntimeError, match='Session store unavailable'):
+            asyncio.run(q.callback(click('m', current), SimpleNamespace(bot=bot)))
+
+    asyncio.run(q.deliver(bot, 123))
+
+    with db() as s:
+        assert s.get(DisciplineIdea, current).status == 'pending'
+        assert s.get(DisciplineIdea, following).status == 'offered'
+    assert state.SESSIONS[123][q.KEY] == str(following)
+
+
 def test_accept_uses_exact_text_manual_approval_no_media(db):
     idea=add(db);bot=SimpleNamespace(send_message=AsyncMock())
     asyncio.run(q.deliver(bot,123,force=True))
