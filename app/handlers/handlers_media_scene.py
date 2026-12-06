@@ -15,7 +15,9 @@ from telegram import ReplyKeyboardMarkup, Update
 from ..assets import ASSETS
 from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
-from ..camera_direction import format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, stage_start_frame_prompt
+from ..camera_direction import (
+    format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, stage_end_frame_prompt, stage_start_frame_prompt,
+)
 from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import LEARNING, MODE_KEY
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
@@ -575,6 +577,8 @@ def _end_frame_approval_text(scene: dict, scene_index: int, total: int) -> str:
     raw = _raw_end_frame_text(scene)
     if not raw or raw.lower() == "пусто":
         raw = "—"
+    else:
+        raw = stage_end_frame_prompt(scene, raw)
     shot = scene.get("shot_type", "medium")
     anchors = scene.get("continuity_anchors") or []
     anchors_text = ", ".join(str(x) for x in anchors if str(x).strip()) or "—"
@@ -1491,7 +1495,7 @@ def _end_frame_delta_instruction(scene: dict) -> str:
         return (
             "Используй стартовый кадр как референс внешности, предметов и пространства. "
             "Зафиксируй конечную позу, направление взгляда, положение предметов и ракурс по промпту. "
-            "Если дальше меняется фон, на этом кадре пока остаётся прежний фон."
+            "Фон и свет остаются такими, как в конце текущей сцены, до склейки."
         )
     if "grandma" not in [c.lower() for c in ch_list]:
         ch_list.insert(0, "grandma")

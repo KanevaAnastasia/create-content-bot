@@ -7083,7 +7083,7 @@ async def _scene_media_start_ok(
         prompt += (
             f" Изображение №{reference_number} показывает конец предыдущего утверждённого клипа. "
             f"Совмести только указанную опору в стартовой композиции: {scene['opening_match_pose']} "
-            "Сохрани локацию, персонажей и предметы текущего кадра."
+            "Фон, свет, персонажей и предметы возьми из описания текущего кадра."
         )
     if not raw_mode:
         prompt = stage_start_frame_prompt(scene, f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}")

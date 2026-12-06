@@ -18,7 +18,8 @@ from typing import Any
 
 from . import inner_boss_mix
 from .camera_direction import (
-    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL, apply_camera_design,
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL,
+    append_story_video_priority, apply_camera_design,
     effective_camera_move, format_camera_summary, format_end_frame_purpose, format_scene_priority, next_shot_match, prefix_camera_move,
     scene_camera_design, selected_camera_move,
 )
@@ -2775,20 +2776,23 @@ def generate_story_production(
         "Describe only the initial body pose, gaze, prop positions and static framing. Keep motion, reactions after the first "
         "movement, camera travel, edit transitions and the action's result in VIDEO only. Include the correct era, "
         "character identity, age and requested opening cast. When opening_match_pose is given, use it for the first instant "
-        "and keep this scene's own setting. Explicitly include each scene's "
-        "location, lighting and color_palette. Preserve the current physical setting across adjacent semantic beats: the same architecture, "
-        "key props, lighting basis and palette remain recognizable. Change it only when the approved scene has location_transition=true; "
+        "and keep this scene's own setting and light, including when a previous frame is used as a composition reference. "
+        "Explicitly include location, lighting, color_palette and any approved detail visible at the start. "
+        "A planned change of light is allowed at the same location. Change the physical setting only when the approved scene has location_transition=true; "
         "then visually establish the motivated arrival described in transition_note and keep that new setting continuous in following clips. "
         "Never invent an unapproved change of setting. Use only the framing at the start of the planned shot. "
         + style_instruction
         +
         "No added text overlays, subtitles, logos or watermarks.\n"
         f"{story_visual_text_rules(visual_text_mode)}\n"
+        "END: describe the visible final pose and prop state in cut_to_next, in the outgoing scene's setting. "
+        "Use the light at the end of this action. Leave the following shot's scene and light for its own START.\n"
         "VIDEO: use each scene's generation_duration_sec exactly as planned for the Kling 3.0 image-to-video motion prompt in English. "
         f"{audio_instruction}"
         f"{camera_instruction}"
         "Begin exactly in the supplied START composition and pose at time zero. Then animate the approved visual beat in order; "
         "preserve the start-frame character identity, age, era, objects and composition. "
+        "Make the approved gestures, pause or reaction from performance_direction visible at the planned moment. "
         "Follow each scene's motion_timing; the exact intervals are appended to VIDEO automatically. "
         "If feedback is present, revise previous_prompts literally without changing scene count, order, generation_duration_sec or narration excerpts.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
@@ -2882,6 +2886,7 @@ def generate_story_production(
         video_prompt = prefix_camera_move(scene, video_prompt)
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
         video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)
+        video_prompt = append_story_video_priority(scene, video_prompt)
         mode = scene.get(MODE_KEY)
         start_prompt = apply_story_visual_text_policy(start_prompt, mode)
         if end_frame_requested:

@@ -144,13 +144,45 @@ def test_long_video_prompt_keeps_short_shot_plan_next_to_approval(monkeypatch):
 
 
 def test_start_frame_precondition_is_distinct_from_the_video_action():
-    scene = {"start_frame_state": "Вася стоит над креслом. Между ним и сиденьем виден зазор.",
+    scene = {"generation_mode": "story", "lighting": "Лампа освещает пустое сиденье.",
+             "start_frame_state": "Вася стоит над креслом. Между ним и сиденьем виден зазор.",
              "action": "Вася садится и кладёт руку на клавиатуру."}
     prompt = stage_start_frame_prompt(scene, "Камера видит стол через дверной проём.")
     assert scene["start_frame_state"] in prompt
+    assert scene["lighting"] in prompt
     assert scene["action"] not in prompt
     assert "имеют приоритет" in prompt
     assert stage_start_frame_prompt(dict(scene, start_frame_prompt_raw_mode=True), "Ручной промпт") == "Ручной промпт"
+
+
+def test_story_end_image_keeps_only_the_outgoing_pose():
+    from app.handlers.handlers_media_core import _image_end_scene_prompt
+
+    scene = {"generation_mode": "story", "end_frame_requested": True,
+             "end_frame_prompt": "Крупный план у окна.",
+             "cut_to_next": "Ладонь замирает над меткой.",
+             "next_start_pose": "Следующее утро, лампа погашена.",
+             "performance_direction": "Рука опускается к карточке."}
+    prompt = _image_end_scene_prompt(scene)
+    assert prompt.count(scene["cut_to_next"]) == 1
+    assert scene["next_start_pose"] not in prompt and scene["performance_direction"] not in prompt
+
+
+def test_story_video_priority_survives_compaction_and_respects_raw_prompt(monkeypatch):
+    from app.camera_direction import kling_scene_motion_prompt
+    from app.syntax_telethon_fallback import _prepare_prompt_for_syntax
+
+    monkeypatch.setattr('app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync',
+                        lambda prompt, *, max_len: 'The hand pauses.')
+    scene = {"generation_mode": "story", "performance_direction": "Ладонь замирает в сантиметре над меткой."}
+    priority = f"Acting and attention: {scene['performance_direction']}"
+    legacy = f"lang:ru {'Detail. ' * 300} {priority} Finish on the end frame."
+    staged = kling_scene_motion_prompt(scene, "ru", legacy)
+    assert staged.splitlines()[-1] == priority and staged.count(priority) == 1
+    compact, shortened = _prepare_prompt_for_syntax(staged, max_len=200)
+    assert shortened and compact.count(priority) == 1
+    raw = "Use the supplied start and end frames."
+    assert kling_scene_motion_prompt(dict(scene, video_prompt_raw_by_lang={"ru": True}), "ru", raw) == raw
 
 
 def test_provider_retry_never_resends_a_skipped_end_frame():

@@ -706,8 +706,10 @@ def _image_end_scene_prompt(scene: dict) -> str | None:
     if not end_prompt or end_prompt.lower() == "пусто":
         return None
     if str(scene.get("generation_mode") or "").strip().lower() == "story":
+        from ..camera_direction import stage_end_frame_prompt
+
         return (
-            f"{end_prompt}\n\n"
+            f"{stage_end_frame_prompt(scene, end_prompt)}\n\n"
             "Стартовый референс задаёт внешность героев, предметы и фон текущей сцены. "
             "Покажи их состояние в конце действия. Сохрани ось съёмки и выполни только описанное изменение ракурса."
         )

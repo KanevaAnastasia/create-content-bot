@@ -52,7 +52,9 @@ SCENE_REVIEW_PLANNING = (
     "Для особого движения вне каталога оставь planned_move пустым. Для такого движения в Kling добавь camera_prompt_en. "
     "Поле selected_move в новых планах не заполняй, оно сохраняется для ручного выбора. "
     "Для каждой сцены запиши в performance_direction главное, что зритель должен заметить, в одном-двух коротких "
-    "предложениях. В start_frame_state отдельно опиши неподвижную позу, расстояние "
+    "предложениях. Видимые с начала детали перенеси в start_frame_state, framing или lighting; "
+    "детали конца в cut_to_next, движущиеся детали в motion_timing. "
+    "В start_frame_state отдельно опиши неподвижную позу, расстояние "
     "от руки до предмета и исходное состояние предметов за мгновение до первого нового действия клипа. "
     "Поза «садится» или «берёт» недостаточна: уточни, что сиденье ещё свободно или рука ещё не касается предмета. "
     "Если сцена открывается посреди уже идущего процесса, зафиксируй состояние до первого изменения в этом клипе. "
@@ -127,6 +129,7 @@ def normalize_camera_design(value):
 CAMERA_MOTION_LABELS = (('camera_motion', 'Approved camera movement'), ('foreground_motion', 'Foreground motion'))
 CAMERA_MOVE_LABEL = CAMERA_MOTION_LABELS[0][1]
 VIDEO_ACTION_TIMING_LABEL = 'Action timing'
+VIDEO_VISUAL_PRIORITY_LABEL = 'Acting and attention'
 _LANG_PREFIX = re.compile(r'^lang\s*[:=]\s*[a-z]{2,8}(?=\s|$)', re.IGNORECASE)
 
 
@@ -220,6 +223,8 @@ def append_approved_motion(scene: dict, prompt: str) -> str:
 def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provider: str | None = None) -> str:
     overrides = scene.get('video_prompt_raw_by_lang')
     raw = isinstance(overrides, dict) and overrides.get(language)
+    if not raw and is_story_generation(scene):
+        prompt = append_story_video_priority(scene, prompt)
     if effective_camera_move(scene):
         return prefix_camera_move(scene, prompt, allow_planned=not raw)
     if provider is None:
@@ -277,7 +282,7 @@ def apply_camera_design(scene, start_prompt, video_prompt):
     if start_prompt and framing and framing.casefold() not in start_prompt.casefold():
         start_prompt += f' Кадр на 0:00. {framing}'
     if video_prompt is not None:
-        for key, label in (("performance_direction", "Acting and attention"), ("cut_to_next", "Final pose for the edit")):
+        for key, label in (("performance_direction", VIDEO_VISUAL_PRIORITY_LABEL), ("cut_to_next", "Final pose for the edit")):
             planned = _scene_note(scene, key, width=500)
             if video_prompt and planned and planned not in video_prompt:
                 video_prompt += f" {label}: {planned}"
@@ -295,6 +300,17 @@ def _scene_note(scene: dict, *keys: str, width: int = 220) -> str:
                 return normalized
             return shorten(normalized, width=width, placeholder="…")
     return ""
+
+
+def append_story_video_priority(scene: dict, prompt: str) -> str:
+    priority = _scene_note(scene, "performance_direction", width=500)
+    if not prompt.strip() or not priority:
+        return prompt
+    line = f"{VIDEO_VISUAL_PRIORITY_LABEL}: {priority}"
+    # Older saved prompts have the same instruction inline, including after
+    # filters that collapse whitespace. Keep it on its own protected line.
+    body = prompt.replace(line, "").strip()
+    return "\n".join(filter(None, (body, line)))
 
 
 def scene_camera_design(scene: dict) -> dict:
@@ -363,12 +379,24 @@ def stage_start_frame_prompt(scene: dict, prompt: str) -> str:
         return prompt
     state = _scene_note(scene, "start_frame_state", width=600)
     opening = f" Исходная поза и состояние предметов имеют приоритет. {state}" if state else ""
+    light = _scene_note(scene, "lighting", width=500) if is_story_generation(scene) else ""
+    if light and light.casefold() not in prompt.casefold():
+        opening += f" Освещение стартового кадра. {light}"
     return (
         "Стартовый кадр на 0:00, остановленный момент перед первым новым действием клипа."
         f"{opening} Покажи положение рук и предметов до первого контакта или изменения. "
         "Движение, следующая реакция и результат появятся уже в видео.\n\n"
         f"{prompt}"
     )
+
+
+def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
+    if not prompt or scene.get("end_frame_prompt_raw_mode") or not is_story_generation(scene):
+        return prompt
+    pose = _scene_note(scene, "cut_to_next", width=500)
+    if not pose or pose.casefold() in prompt.casefold():
+        return prompt
+    return f"{prompt}\n\nКонечная позиция в текущей сцене. {pose}"
 
 
 def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
