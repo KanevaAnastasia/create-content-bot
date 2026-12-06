@@ -30,6 +30,7 @@ SCENE_PROMPT_JSON_KEYS = (
 SCENE_META_SNAPSHOT_KEYS = (
     "camera_design",
     "camera_direction",
+    "start_frame_prompt_raw_mode",
     "start_frame_state",
     "day_story_silent",
     "day_story_foley",

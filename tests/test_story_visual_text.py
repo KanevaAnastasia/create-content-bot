@@ -84,7 +84,9 @@ def test_learning_visible_words_are_specific_to_the_approved_frame(monkeypatch):
                  'video': 'Keep "mashua" visible. Leave the answer field blank.',
              }}
     start = _append_scene_identity_to_image_prompt('A small monitor.', scene)
+    assert start.startswith('Exact visible lettering:')
     assert 'Exact visible lettering: On the monitor show "mashua" above "boat".' in start
+    assert 'Do not translate or transliterate' in start
     assert 'have blank surfaces' not in start
     end = apply_scene_visual_text_policy('A close look at the keyboard.', scene, 'end')
     assert 'mashua' not in end and 'have blank surfaces' in end
@@ -100,6 +102,21 @@ def test_learning_visible_words_are_specific_to_the_approved_frame(monkeypatch):
                         lambda prompt, *, max_len: 'The student pauses.')
     compact, shortened = _prepare_prompt_for_syntax(f'{"Detail. " * 300}\n{video}', max_len=400)
     assert shortened and compact.count(video.splitlines()[-1]) == 1
+
+
+def test_english_image_prompt_with_locked_lettering_survives_reload():
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+    from app.story_visual_text import apply_scene_visual_text_policy
+
+    scene = {discipline_modes.MODE_KEY: discipline_modes.LEARNING, 'generation_mode': 'story',
+             'start_frame_prompt_raw_mode': True, 'start_frame_prompt': 'A student sits by a monitor.',
+             'story_approved_lettering': {'start': 'Show "mashua" above "boat".'}}
+    restored = {discipline_modes.MODE_KEY: discipline_modes.LEARNING}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(scene))
+    assert restored['start_frame_prompt_raw_mode'] is True
+    prompt = apply_scene_visual_text_policy(restored['start_frame_prompt'], restored, 'start')
+    assert prompt.startswith('Exact visible lettering: Show "mashua" above "boat".')
+    assert 'A student sits by a monitor.' in prompt
 
 
 def test_discipline_plans_exact_digits_before_approval_and_passes_them_to_each_prompt(monkeypatch):

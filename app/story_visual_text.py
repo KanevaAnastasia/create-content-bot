@@ -32,6 +32,7 @@ DISCIPLINE_LETTERING_PLANNING = (
 _LETTERING_STAGES = {"start": "Стартовый кадр", "end": "Конечный кадр", "video": "В клипе"}
 _QUOTED_LETTERING = re.compile(r'"[^"\n]+"|“[^”\n]+”')
 _LETTERING_END = "Keep every other surface free of lettering, simulated writing and added text overlays."
+_LITERAL_LETTERING_RULE = "Copy the quoted text character for character. Do not translate or transliterate it. Keep the original spelling, digits and case."
 _LETTERING_BLOCK = re.compile(rf"{EXACT_LETTERING_LABEL}: .*?{re.escape(_LETTERING_END)}", re.S)
 _LEGACY_STORY_TEXT_RULES = re.compile(r"Visual text policy: the language of this prompt,.*?a different inscription takes precedence\.", re.S)
 _LEGACY_PROP_TEXT_RULES = (
@@ -109,5 +110,5 @@ def apply_scene_visual_text_policy(text: str, scene: dict, stage: str) -> str:
     body = clean_learning_visual_text(body).replace(LEARNING_VISUAL_TEXT_RULES, "")
     body = re.sub(r"\bno (?:on[- ]screen|readable) text\b", "no added text overlays", body, flags=re.I).strip()
     body = re.sub(r"\bбез читаем(?:ого текста|ых надписей)\b", "без наложенных надписей", body, flags=re.I)
-    block = f"{EXACT_LETTERING_LABEL}: {instruction.rstrip('.')}. {_LETTERING_END}"
-    return "\n\n".join(filter(None, (body, block)))
+    block = f"{EXACT_LETTERING_LABEL}: {instruction.rstrip('.')}. {_LITERAL_LETTERING_RULE} {_LETTERING_END}"
+    return "\n\n".join(filter(None, (body, block) if stage == "video" else (block, body)))

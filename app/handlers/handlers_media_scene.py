@@ -1550,8 +1550,11 @@ def _image_approval_text(
         prompt = _append_scene_identity_to_image_prompt(prompt, scene, include_location=False)
         prompt = stage_start_frame_prompt(scene, prompt)
     prompt_with_cast = append_selected_start_characters(prompt, scene)
+    preview_prompt = apply_scene_visual_text_policy(prompt_with_cast, scene, "start")
     raw_note = ""
-    if raw_mode:
+    if raw_mode and preview_prompt != prompt_with_cast:
+        raw_note = "Точное написание надписи закреплено в промпте ниже.\n\n"
+    elif raw_mode:
         raw_note = (
             "К вашему промпту добавлено указание о выбранных персонажах. Референсы приложены файлами.\n\n"
             if prompt_with_cast != prompt
@@ -1593,7 +1596,7 @@ def _image_approval_text(
         f"{loaded_paths_block}\n\n"
         f"{raw_note}"
         "Промпт (как уйдёт в модель):\n"
-        f"{prompt_with_cast}\n\n"
+        f"{preview_prompt}\n\n"
         "Варианты:\n"
         '• «ОК» — сгенерировать изображение.\n'
         '• «ПРОМПТ: ...» — вручную заменить промпт.\n'
