@@ -37,16 +37,20 @@ def topic_fields(row, topic):
         return {"topic": topic}
     versions = list(row.get("versions", []))
     if row.get("text") or row.get("images"):
-        versions.append({key: row[key] for key in ("topic", "text", "teaser", "image_prompt", "images") if key in row})
+        saved_fields = ("topic", "text", "teaser", "image_prompt", "images", "feedback", "draft_feedback", "image_feedback")
+        versions.append({key: row[key] for key in saved_fields if key in row})
     return {"topic": topic, "versions": versions, "text": "", "teaser": "", "image_prompt": "", "images": {},
-            "feedback": "", "image_feedback": "", "square_crop": 50, "text_approved": False, "images_approved": False}
+            "feedback": [], "draft_feedback": [], "image_feedback": [], "square_crop": 50,
+            "text_approved": False, "images_approved": False}
 
 
 def new_image_version(row, *, feedback=None):
     previous = {key: row[key] for key in ("images", "image_version", "square_crop", "image_feedback", "image_reference_manifest") if key in row}
+    feedback_history = row.get("image_feedback", [])
+    if feedback is not None:
+        feedback_history = [*store.feedback_history(row, "image_feedback"), feedback]
     return {"images": {}, "square_crop": 50, "images_approved": False, "image_reference_manifest": [],
-            "image_version": row.get("image_version", 0) + 1,
-            "image_feedback": row.get("image_feedback", "") if feedback is None else feedback,
+            "image_version": row.get("image_version", 0) + 1, "image_feedback": feedback_history,
             "versions": row["versions"] + [previous]}
 
 
@@ -142,15 +146,19 @@ async def generate(bot, chat_id, row, *, show_result=True):
     try:
         config = store.snapshot()
         if op == "topics":
-            values = await asyncio.to_thread(generation.topics, config, row.get("feedback", ""))
+            values = await asyncio.to_thread(generation.topics, config)
             previous = row.get("past_topic_titles", []) + [t["title"] for t in row.get("topics", [])]
             row = store.change(row["id"], row["revision"], allowed={"working"}, state="topics", topics=values,
                                past_topic_titles=previous)
         elif op == "draft":
             result = await asyncio.to_thread(generation.draft, config, row)
-            versions = row["versions"] + ([{k: row[k] for k in ("text", "teaser", "images") if k in row}] if row.get("text") else [])
+            versions = list(row["versions"])
+            if row.get("text"):
+                versions.append({key: row[key] for key in ("text", "teaser", "image_prompt", "images", "draft_feedback")
+                                 if key in row})
             row = store.change(row["id"], row["revision"], allowed={"working"}, state="text", versions=versions,
-                               images={}, text_approved=False, images_approved=False, **result)
+                               draft_feedback=store.feedback_history(row, "feedback"), images={},
+                               text_approved=False, images_approved=False, **result)
         elif op == "images":
             images = await asyncio.to_thread(generation.generate_missing_images, config, row)
             row = store.change(row["id"], row["revision"], allowed={"working"}, state="images", images=images)
@@ -341,7 +349,8 @@ async def apply_reply(update, context, ref):
             else:
                 image_edit = ref["kind"] == "imageedit"
                 fields = (new_image_version(row, feedback=feedback) if image_edit else
-                          {"feedback": feedback, "text_approved": False, "images_approved": False})
+                          {"feedback": [*store.feedback_history(row, "feedback"), feedback],
+                           "text_approved": False, "images_approved": False})
                 row = store.change(row["id"], row["revision"], allowed={"images", "ready"} if image_edit else {"text", "ready"},
                                    state="working", operation="images" if image_edit else "draft", **fields)
                 await message.reply_text("Вношу правки. Покажу результат для нового согласования.")

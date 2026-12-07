@@ -118,6 +118,13 @@ def issue(iid):
     return snapshot()["issues"][iid]
 
 
+def feedback_history(row, field):
+    value = row.get(field)
+    if isinstance(value, str):
+        return [value] if value else []
+    return list(value or [])
+
+
 def previous_state(row):
     state = row["state"]
     if state == "cancelled":

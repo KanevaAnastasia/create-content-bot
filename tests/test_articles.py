@@ -104,6 +104,7 @@ def test_article_blocks_advertising_delivery_and_preparation(setup, monkeypatch)
     make_row()
     monkeypatch.setattr(ads, "owner_chat_id", lambda: 123)
     monkeypatch.setattr(ads, "finish_product_if_complete", AsyncMock())
+    monkeypatch.setattr(ads, "_notify_preparation_failure", AsyncMock())
     def forbidden(*args, **kwargs):
         raise AssertionError("Advertisement must wait")
     monkeypatch.setattr(ads, "SessionLocal", forbidden)
@@ -247,6 +248,68 @@ def test_article_reply_consumed_without_recipe_state_change(setup):
     with pytest.raises(ApplicationHandlerStop):
         asyncio.run(flow.reply(u, NS(application=NS(create_task=create_task))))
     assert len(tasks) == 1
+
+
+def test_text_edit_and_retry_send_latest_draft_and_all_corrections(setup, monkeypatch):
+    row = make_row("text", text="Первый текст.", teaser="Первый анонс", feedback="Уточни заголовок")
+    prompts = []
+    second_text = "Вторая версия. " * 45
+    third_text = "Третья версия. " * 45
+    results = iter([
+        {"text": second_text, "teaser": "Второй анонс", "image_prompt": "Бабушка ставит пирог"},
+        {"text": "Слишком короткий текст", "teaser": "Анонс", "image_prompt": "Бабушка печёт"},
+        {"text": third_text, "teaser": "Третий анонс", "image_prompt": "Бабушка печёт"},
+    ])
+
+    def generate(prompt):
+        prompts.append(json.loads(prompt.split("\nВ примерах стиля не копируй факты в новую тему.\n", 1)[1]))
+        return json.dumps(next(results), ensure_ascii=False)
+
+    monkeypatch.setattr(gen, "openai_generate_sync", generate)
+    b = bot()
+
+    def edit(current, text):
+        reply = NS(effective_message=NS(text=text, reply_text=AsyncMock()), effective_chat=NS(id=123))
+        asyncio.run(flow.apply_reply(reply, NS(bot=b), {"id": row["id"], "revision": current["revision"], "kind": "edit"}))
+        return store.issue(row["id"])
+
+    updated = edit(row, "Объясни значки")
+    failed = edit(updated, "Добавь пиццу")
+    assert failed["state"] == "failed"
+    asyncio.run(flow.callback(update(failed, "retry"), NS(bot=b)))
+
+    assert prompts[0]["previous"] == row["text"]
+    assert prompts[0]["feedback"] == ["Уточни заголовок", "Объясни значки"]
+    assert prompts[1]["previous"] == second_text.strip()
+    assert prompts[1]["previous_teaser"] == "Второй анонс"
+    assert prompts[1]["feedback"] == ["Уточни заголовок", "Объясни значки", "Добавь пиццу"]
+    assert prompts[2] == prompts[1]
+    saved = store.issue(row["id"])
+    assert saved["text"] == third_text.strip()
+    assert saved["versions"][-1]["text"] == second_text.strip()
+    assert saved["versions"][-1]["draft_feedback"] == ["Уточни заголовок", "Объясни значки"]
+
+
+def test_image_edits_and_regeneration_keep_ordered_corrections(setup, monkeypatch):
+    row = make_row("images", text="Текст", image_prompt="Бабушка печёт пирог", image_feedback="Кот слева",
+                   images={"square": "cover.jpg", "vertical": "story.jpg"})
+
+    async def finish(bot, chat_id, row):
+        store.change(row["id"], row["revision"], allowed={"working"}, state="images")
+
+    monkeypatch.setattr(flow, "generate", finish)
+    b = bot()
+    for correction in ("Покажи яблоки", "Кот справа"):
+        reply = NS(effective_message=NS(text=correction, reply_text=AsyncMock()), effective_chat=NS(id=123))
+        asyncio.run(flow.apply_reply(reply, NS(bot=b), {"id": row["id"], "revision": row["revision"], "kind": "imageedit"}))
+        row = store.issue(row["id"])
+    asyncio.run(flow.callback(update(row, "regenerate"), NS(bot=b)))
+
+    saved = store.issue(row["id"])
+    assert saved["image_feedback"] == ["Кот слева", "Покажи яблоки", "Кот справа"]
+    prompt = gen.article_image_prompt(saved)
+    assert prompt.index("Кот слева") < prompt.index("Покажи яблоки") < prompt.index("Кот справа")
+    assert saved["versions"][0]["image_feedback"] == "Кот слева"
 
 
 def test_pre_submit_failure_is_distinguished_from_uncertain(setup, monkeypatch):
