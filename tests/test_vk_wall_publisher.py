@@ -59,7 +59,7 @@ def setup_api(monkeypatch, job, *, wall_effect=None, own_group=123, attachment=T
         if method == "wall.post":
             assert job.external_post_id == '-123_42'
             assert job.payload_json['vk_wall_create_started_at']
-            assert kw['data']['access_token'] == 'wall-secret'
+            assert kw['data']['access_token'] == 'video-secret'
             assert kw['data']['attachments'] == 'video-123_42'
             if wall_effect:
                 return wall_effect()
@@ -162,6 +162,34 @@ def test_allocated_video_is_verified_and_reused_after_lost_upload_response(confi
     assert job.external_post_id == '-123_42'
     methods = [url.rsplit('/', 1)[-1] for url, _ in calls]
     assert methods == ['groups.getById', 'video.get', 'wall.post', 'wall.get']
+
+
+def test_wall_authorization_retry_keeps_saved_video_and_checks_user(configured, monkeypatch, job):
+    job.external_post_id = '-123_42'
+    job.payload_json = {
+        'vk_group_id': '123',
+        'vk_video_external_id': '-123_42',
+        'vk_wall_post_error': 'VK wall.post: User authorization failed (code 5)',
+    }
+    calls = setup_api(monkeypatch, job)
+    identity = Mock(side_effect=p.PublicationDeliveryError('wrong user'))
+    monkeypatch.setattr(p, '_verify_vk_identity', identity)
+
+    with pytest.raises(p.PublicationDeliveryError, match='wrong user'):
+        p._publish_vk(job, 'grandma', lambda: None)
+    assert not job.payload_json.get('vk_wall_create_started_at')
+    assert [url.rsplit('/', 1)[-1] for url, _ in calls] == ['groups.getById', 'video.get']
+
+    calls.clear()
+    identity.side_effect = None
+    assert p._publish_vk(job, 'grandma', lambda: None) == '-123_42'
+    identity.assert_called_with('grandma', token='video-secret', group_id='123',
+                                api_version=p.shared_env('VK_API_VERSION', '5.199'))
+    assert [url.rsplit('/', 1)[-1] for url, _ in calls] == [
+        'groups.getById', 'video.get', 'wall.post', 'wall.get',
+    ]
+    assert job.payload_json['vk_wall_post_verified']
+    assert job.payload_json['vk_wall_post_error'] is None
 
 
 def test_lost_upload_response_reconciles_allocated_id_without_manual_dead_end(

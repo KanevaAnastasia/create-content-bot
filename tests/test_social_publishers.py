@@ -668,7 +668,7 @@ def test_vk_wall_denial_is_not_success_and_retry_reuses_video(monkeypatch, tmp_p
                 "id": 42,
             }]}})
         assert url.endswith("/wall.post")
-        assert kwargs["data"]["access_token"] == "community"
+        assert kwargs["data"]["access_token"] == "token"
         assert kwargs["data"]["guid"] == f"content-fabric-wall-{job.id}"
         return response({"error": {"error_code": 15, "error_msg": "Access denied"}})
 

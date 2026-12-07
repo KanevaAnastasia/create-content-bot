@@ -1619,15 +1619,15 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
     group_id = project_env(project_slug, f"VK_GROUP_ID_{language}")
     if not group_id.isdigit() or int(group_id) <= 0:
         raise PublicationDeliveryError("VK community ID is invalid.")
-    wall_token = project_env(project_slug, f"VK_COMMUNITY_TOKEN_{language}")
-    if not wall_token:
+    community_token = project_env(project_slug, f"VK_COMMUNITY_TOKEN_{language}")
+    if not community_token:
         raise PublicationDeliveryError("VK community wall token is not configured.")
     api_version = shared_env("VK_API_VERSION", "5.199")
     payload = job.payload_json or {}
     if payload.get("vk_group_id") and str(payload["vk_group_id"]) != group_id:
         raise PublicationNeedsReview("VK community changed after submission; retry blocked.")
     # With a community token, no group_id means the token's own community.
-    groups = _vk_call("groups.getById", wall_token, api_version).get("groups", [])
+    groups = _vk_call("groups.getById", community_token, api_version).get("groups", [])
     if len(groups) != 1 or str(groups[0].get("id")) != group_id:
         raise PublicationDeliveryError("VK wall token belongs to a different community.")
 
@@ -1663,6 +1663,8 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
     payload = job.payload_json or {}
     external_id = str(payload.get("vk_video_external_id") or job.external_post_id or "")
     video_ready_checked = False
+    token = None
+    identity_verified = False
     if external_id:
         owner, _, video = external_id.partition("_")
         if owner != f"-{group_id}" or not video.isdigit():
@@ -1672,7 +1674,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
         # upload could reach wall.post while still pending and leave a blank or
         # explicitly damaged attachment on the wall.
         if not payload.get("vk_wall_post_id") and not payload.get("vk_wall_create_started_at"):
-            token = _vk_access_token(project_slug)
+            token = token or _vk_access_token(project_slug)
             item = _vk_video_item(token, api_version, external_id)
             if item is None:
                 raise PublicationNeedsReview(
@@ -1705,7 +1707,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
             # An upload response can be lost after VK has already created the
             # video. Verify the exact pre-allocated ID instead of uploading the
             # bytes again; a second upload could become a duplicate publication.
-            token = _vk_access_token(project_slug)
+            token = token or _vk_access_token(project_slug)
             try:
                 item = _vk_video_item(token, api_version, allocated_id)
             except PublicationDeliveryError:
@@ -1738,8 +1740,9 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
             if not external_id:
                 raise PublicationNeedsReview("Previous VK upload outcome is unknown. Check the saved video ID before retrying.")
         if not external_id:
-            token = _vk_access_token(project_slug)
+            token = token or _vk_access_token(project_slug)
             _verify_vk_identity(project_slug, token=token, group_id=group_id, api_version=api_version)
+            identity_verified = True
             # VK repeatedly leaves the 130-150 MB final masters in processing
             # with duration=0.  Use the deterministic 720p delivery copy from
             # the first attempt instead of creating a doomed large video object
@@ -1816,7 +1819,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
         and not payload.get("vk_wall_create_started_at")
         and not video_ready_checked
     ):
-        token = _vk_access_token(project_slug)
+        token = token or _vk_access_token(project_slug)
         item = _vk_video_item(token, api_version, external_id)
         if item is None:
             raise PublicationNeedsReview("Uploaded VK video could not be verified; retry will not re-upload it.")
@@ -1835,12 +1838,15 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
     if not post_id:
         if payload.get("vk_wall_create_started_at"):
             raise PublicationNeedsReview("VK wall request outcome is unknown. Check the wall before retrying; video will not be uploaded again.")
+        token = token or _vk_access_token(project_slug)
+        if not identity_verified:
+            _verify_vk_identity(project_slug, token=token, group_id=group_id, api_version=api_version)
         guid = f"content-fabric-wall-{job.id}"
         save(vk_wall_publish_guid=guid, vk_wall_create_started_at=datetime.now(timezone.utc).isoformat())
         try:
             # Decode separately to distinguish an explicit rejection from an unknown outcome.
             response = requests.post("https://api.vk.ru/method/wall.post", data={
-                "access_token": wall_token, "v": api_version, "owner_id": f"-{group_id}",
+                "access_token": token, "v": api_version, "owner_id": f"-{group_id}",
                 "from_group": 1, "message": str(job.description or ""),
                 "attachments": f"video{external_id}", "guid": guid,
             }, timeout=DEFAULT_REQUEST_TIMEOUT)
@@ -1861,7 +1867,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
              vk_wall_post_error=None)
 
     # A returned post ID is not sufficient: VK can silently drop attachments.
-    token = _vk_access_token(project_slug)
+    token = token or _vk_access_token(project_slug)
     wall = _vk_call("wall.get", token, api_version, owner_id=f"-{group_id}", count=100, filter="owner")
     post = next((p for p in wall.get("items", []) if str(p.get("id")) == str(post_id)), None)
     videos = [(a.get("video") or {}) for a in (post or {}).get("attachments", []) if a.get("type") == "video"]
