@@ -15,7 +15,7 @@ from app.models import Project, PublicationJob
 
 
 PERMALINK = "https://www.instagram.com/reel/Dxyz123_/"
-TARGET = {"title": "for_me", "channel_id": 987, "publisher_id": 456, "access_hash": 654}
+TARGET = "@ruslan_syntxai"
 
 
 @pytest.fixture
@@ -53,7 +53,6 @@ def test_due_worker_notifies_only_after_commit_and_once(publication, monkeypatch
     job_id = create(payload_json={"external_post_url": PERMALINK})
     publish = Mock(return_value="media-1")
     monkeypatch.setattr(publishers, "_publish_instagram", publish)
-    monkeypatch.setattr(notices, "_test_target", lambda: TARGET)
 
     async def send(target, url, random_id):
         with sessions() as session:
@@ -65,7 +64,7 @@ def test_due_worker_notifies_only_after_commit_and_once(publication, monkeypatch
         assert random_id
 
     delivery = AsyncMock(side_effect=send)
-    monkeypatch.setattr(notices, "_send_test_message", delivery)
+    monkeypatch.setattr(notices, "_send_message", delivery)
 
     assert publishers.publish_due_publication_jobs()[0]["status"] == "published"
     assert publishers.publish_publication_job(job_id)["status"] == "published"
@@ -90,7 +89,7 @@ def test_unqualified_publications_do_not_notify(publication, monkeypatch, projec
     monkeypatch.setattr(publishers, "_publish_instagram", Mock(return_value=external_id))
     monkeypatch.setattr(publishers, "_publish_youtube", Mock(return_value=external_id))
     send = AsyncMock()
-    monkeypatch.setattr(notices, "_send_test_message", send)
+    monkeypatch.setattr(notices, "_send_message", send)
 
     publishers.publish_due_publication_jobs()
 
@@ -108,9 +107,8 @@ def test_late_permalink_and_telegram_failure_retry_only_the_notice(publication, 
     monkeypatch.setattr(publishers, "_publish_instagram", publish)
     lookup = Mock(side_effect=["", PERMALINK])
     monkeypatch.setattr(notices, "_lookup_permalink", lookup)
-    monkeypatch.setattr(notices, "_test_target", lambda: TARGET)
     send = AsyncMock(side_effect=[TimeoutError(), None])
-    monkeypatch.setattr(notices, "_send_test_message", send)
+    monkeypatch.setattr(notices, "_send_message", send)
 
     publishers.publish_due_publication_jobs()
     send.assert_not_awaited()
@@ -128,7 +126,9 @@ def test_late_permalink_and_telegram_failure_retry_only_the_notice(publication, 
     assert send.await_args_list[0] == send.await_args_list[1]
     publish.assert_called_once()
     with sessions() as session:
-        assert session.get(PublicationJob, job_id).payload_json["instagram_sponsor_notification"]["status"] == "sent"
+        state = session.get(PublicationJob, job_id).payload_json["instagram_sponsor_notification"]
+        assert state["status"] == "sent"
+        assert state["target"] == TARGET
 
 
 def test_failed_and_historical_publications_are_not_sent(publication, monkeypatch):
@@ -148,7 +148,7 @@ def test_failed_and_historical_publications_are_not_sent(publication, monkeypatc
         failed_id = failed.id
     monkeypatch.setattr(publishers, "_publish_instagram", Mock(side_effect=publishers.PublicationNeedsReview("unknown")))
     send = AsyncMock()
-    monkeypatch.setattr(notices, "_send_test_message", send)
+    monkeypatch.setattr(notices, "_send_message", send)
 
     assert publishers.publish_due_publication_jobs()[0]["status"] == "needs_manual_action"
     assert publishers.publish_publication_job(historical_id)["status"] == "published"
@@ -158,38 +158,63 @@ def test_failed_and_historical_publications_are_not_sent(publication, monkeypatc
     send.assert_not_awaited()
 
 
-@pytest.mark.parametrize("author_profiles,personal_sender_available", [(True, True), (True, False), (False, True)])
-def test_telegram_sender_is_the_verified_personal_profile(monkeypatch, author_profiles, personal_sender_available):
+def test_old_test_channel_notifications_do_not_reach_the_new_recipient(publication, monkeypatch):
+    from app import instagram_sponsor_notifications as notices
+
+    create, sessions = publication
+    old_state = {"status": "pending", "target": "for_me"}
+    job_id = create(payload_json={"external_post_url": PERMALINK, "instagram_sponsor_notification": old_state})
+    with sessions() as session:
+        job = session.get(PublicationJob, job_id)
+        job.status = "published"
+        job.external_post_id = "test-media"
+        session.commit()
+    send = AsyncMock()
+    monkeypatch.setattr(notices, "_send_message", send)
+
+    assert publishers.publish_due_publication_jobs() == []
+
+    send.assert_not_awaited()
+    with sessions() as session:
+        assert session.get(PublicationJob, job_id).payload_json["instagram_sponsor_notification"] == old_state
+
+
+@pytest.mark.parametrize("recipient", [
+    types.User(id=987, access_hash=654, username="ruslan_syntxai"),
+    types.User(id=987, access_hash=654, bot=True),
+    types.User(id=456, access_hash=654),
+    types.PeerChannel(987),
+])
+def test_telegram_sends_a_private_message_from_the_verified_owner(monkeypatch, recipient):
     import asyncio
 
     from app import instagram_sponsor_notifications as notices
 
     async def dispatch(request):
-        if isinstance(request, functions.channels.GetSendAsRequest):
-            peers = [SimpleNamespace(peer=types.PeerUser(456))] if personal_sender_available else []
-            return SimpleNamespace(peers=peers)
         assert isinstance(request, functions.messages.SendMessageRequest)
-        assert request.peer.channel_id == 987
-        assert isinstance(request.send_as, types.InputPeerSelf)
+        assert isinstance(request.peer, types.InputPeerUser)
+        assert request.peer.user_id == 987
+        assert request.send_as is None
         assert request.message == f"Здравствуйте, вышел новый ролик, вот ссылка: {PERMALINK}"
         assert request.random_id == 123
         raise RandomIdDuplicateError(request)
 
     client = AsyncMock(side_effect=dispatch)
+    client.get_entity = AsyncMock(return_value=recipient)
 
     @asynccontextmanager
-    async def channel_client(target):
-        assert target == TARGET
-        channel = SimpleNamespace(title="for_me", channel_id=987, broadcast=True,
-                                  signatures=author_profiles, signature_profiles=author_profiles)
-        yield client, channel, SimpleNamespace(id=456)
+    async def owner_client(publisher_id):
+        assert publisher_id == 456
+        yield client, SimpleNamespace(id=456)
 
-    monkeypatch.setattr(notices.article_publisher, "channel_client", channel_client)
+    monkeypatch.setattr(notices.article_store, "snapshot", lambda: {"publisher_id": 456})
+    monkeypatch.setattr(notices.article_publisher, "owner_client", owner_client)
 
-    if author_profiles and personal_sender_available:
-        asyncio.run(notices._send_test_message(TARGET, PERMALINK, 123))
-        assert client.await_count == 2
+    if getattr(recipient, "username", None) == "ruslan_syntxai":
+        asyncio.run(notices._send_message(TARGET, PERMALINK, 123))
+        client.assert_awaited_once()
     else:
         with pytest.raises(ValueError):
-            asyncio.run(notices._send_test_message(TARGET, PERMALINK, 123))
-        assert client.await_count == int(author_profiles)
+            asyncio.run(notices._send_message(TARGET, PERMALINK, 123))
+        client.assert_not_awaited()
+    client.get_entity.assert_awaited_once_with(TARGET)

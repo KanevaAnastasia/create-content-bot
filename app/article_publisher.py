@@ -19,7 +19,7 @@ class ReconciliationNeeded(RuntimeError):
 
 
 @asynccontextmanager
-async def channel_client(config):
+async def owner_client(publisher_id):
     from telethon import TelegramClient
     from telethon.sessions import StringSession
     from .syntax_telethon_fallback import _acquire_syntax_session_candidate, _release_syntax_session_candidate
@@ -35,8 +35,21 @@ async def channel_client(config):
         if not await client.is_user_authorized():
             raise ValueError("Нужна авторизованная сессия Telegram владельца.")
         me = await client.get_me()
-        if config.get("publisher_id") is not None and me.id != config["publisher_id"]:
+        if publisher_id is not None and me.id != publisher_id:
             raise ValueError("Сессия принадлежит другому аккаунту. Публикация остановлена.")
+        yield client, me
+    finally:
+        try:
+            if client is not None:
+                await client.disconnect()
+        finally:
+            _release_syntax_session_candidate(candidate)
+
+
+@asynccontextmanager
+async def channel_client(config):
+    publisher_id = config.get("publisher_id")
+    async with owner_client(publisher_id) as (client, me):
         if config.get("username"):
             peer = config["username"]
         else:
@@ -47,7 +60,7 @@ async def channel_client(config):
             raise ValueError("Адрес канала изменился. Публикация остановлена.")
         if not (channel.creator or getattr(channel.admin_rights, "post_messages", False)):
             raise ValueError("У аккаунта нет права публикации в канале.")
-        if config.get("publisher_id") is None:
+        if publisher_id is None:
             # Bind only the verified creator of this exact channel. This lets
             # setup avoid competing with an occupied generation session.
             if not channel.creator:
@@ -57,12 +70,6 @@ async def channel_client(config):
                     raise ValueError("Настройки аккаунта изменились. Публикация остановлена.")
                 data["publisher_id"] = me.id
         yield client, channel, me
-    finally:
-        try:
-            if client is not None:
-                await client.disconnect()
-        finally:
-            _release_syntax_session_candidate(candidate)
 
 
 async def find_post(client, channel, row):
