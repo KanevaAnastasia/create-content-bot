@@ -11,6 +11,7 @@ from PIL import Image
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from telegram.error import TimedOut
 
 from app import advertising_queue as queue
 from app import advertising_product_files as files
@@ -104,7 +105,7 @@ def test_failed_ad_can_be_retried_from_telegram_without_rebuilding_saved_scenari
     monkeypatch.setattr(article_store, "blocks_advertising", lambda _: False)
     generate = Mock(side_effect=AssertionError("Telegram must not generate directly"))
     monkeypatch.setattr(generation, "generate_advertising_scene_plan", generate)
-    bot = SimpleNamespace(send_message=AsyncMock())
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=701)))
     context = SimpleNamespace(bot=bot)
     owner = SimpleNamespace(id=123)
     update = SimpleNamespace(effective_user=owner, effective_chat=SimpleNamespace(id=123, type="private"))
@@ -169,7 +170,7 @@ def test_queue_failure_offers_retry_and_keeps_diagnostic_in_admin(db, monkeypatc
         raise RuntimeError("internal provider detail")
 
     monkeypatch.setattr(queue, "prepare_product", fail)
-    bot = SimpleNamespace(send_message=AsyncMock())
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=701)))
     asyncio.run(queue.tick(bot))
     message = bot.send_message.call_args.kwargs
     assert "internal provider detail" not in message["text"]
@@ -178,6 +179,69 @@ def test_queue_failure_offers_retry_and_keeps_diagnostic_in_admin(db, monkeypatc
         row = session.get(AdvertisingProduct, product)
         assert row.status == "failed"
         assert row.error == "RuntimeError: internal provider detail"
+
+
+def test_failed_alert_is_retried_after_telegram_timeout_without_preparing_again(db, monkeypatch):
+    from app import article_store
+
+    product = add_product(db, prepared=prepared())
+    later_product = add_product(db, position=1)
+    blocked = Mock(return_value=False)
+    monkeypatch.setattr(article_store, "blocks_advertising", blocked)
+    prepare = Mock(side_effect=RuntimeError("provider unavailable"))
+    monkeypatch.setattr(queue, "prepare_product", prepare)
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=[TimedOut(), SimpleNamespace(message_id=701)]))
+
+    asyncio.run(queue.tick(bot))
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.status == "failed"
+        assert row.prepared == prepared()
+        next_run_at = session.get(AdvertisingQueueSchedule, 1).next_run_at
+
+    blocked.return_value = True
+    asyncio.run(queue.tick(bot))
+    asyncio.run(queue.tick(bot))
+
+    prepare.assert_called_once_with(product)
+    assert bot.send_message.await_count == 2
+    assert bot.send_message.await_args.kwargs["chat_id"] == 123
+    assert bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"ad_retry:{product.hex}"
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.status == "failed"
+        assert row.prepared["failure_notification_message_id"] == 701
+        assert row.prepared["campaigns"] == prepared()["campaigns"]
+        assert session.get(AdvertisingProduct, later_product).status == "pending"
+        assert session.get(AdvertisingQueueSchedule, 1).next_run_at == next_run_at
+
+
+def test_failed_alert_recovers_legacy_row_and_reports_each_new_failure(db, monkeypatch):
+    from app import article_store
+
+    product = add_product(db, status="failed", prepared=prepared(), error="ReadTimeout: request timed out")
+    monkeypatch.setattr(article_store, "blocks_advertising", lambda _: False)
+    prepare = Mock(side_effect=RuntimeError("second failure"))
+    monkeypatch.setattr(queue, "prepare_product", prepare)
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=[
+        SimpleNamespace(message_id=701), SimpleNamespace(message_id=702),
+    ]))
+
+    asyncio.run(queue.tick(bot))
+    asyncio.run(queue.tick(bot))
+    prepare.assert_not_called()
+    bot.send_message.assert_awaited_once()
+    assert "Сервис подготовки не ответил вовремя." in bot.send_message.await_args.kwargs["text"]
+    queue._queue_retry(product)
+    asyncio.run(queue.tick(bot))
+    asyncio.run(queue.tick(bot))
+
+    prepare.assert_called_once_with(product)
+    assert bot.send_message.await_count == 2
+    with db() as session:
+        row = session.get(AdvertisingProduct, product)
+        assert row.error == "RuntimeError: second failure"
+        assert row.prepared["failure_notification_message_id"] == 702
 
 
 def test_ad_retry_registered_in_application_and_owner_menu():
@@ -245,7 +309,7 @@ def test_exhausted_advice_retries_offer_exact_dialogue_and_resume_after_acceptan
     regenerate = Mock(return_value=json.dumps({"dialogue": scenes[0]["dialogue"]}))
     monkeypatch.setattr(generation, "gemini_generate_sync", generate)
     monkeypatch.setattr(speech, "gemini_generate_sync", regenerate)
-    bot = SimpleNamespace(send_message=AsyncMock())
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=701)))
 
     asyncio.run(queue.tick(bot))
     generate.assert_called_once()
