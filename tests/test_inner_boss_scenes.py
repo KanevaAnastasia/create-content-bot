@@ -46,6 +46,38 @@ def test_montage_only_correction_keeps_approved_paid_assets():
     assert _chat_session_cache_payload(session)[workflow.KEY]["scenes"][0]["video"] == old["video"]
 
 
+def test_written_answer_uses_a_final_keyframe_and_keeps_the_exact_text(monkeypatch, tmp_path):
+    script = (
+        'Сцена 1. Ответ · 4 секунды\nГерой печатает на ноутбуке.\n'
+        'Движение камеры: dolly_in\nНадпись в конце: On the laptop screen show "Try again tomorrow"'
+    )
+    scene, = parse_script(script)
+    opening = tmp_path / 'opening.png'
+    opening.write_bytes(b'opening')
+    scene['image'] = str(opening)
+    video = AsyncMock(return_value=b'video')
+    prompts = []
+
+    def generate(prompt, **kwargs):
+        prompts.append(prompt)
+        return b'ending'
+
+    monkeypatch.setattr('app.vertex_images.generate_image_vertex', generate)
+    monkeypatch.setattr(workflow, '_target', lambda data, suffix: tmp_path / ('scene' + suffix))
+    monkeypatch.setattr('app.handlers.handlers_media_core._generate_video_bytes_with_high_load_retry', video)
+
+    assert workflow._needs_boss_frame(scene)
+    asyncio.run(workflow._boss_image({}, scene))
+    assert 'Exact visible lettering: On the laptop screen show "Try again tomorrow".' in prompts[0]
+    assert 'Плавный наезд' in prompts[0]
+    assert 'Match the original camera' not in prompts[0]
+    prompt = workflow._video_prompt_for_review(scene)
+    asyncio.run(workflow._video(None, {}, scene, approved_prompt=prompt))
+    sent = video.await_args.kwargs
+    assert sent['end_image'] == b'ending' and sent['kling_keyframes'] is True
+    assert 'At the end of the clip: On the laptop screen show "Try again tomorrow".' in sent['prompt']
+
+
 def test_scene_five_title_is_bilingual_and_hero_stays_silent():
     scene = parse_script(PILOT_SCRIPT)[4]
     assert scene["turns"] == [{"speaker": "boss", "text": "Ты просто ленивый!"}]

@@ -13,13 +13,18 @@ from uuid import UUID, uuid4, uuid5
 
 from telegram import ReplyKeyboardMarkup
 
-from ..camera_direction import CAMERA_PRESET_IDS, effective_camera_move, prefix_camera_move, select_camera_move
+from ..camera_direction import (
+    CAMERA_PRESET_IDS, effective_camera_move, prefix_camera_move, select_camera_move, stage_end_frame_prompt,
+)
 from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import BOSS, BOSS_VOICE_ID, MALE_VOICE_ID
 from ..inner_boss_scenes import (
     CONTINUE_PREVIOUS, CONTINUITY_DIRECTIVE, DIRECTIVE, PILOT_SCRIPT, SCRIPT_HEADER, TITLE_POSITION_HINT,
     TITLE_POSITION_LABEL, effect_events, frame_actions, parse_script, render_final_master, render_scene, speech_lead,
     title_position,
+)
+from ..story_visual_text import (
+    APPROVED_LETTERING_KEY, DISCIPLINE_VISIBLE_TEXT_RULE, apply_scene_visual_text_policy, scene_approved_lettering,
 )
 from .camera_move_picker import camera_menu_action, camera_menu_markup, show_camera_menu
 
@@ -57,6 +62,11 @@ NO_TEXT = (
     "All artwork surfaces must be completely unmarked. No letters, numbers, digits, speech bubbles, "
     "captions, pictograms or watermarks. Clock screens and papers are solid blank shapes. "
     "Render recognizable furniture and a few purposeful details in flat color planes."
+)
+LETTERING_SCRIPT_RULE = (
+    DISCIPLINE_VISIBLE_TEXT_RULE
+    + "Физическую надпись опиши отдельной строкой «Надпись в начале:», «Надпись в клипе:» или «Надпись в конце:». "
+    "Для письма или печати обязательно дай строку «Надпись в конце:» с готовым текстом и местом надписи. "
 )
 STYLE_DIR = Path(__file__).resolve().parents[2] / "assets/story"
 REFERENCE = STYLE_DIR / "inner_boss_character_reference.png"
@@ -150,8 +160,9 @@ def draft_script(idea: str) -> str:
             "Для неподвижного ракурса по умолчанию укажи stationary_handheld. Соблюдай стороны кадра и стык с предыдущей сценой. "
             "Если перед объективом движется деталь, укажи её траекторию отдельной строкой «Движение перед камерой:». "
             "Речь оформляй только Босс: «реплика» или Герой: «реплика». Не используй имена в диалоге. "
-            "Звуковые эффекты пиши отдельной строкой «Звук:». Надписи без озвучки пиши строками «Титр:». "
-            "Если две части одной мысли должны появляться по очереди, дай им отдельные строки «Титр:» "
+            "Звуковые эффекты пиши отдельной строкой «Звук:». Монтажные титры пиши строками «Титр:». "
+            + LETTERING_SCRIPT_RULE
+            + "Если две части одной мысли должны появляться по очереди, дай им отдельные строки «Титр:» "
             "и укажи «Стиль титра: Последовательно». "
             "Если действие продолжается прямо с последнего кадра предыдущей сцены, "
             f"пиши отдельной строкой «{CONTINUITY_DIRECTIVE}». Начни описание с той же позы и расстановки. "
@@ -186,7 +197,8 @@ def revise_scene(scene: dict, feedback: str) -> str:
             'Верни JSON {"scene":"..."} с полным текстом только этой сцены. '
             "Примени только правку. Сохрани неизменённые реплики дословно, все действия, "
             "звуки и титры на своих местах. Оставь заголовок и длительность, если их не просят изменить. "
-            "Реплики оформляй Босс: «...» и Герой: «...».\n" + json.dumps(data, ensure_ascii=False)
+            "Реплики оформляй Босс: «...» и Герой: «...». "
+            + LETTERING_SCRIPT_RULE + "\n" + json.dumps(data, ensure_ascii=False)
         ), model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
     )
     replacement = str(extract_json_object(raw).get("scene") or "").strip()
@@ -222,7 +234,9 @@ def _snapshot(session):
     session["scenes_plan"] = [
         {"scene": index, "text": scene["body"], "duration_sec": scene.get("video_duration") or scene["duration"],
          "generation_mode": "story", "discipline_narrative_mode": BOSS,
-         **({'camera_design': scene['camera_design']} if scene.get('camera_design') else {})}
+         **({'camera_design': scene['camera_design']} if scene.get('camera_design') else {}),
+         **({"project_slug": "discipline", APPROVED_LETTERING_KEY: scene[APPROVED_LETTERING_KEY]}
+            if scene.get(APPROVED_LETTERING_KEY) else {})}
         for index, scene in enumerate(data["scenes"], 1)
     ]
 
@@ -276,6 +290,8 @@ def _continuation_is_current(data, scene):
 
 
 def _needs_boss_frame(scene):
+    if scene_approved_lettering(scene).get("end"):
+        return True
     if scene.get("continue_previous") or scene.get("end_frame_mode") == "none":
         return False
     return scene.get("end_frame_mode") in {"generate", "upload"} or bool(frame_actions(scene)[1])
@@ -367,8 +383,9 @@ async def _image(data, scene):
         "in the same location, and preserve the character model across a location change. "
         "Depict the initial pose and positions before the scene's action advances. "
         + ("Show only the Hero. The wall must be completely empty where Boss will appear later. " if appearance else "")
-        + NO_TEXT + "\n" + STILL_CAMERA_GUIDANCE + "\n" + opening
+        + _frame_text_rule(scene, "start") + "\n" + STILL_CAMERA_GUIDANCE + "\n" + opening
     )
+    prompt = apply_scene_visual_text_policy(prompt, scene, "start")
     result = await asyncio.to_thread(generate_image_vertex, prompt, reference_images=references, aspect_ratio="9:16")
     path = _target(data, ".png")
     path.write_bytes(result)
@@ -389,11 +406,16 @@ async def _boss_image(data, scene):
         raise ValueError("Загрузи последний кадр через «Кадры сцены» или выбери «Создать последний кадр».")
     if scene.get("end_frame_mode") == "generate":
         action = appearance_override or " ".join(filter(None, (opening, appearance)))
-        prompt = (
-            "Create the final frame of this shot from the opening image. Match the original camera, "
-            "character design, composition and art style. Depict the final visible beat only. "
-            + NO_TEXT + "\n" + action
+        camera = (
+            "Use the camera angle and composition reached at the end of the move. "
+            if scene_approved_lettering(scene).get("end") else "Match the original camera and composition. "
         )
+        prompt = (
+            "Create the final frame of this shot from the opening image. " + camera
+            + "Match character design and art style. Depict the final visible beat only. "
+            + _frame_text_rule(scene, "end") + "\n" + action
+        )
+        prompt = stage_end_frame_prompt(scene, prompt)
     else:
         prompt = (
             "Edit the first reference as the exact same vertical 9:16 shot. Preserve lens, framing, perspective, "
@@ -403,8 +425,9 @@ async def _boss_image(data, scene):
             + (appearance_override or re.split(r"(?<=[.!?])\s+", appearance, maxsplit=1)[0])
             + "\nAction leading into this instant. Advance the Hero to the final scripted pose: " + opening
         )
+    prompt = apply_scene_visual_text_policy(f"{FRAME_ART_DIRECTION}\n{prompt}", scene, "end")
     result = await asyncio.to_thread(
-        generate_image_vertex, f"{FRAME_ART_DIRECTION}\n{prompt}",
+        generate_image_vertex, prompt,
         reference_images=[Path(scene["image"]).read_bytes(), REFERENCE.read_bytes()], aspect_ratio="9:16",
     )
     path = _target(data, "-boss.png")
@@ -412,18 +435,25 @@ async def _boss_image(data, scene):
     scene["boss_image"] = str(path)
 
 
+def _frame_text_rule(scene, stage):
+    return "No captions, speech bubbles or watermarks." if scene_approved_lettering(scene).get(stage) else NO_TEXT
+
+
 async def _revise_frame(data, scene, stage, feedback):
     from ..vertex_images import generate_image_vertex
 
+    visual_stage = "end" if stage == "boss_image" else "start"
+    keep_shadow = stage == "boss_image" and (not scene_approved_lettering(scene).get("end") or frame_actions(scene)[1])
     prompt = (
         FRAME_ART_DIRECTION + "\n"
         "Edit reference image 1 in place. It is the exact approved composition and drawing style for this shot. "
         "Reference image 2 anchors the Hero and Boss designs. Preserve identities, the vertical framing, colors, "
         "lighting and prop positions except for changes explicitly requested below. "
-        + ("Keep the Boss shadow present and visually separate from the Hero. " if stage == "boss_image"
+        + ("Keep the Boss shadow present and visually separate from the Hero. " if keep_shadow
            else "Preserve the characters already present in this still. ")
-        + NO_TEXT + "\nRequested visual change: " + feedback
+        + _frame_text_rule(scene, visual_stage) + "\nRequested visual change: " + feedback
     )
+    prompt = apply_scene_visual_text_policy(prompt, scene, visual_stage)
     result = await asyncio.to_thread(
         generate_image_vertex, prompt,
         reference_images=[Path(scene[stage]).read_bytes(), REFERENCE.read_bytes()], aspect_ratio="9:16",
@@ -453,6 +483,8 @@ def _frame_setup_change(data, index, scene):
 
 
 def _set_end_frame_mode(data, index, scene, mode):
+    if mode == "none" and scene_approved_lettering(scene).get("end"):
+        raise ValueError("Для надписи в конце нужен последний кадр. Создай его или загрузи готовый.")
     if mode == scene.get("end_frame_mode"):
         return
     scene["end_frame_mode"] = mode
@@ -482,7 +514,7 @@ async def _show_frame_setup(update, session):
             "none": "не нужен", "generate": "будет создан на этапе кадров",
             "upload": "загружен" if scene.get("boss_image") else "ожидает загрузки",
         }.get(mode, "по сценарию")
-        if scene.get("continue_previous"):
+        if scene.get("continue_previous") and not _needs_boss_frame(scene):
             end = "не нужен при продолжении"
         first = "загружен" if scene.get("uploaded_start") else "сохранён" if scene.get("image") else "ещё не задан"
         note = (f"Сцена {index+1}\nПервый кадр {first}. Последний кадр {end}.\n\n"
@@ -514,7 +546,7 @@ async def _handle_frame_setup_input(update, session, text):
         upload = FRAME_UPLOAD_BUTTONS.get(text.strip())
         prompt = FRAME_PROMPT_BUTTONS.get(text.strip())
         mode = FRAME_END_BUTTONS.get(text.strip())
-        if (upload == "boss_image" or mode == "generate") and scene.get("continue_previous"):
+        if (upload == "boss_image" or mode == "generate") and scene.get("continue_previous") and not _needs_boss_frame(scene):
             raise ValueError("При продолжении предыдущей сцены используется один кадр. Сначала загрузи новый первый кадр.")
         if upload or prompt:
             data["frame_setup"] = {"index": index, **({"upload": upload} if upload else {"prompt": prompt})}
@@ -558,7 +590,7 @@ async def handle_frame_upload(update, session, image_bytes):
         return
     index = setup["index"]
     scene = data["scenes"][index]
-    if role == "boss_image" and scene.get("continue_previous"):
+    if role == "boss_image" and scene.get("continue_previous") and not _needs_boss_frame(scene):
         await update.message.reply_text("Сначала загрузи новый первый кадр вместо продолжения предыдущей сцены.")
         return
     frame = _target(dict(data, index=index), f"-uploaded-{role}.png")
@@ -746,6 +778,7 @@ def _video_prompt_for_review(scene):
 
     text = enforce_video_prompt_visual_source_rule(_video_prompt(scene, _duration(scene), *frame_actions(scene)))
     text = prefix_camera_move(scene, text, allow_planned=not scene.get("video_prompt_override"))
+    text = apply_scene_visual_text_policy(text, scene, "video")
     limit = _syntax_prompt_max_chars()
     if not text or len(text) > limit:
         raise ValueError(f"Пришли текст видеопромпта длиной до {limit} символов.")
@@ -792,6 +825,7 @@ async def _video(update, data, scene, *, approved_prompt=None):
     end_image = Path(scene["boss_image"]).read_bytes() if needs_end else None
     prompt = approved_prompt if approved_prompt is not None else _video_prompt(scene, duration, opening, appearance)
     prompt = prefix_camera_move(scene, prompt, allow_planned=not scene.get("video_prompt_override"))
+    prompt = apply_scene_visual_text_policy(prompt, scene, "video")
     raw = await _generate_video_bytes_with_high_load_retry(
         update, prompt=prompt, model="kling_3_0", duration_sec=duration,
         start_image=start_image, end_image=end_image,
@@ -887,21 +921,27 @@ def _replace_scene(data, body):
             if key in previous:
                 replacement[key] = previous[key]
     same_actions = frame_actions(replacement) == frame_actions(previous)
+    old_lettering = scene_approved_lettering(previous)
+    new_lettering = scene_approved_lettering(replacement)
+    same_start_text = old_lettering.get("start") == new_lettering.get("start")
+    same_end_frame = old_lettering.get("end") == new_lettering.get("end") and (
+        not new_lettering.get("end") or effective_camera_move(replacement) == effective_camera_move(previous)
+    )
     same_link = replacement.get("continue_previous") == previous.get("continue_previous")
     same_end_mode = replacement.get("end_frame_mode") == previous.get("end_frame_mode")
     if previous.get("uploaded_start") and not replacement.get("continue_previous"):
         for field in ("image", "frame_policy", "uploaded_start"):
             replacement[field] = previous[field]
-    if same_end_mode and replacement.get("end_frame_mode") == "upload" and previous.get("boss_image"):
+    if same_end_mode and same_end_frame and replacement.get("end_frame_mode") == "upload" and previous.get("boss_image"):
         replacement["boss_image"] = previous["boss_image"]
-    if previous.get("image") and same_link and (same_actions or replacement.get("continue_previous")):
-        fields = ("image", "frame_policy", "continuation_source") if replacement.get("continue_previous") else (
+    if previous.get("image") and same_link and same_start_text and (same_actions or replacement.get("continue_previous")):
+        fields = ("image", "frame_policy", "continuation_source", "boss_image") if replacement.get("continue_previous") else (
             "image", "frame_policy", "boss_image", "clock_position", "frame_prompt_overrides",
         )
         for key in fields:
-            if key in previous and (key != "boss_image" or same_end_mode):
+            if key in previous and (key != "boss_image" or (same_end_mode and same_end_frame)):
                 replacement[key] = previous[key]
-        if (same_actions and same_end_mode and replacement["turns"] == previous["turns"]
+        if (same_actions and same_end_mode and same_end_frame and old_lettering == new_lettering and replacement["turns"] == previous["turns"]
                 and _duration(replacement) == _duration(previous)
                 and previous.get("video")):
             replacement["video"] = previous["video"]
@@ -1158,7 +1198,7 @@ async def _show(update, session):
     elif stage == "image":
         with Path(scene["image"]).open("rb") as file:
             await update.message.reply_photo(photo=file, caption=scene["title"])
-        if scene.get("continue_previous"):
+        if scene.get("continue_previous") and not _needs_boss_frame(scene):
             note = ("Стартовый кадр взят из конца предыдущей сцены. «ОК» покажет видеопромпт Kling "
                     "Image to video или сохранённый клип.")
         elif not _clean_opening(scene):

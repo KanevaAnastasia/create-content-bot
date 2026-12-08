@@ -360,6 +360,10 @@ def format_end_frame_purpose(scene: dict, *, has_next_scene: bool = True) -> str
     if match:
         kind, pose = match
         return f"Зачем нужен конечный кадр. {MATCH_CUT_LABELS[kind]}. {shorten(pose, width=220, placeholder='…')}"
+    from .story_visual_text import scene_approved_lettering
+
+    if scene_approved_lettering(scene).get("end"):
+        return "Зачем нужен конечный кадр. Показать читаемую надпись в композиции, на которой заканчивается движение камеры."
     if not is_story_generation(scene.get("generation_mode")) or not scene.get("end_frame_requested"):
         return ""
     if not _scene_note(scene, "end_frame_prompt", "end_frame_prompt_ru"):
@@ -397,9 +401,25 @@ def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
     if not prompt or scene.get("end_frame_prompt_raw_mode") or not is_story_generation(scene):
         return prompt
     pose = _scene_note(scene, "cut_to_next", width=500)
-    if not pose or pose.casefold() in prompt.casefold():
+    if pose and pose.casefold() not in prompt.casefold():
+        prompt = f"{prompt}\n\nКонечная позиция в текущей сцене. {pose}"
+    from .story_visual_text import scene_approved_lettering
+
+    if not scene_approved_lettering(scene).get("end"):
         return prompt
-    return f"{prompt}\n\nКонечная позиция в текущей сцене. {pose}"
+    camera_label = "Камера в конечном кадре."
+    prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith(camera_label)).rstrip()
+    design = scene_camera_design(scene)
+    move = effective_camera_move(scene)
+    cue = "" if selected_camera_move(scene) else design.get("camera_motion")
+    movement = move.label if move else _scene_note(scene, "camera_direction", width=200)
+    camera = " ".join(
+        part.rstrip(".") + "." for part in (
+            camera_label, "Покажи неподвижную композицию в точке остановки камеры.",
+            "Надпись целиком видна и читаема.", movement, cue,
+        ) if part
+    )
+    return f"{prompt}\n\n{camera}"
 
 
 def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:

@@ -77,7 +77,7 @@ from ..reference_generation import (
 )
 from ..pipeline_history import restore_scene_prompt_fields_from_history
 from ..story_image_postprocess import finish_story_historical_frame
-from ..story_visual_text import apply_scene_visual_text_policy
+from ..story_visual_text import apply_scene_visual_text_policy, scene_approved_lettering
 from ..story_generation import (
     apply_story_motion_timing,
     ensure_story_video_camera_safety,
@@ -4795,7 +4795,8 @@ def _advance_scene_media_after_current(session: dict, idx: int, *, total: int | 
                 if source_id and source_id in approved_sources and any(
                     c.get("approved_for_video") for c in following.get("image_candidates") or []
                 ):
-                    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
+                    needs_end = _scene_needs_end_frame_step(following) and not resolve_scene_image_for_video(following, kind="end")
+                    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_END if needs_end else SCENE_MEDIA_SUBSTEP_VIDEO
             return next_idx
         return _align_draft_repair_scene_cursor(session, scenes, next_idx)
     session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_START
@@ -6709,7 +6710,8 @@ async def _continue_scene_from_previous_video(
         return True
 
     _invalidate_scene_videos_after_frame_change(scene, _scene_target_languages(session, scene))
-    _set_end_frame_requested(scene, False)
+    needs_end = bool(scene_approved_lettering(scene).get("end")) and _scene_needs_end_frame_step(scene)
+    _set_end_frame_requested(scene, needs_end)
     scene.pop("end_frame_image_b64", None)
     scene["start_frame_image_b64"] = _encode_b64(frame)
     image_candidate = register_image_candidate(scene, kind="start", image_bytes=frame)
@@ -6718,11 +6720,12 @@ async def _continue_scene_from_previous_video(
     _persist_image_candidate_best_effort(session, scene_idx=idx, candidate=approved)
     _persist_image_state_best_effort(approved)
     scene["continuation_source_video_candidate_id"] = str(source_candidate.get("candidate_id") or "")
-    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
+    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_END if needs_end else SCENE_MEDIA_SUBSTEP_VIDEO
     session["scene_media_language_index"] = 0
     await _safe_reply_text(
         update.message,
-        "Стартовый кадр взят из предыдущего видео. Переходим к апруву генерации продолжения.",
+        ("Стартовый кадр взят из предыдущего видео. Теперь согласуем конечный кадр с надписью."
+         if needs_end else "Стартовый кадр взят из предыдущего видео. Переходим к апруву генерации продолжения."),
     )
     await _send_next_scene_media_step(update, session)
     return True

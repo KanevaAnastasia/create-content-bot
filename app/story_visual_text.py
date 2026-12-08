@@ -17,12 +17,23 @@ LEARNING_VISUAL_TEXT_RULES = (
     "Instructional text is added in editing."
 )
 APPROVED_LETTERING_KEY = "story_approved_lettering"
+WRITES_VISIBLE_TEXT_KEY = "writes_visible_text"
 EXACT_LETTERING_LABEL = "Exact visible lettering"
+DISCIPLINE_VISIBLE_TEXT_RULE = (
+    "По умолчанию надписи на английском и одинаковы в русской и английской версиях. "
+    "Запиши точный текст в двойных кавычках и укажи, где он виден. "
+    "Сохрани написание, цифры и единицы из исходника. Числа и цитаты из источника не выдумывай. "
+    "Если герой пишет от руки или печатает, запланируй отдельный конечный кадр с читаемым законченным текстом. "
+    "Опиши итоговый ракурс в точке остановки камеры. "
+)
 DISCIPLINE_LETTERING_PLANNING = (
     f"Если зритель должен прочитать в самом кадре слово, надпись или число, заполни {APPROVED_LETTERING_KEY} у clip_visual. "
     "Ключи start, end и video задают отдельно старт, отдельный конечный кадр и движение. "
-    "Для каждого нужного этапа дай короткое указание на английском с точным текстом в двойных кавычках и его местом: экран, табло, карточка или другой видимый предмет. "
-    "Сохрани написание, цифры и единицы из исходника. Числа и цитаты из источника не выдумывай. "
+    "Для каждого нужного этапа дай короткое указание на английском. "
+    + DISCIPLINE_VISIBLE_TEXT_RULE
+    + f"Для письма или печати верни {WRITES_VISIBLE_TEXT_KEY}=true: в end помести законченную надпись, "
+    "в video опиши её появление во время действия, а в cut_to_next зафиксируй конечный ракурс, руку и положение надписи в кадре. "
+    "В start оставь только содержимое, которое уже видно до действия. "
     "Если нужен учебный пример, приведи конкретную пару и оставь перевод на английском в обеих версиях. "
     "Если текст меняется внутри клипа, зафиксируй порядок в video. При склейке повтори то же значение во всех кадрах, где оно должно быть видно. "
     "Ключ end используй, только если нужен отдельный конечный кадр. "
@@ -104,11 +115,14 @@ def apply_scene_visual_text_policy(text: str, scene: dict, stage: str) -> str:
     if not text.strip() or (mode != LEARNING and scene.get("project_slug") != "discipline"):
         return apply_story_visual_text_policy(text, mode)
     body = _LETTERING_BLOCK.sub("", text).strip()
-    instruction = scene_approved_lettering(scene).get(stage)
+    lettering = scene_approved_lettering(scene)
+    instruction = lettering.get(stage, "").rstrip(".")
+    if stage == "video" and (ending := lettering.get("end")):
+        instruction = ". ".join(filter(None, (instruction, f"At the end of the clip: {ending.rstrip('.')}")))
     if not instruction:
         return apply_story_visual_text_policy(body, mode)
     body = clean_learning_visual_text(body).replace(LEARNING_VISUAL_TEXT_RULES, "")
     body = re.sub(r"\bno (?:on[- ]screen|readable) text\b", "no added text overlays", body, flags=re.I).strip()
     body = re.sub(r"\bбез читаем(?:ого текста|ых надписей)\b", "без наложенных надписей", body, flags=re.I)
-    block = f"{EXACT_LETTERING_LABEL}: {instruction.rstrip('.')}. {_LITERAL_LETTERING_RULE} {_LETTERING_END}"
+    block = f"{EXACT_LETTERING_LABEL}: {instruction}. {_LITERAL_LETTERING_RULE} {_LETTERING_END}"
     return "\n\n".join(filter(None, (body, block) if stage == "video" else (block, body)))

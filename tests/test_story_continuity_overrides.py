@@ -36,6 +36,12 @@ def test_continuation_only_skips_image_step_for_approved_source():
     source['approved_for_production'] = True
     _advance_scene_media_after_current(session, 0)
     assert session['scene_media_substep'] == 'video_prompt'
+    session['production']['json_plan'][1].update(
+        project_slug='discipline', end_frame_requested=True, end_frame_prompt='Покажи готовую надпись.',
+        story_approved_lettering={'end': 'Show "Try again tomorrow" on the screen.'},
+    )
+    _advance_scene_media_after_current(session, 0)
+    assert session['scene_media_substep'] == 'end_prompt'
     session['production']['json_plan'][0]['video_candidates_by_lang']['ru'].append(
         {'candidate_id': 'replacement', 'approved_for_production': True})
     _advance_scene_media_after_current(session, 0)
@@ -52,7 +58,8 @@ def test_continuity_flags_survive_database_prompt_restore():
 
 
 @pytest.mark.parametrize("path", ["manual_button", "planned", "ai_approve"])
-def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generation(monkeypatch, path):
+@pytest.mark.parametrize("has_written_result", [False, True])
+def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generation(monkeypatch, path, has_written_result):
     previous = {}
     source = register_video_candidate(previous, language="ru", video_bytes=b"approved-video")
     source["approved_for_production"] = True
@@ -62,6 +69,12 @@ def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generatio
         "speech_by_lang": {"ru": "Продолжаем."},
         "video_approvals_by_lang": {"ru": False},
     }
+    if has_written_result:
+        current.update(
+            project_slug="discipline", end_frame_requested=True,
+            end_frame_prompt='На экране после печати "Try again tomorrow".',
+            story_approved_lettering={"end": 'Show "Try again tomorrow" on the screen.'},
+        )
     if path != "manual_button":
         current[modes.MODE_KEY] = modes.FLOW
     session = {
@@ -84,6 +97,8 @@ def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generatio
             _session["state"] = handlers_state_media.STATE_READY_FOR_PRODUCTION
 
     monkeypatch.setattr(handlers_state_media, "_send_next_scene_media_step", fake_send_next)
+    monkeypatch.setattr(handlers_state_media, "_persist_image_candidate_best_effort", lambda *args, **kwargs: None)
+    monkeypatch.setattr(handlers_state_media, "_persist_image_state_best_effort", lambda *args, **kwargs: None)
 
     class Message:
         async def reply_text(self, text, **_kwargs):
@@ -103,7 +118,8 @@ def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generatio
     assert result is True
     assert extracted_from == [b"approved-video"]
     assert sent == [True]
-    assert session["scene_media_substep"] == "video_prompt"
+    assert session["scene_media_substep"] == ("end_prompt" if has_written_result else "video_prompt")
+    assert current["end_frame_requested"] is has_written_result
     assert current["continuation_source_video_candidate_id"] == source["candidate_id"]
     assert selected_image_bytes_for_video(current, kind="start") == b"final-frame"
     assert current["image_candidates"][-1]["approved_for_video"] is True

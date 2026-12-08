@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from app import discipline_modes, story_generation
 from app.handlers.handlers_state_scene import _story_character_reference_prompt
 from app.handlers.handlers_media_scene import _append_scene_identity_to_image_prompt
@@ -159,3 +161,69 @@ def test_discipline_visible_text_requires_a_specific_literal():
         'end': 'Show "двадцать".',
         'video': 'Display "12.5%" on the screen.',
     }) == {'video': 'Display "12.5%" on the screen.'}
+
+
+def test_discipline_typing_uses_the_camera_endpoint_and_same_text_in_both_releases(monkeypatch):
+    from app.camera_direction import kling_scene_motion_prompt, select_camera_move
+    from app.handlers.handlers_media_core import _image_end_scene_prompt
+
+    final_text = 'Show "Try again tomorrow" in the laptop answer field.'
+    camera_cue = "Наезд заканчивается на экране ноутбука."
+    final_pose = "В крупном плане экран виден прямо, рука уже убрана с клавиатуры."
+    requests = []
+
+    def generate(prompt, **kwargs):
+        requests.append(prompt)
+        if len(requests) == 1:
+            return json.dumps({'scenes': [{
+                'visual': 'Вася печатает ответ на ноутбуке.', 'characters': ['vasily'],
+                'writes_visible_text': True, 'cut_to_next': final_pose,
+                'camera_design': {'planned_move': 'dolly_in', 'camera_motion': camera_cue},
+                'story_approved_lettering': {'end': final_text},
+            }]})
+        return json.dumps({'prompts': [{'end_frame_prompt_ru': 'пусто'}]})
+
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', generate)
+    plan = story_generation.generate_story_scene_plan(
+        source_story='Вася печатает ответ.', voiceover_text='Вася записывает решение.', duration_sec=4,
+        alignment={}, project_slug='discipline', discipline_mode=discipline_modes.REFRAME,
+        project_characters=[{'id': 'vasily', 'description': 'Вася'}, {'id': 'knopka', 'description': 'Кнопка'}],
+    )
+    assert 'По умолчанию надписи на английском' in requests[0]
+    assert 'writes_visible_text' in requests[0]
+    overview = story_generation.format_story_visual_overview(plan['json_plan'])
+    assert final_text in overview and final_pose in overview
+
+    scene = story_generation.generate_story_production(plan['json_plan'])['json_plan'][0]
+    assert scene['end_frame_requested']
+    assert 'Try again tomorrow' not in scene['start_frame_prompt']
+    assert 'в той же локации и ракурсе' not in scene['end_frame_prompt']
+    effective_end = _image_end_scene_prompt(scene)
+    assert final_pose in effective_end and final_text in effective_end
+    assert camera_cue in effective_end and 'Плавный наезд' in effective_end
+    assert effective_end.count('Камера в конечном кадре.') == 1
+    for language in ('ru', 'en'):
+        video = kling_scene_motion_prompt(scene, language, scene['video_prompt'])
+        assert 'Kling 3.0 Keyframes' in video
+        assert 'At the end of the clip: ' + final_text in video
+        assert video.count('Exact visible lettering:') == 1
+
+    select_camera_move(scene, 'static')
+    new_end = _image_end_scene_prompt(scene)
+    assert 'Неподвижная камера' in new_end
+    assert 'Плавный наезд' not in new_end and camera_cue not in new_end
+    assert new_end.count('Камера в конечном кадре.') == 1
+
+
+def test_discipline_writing_plan_requires_the_exact_finished_inscription(monkeypatch):
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', lambda *args, **kwargs: json.dumps({
+        'scenes': [{'visual': 'Вася пишет на бумаге.', 'characters': ['vasily'],
+                    'writes_visible_text': True, 'story_approved_lettering': {'end': 'Show the answer.'}}],
+    }))
+
+    with pytest.raises(ValueError, match='Сцена 1.*точный текст'):
+        story_generation.generate_story_scene_plan(
+            source_story='Вася пишет на бумаге.', voiceover_text='Вася записывает решение.', duration_sec=4,
+            alignment={}, project_slug='discipline', discipline_mode=discipline_modes.REFRAME,
+            project_characters=[{'id': 'vasily', 'description': 'Вася'}, {'id': 'knopka', 'description': 'Кнопка'}],
+        )
