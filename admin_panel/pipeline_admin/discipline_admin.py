@@ -3,7 +3,7 @@ from django import forms
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from app.discipline_modes import SHORT_FORMATS
+from app.discipline_modes import BOOK_IDEAS, DAY_STORY, LITERARY, SHORT_FORMATS
 from .models import DisciplineIdea, DisciplineQueueSchedule
 
 EDITABLE = {"pending", "skipped", "paused", "ready", "offered", "deferred"}
@@ -21,6 +21,9 @@ class IdeaForm(forms.ModelForm):
         return sources
     def clean(self):
         cleaned = super().clean()
+        mode = cleaned.get('mode')
+        if mode and mode not in {BOOK_IDEAS, DAY_STORY, LITERARY} and not cleaned.get('script'):
+            self.add_error('script', 'Добавьте текст озвучки.')
         if not self.instance._state.adding:
             row = DisciplineIdea.objects.select_for_update().get(pk=self.instance.pk)
             if row.status not in EDITABLE or row.run_id:

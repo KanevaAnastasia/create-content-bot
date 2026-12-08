@@ -367,6 +367,62 @@ def test_scheduled_idea_requests_english_before_media_generation(db):
     assert session['target_languages'] == ['ru']
 
 
+def test_book_idea_creates_only_a_text_draft_when_selected(db, monkeypatch):
+    from app import story_generation
+
+    idea = add(db, status='offered')
+    with db() as session:
+        row = session.get(DisciplineIdea, idea)
+        row.mode = 'book_ideas'
+        row.series = 'Главные идеи книги за минуту'
+        row.title = 'Атомные привычки'
+        row.script = ''
+        row.direction = 'Показать сигналы привычек и четыре закона.'
+        session.commit()
+        assert 'Черновик идеи' in q.card_messages(row)[0]
+        assert '\nТекст озвучки\n' not in q.card_messages(row)[0]
+
+    def generate(source, *, discipline_mode):
+        assert 'Атомные привычки' in source
+        assert 'Показать сигналы привычек' in source
+        assert discipline_mode == 'book_ideas'
+        return {'title': 'Привычки в действии', 'voiceover_text': 'Вася кладёт книгу рядом с чашкой.'}
+
+    monkeypatch.setattr(story_generation, 'generate_story_voiceover', generate)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(q.callback(click('a', idea), SimpleNamespace(bot=bot)))
+    session = state.SESSIONS[123]
+    assert session['state'] == 'waiting_story_script_approval'
+    assert session['story_visual_style'] == 'light_book_2d'
+    assert session['series_title_by_lang']['ru'] == 'Главные идеи книги за минуту'
+    assert session['story_voiceover_text'] == 'Вася кладёт книгу рядом с чашкой.'
+    assert session['story_voiceover_versions']
+    assert 'generation_run_id' not in session
+
+
+def test_failed_book_draft_keeps_the_offer_available(db, monkeypatch):
+    from app import story_generation
+
+    idea = add(db, status='offered')
+    with db() as session:
+        row = session.get(DisciplineIdea, idea)
+        row.mode = 'literary_story'
+        row.script = ''
+        session.commit()
+    state.SESSIONS[123] = {'state': q.STATE, q.KEY: str(idea)}
+
+    def generate(*args, **kwargs):
+        raise ValueError('Draft unavailable')
+
+    monkeypatch.setattr(story_generation, 'generate_story_voiceover', generate)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(q.callback(click('a', idea), SimpleNamespace(bot=bot)))
+    assert state.SESSIONS[123]['state'] == q.STATE
+    assert bot.send_message.await_args.kwargs['reply_markup'] == q.markup(str(idea))
+    with db() as session:
+        assert session.get(DisciplineIdea, idea).status == 'offered'
+
+
 def test_review_plan_is_visible_but_never_added_to_approved_voice(db):
     idea=add(db,review_plan='Проверить удержание через72часа.')
     with db() as s:

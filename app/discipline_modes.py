@@ -13,11 +13,12 @@ EXPERIMENT = 'small_experiment'
 TWO_LIVES = 'two_lives'
 ARCHIVE = 'lives_archive'
 LITERARY = 'literary_story'
+BOOK_IDEAS = 'book_ideas'
 STORY_CAST_MODES = {ARCHIVE, LITERARY}
 BOSS = 'inner_boss'
 DAY_STORY = 'day_story'
 LEARNING = 'learning_lab'
-FLEXIBLE_SHOT_MODES = {*STORY_CAST_MODES, BOSS, DAY_STORY}
+FLEXIBLE_SHOT_MODES = {*STORY_CAST_MODES, BOSS, DAY_STORY, BOOK_IDEAS}
 SELECTABLE_STYLE_MODES = {ARCHIVE, DAY_STORY, LEARNING}
 BOSS_VOICE_ID = 'vfaqCOvlrKi4Zp7C2IAm'
 MALE_VOICE_ID = '6Pm064JKx8KhPSIAdbHd'
@@ -152,6 +153,20 @@ SHORT_FORMATS[LITERARY] = ShortFormat(
     'Animate like a hand-painted 2D book illustration: subtle layered parallax, restrained cloth motion, '
     'a readable gesture and a reaction. Use only the approved camera direction. Preserve brush texture, '
     'silhouette, character proportions and architecture. Keep the gaze and screen axis for the next cut.',
+)
+SHORT_FORMATS[BOOK_IDEAS] = ShortFormat(
+    'Главные идеи книги за минуту', 'light_book_2d',
+    'Короткий разбор одной книги. За каждой ключевой идеей закреплён отдельный кадр.',
+    'Назови книгу и автора. Начни с понятной ситуации, в которой идеи книги пригодятся. '
+    'Объясни каждую ключевую идею из проверенного материала своими словами, по одной мысли на абзац. '
+    'Свяжи мысли одним примером. Не заменяй идеи книги общими советами и не приписывай автору новых утверждений.',
+    'Используй утверждённого Васю. Для каждой ключевой идеи запланируй самостоятельный кадр с одним '
+    'действием или простой наглядной схемой. Один пример может продолжаться через несколько кадров. '
+    'У каждой мысли свой зрительный акцент. Слова и титры добавляются при монтаже.',
+    'Светлая версия геометрической 2D-рисовки «Внутреннего босса». Вася по утверждённому референсу, '
+    'крупные читаемые силуэты, голубые и кремовые плоскости, простые формы и минимум деталей.',
+    'Light geometric 2D animation. Keep Vasya on model. Give the current book idea one clear action '
+    'or visual diagram, with no additional visual distractions.',
 )
 SHORT_FORMATS[LEARNING] = ShortFormat(
     'Учимся учиться', '',

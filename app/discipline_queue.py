@@ -10,6 +10,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from .db import SessionLocal
 from .models import DisciplineIdea, DisciplineQueueSchedule, GenerationArtifact
 from .advertising_queue import aware, chat_lock, owner_chat_id, session_is_busy
+from .discipline_modes import BOOK_IDEAS, LITERARY
 from . import empty_chair
 
 logger = logging.getLogger('bot.discipline_queue')
@@ -93,6 +94,10 @@ def claim_due(now=None, *, force=False):
         return str(row.id) if row else None
 
 
+def _needs_text_draft(row):
+    return row.mode in {BOOK_IDEAS, LITERARY} and not row.script.strip()
+
+
 def card_messages(row):
     from .discipline_modes import DAY_STORY, LABELS
     from .day_story_silent import END_TITLE
@@ -100,6 +105,8 @@ def card_messages(row):
     narration_block = (f'Звук и титр\nБез озвучки и субтитров. Звуки действий по сценам, музыка по выбору. '
                        f'В финале титр «{END_TITLE}». Его оформление согласуем после клипов.'
                        if row.mode == DAY_STORY and not row.script.strip() else f'Текст озвучки\n{row.script}')
+    if _needs_text_draft(row):
+        narration_block = 'Черновик идеи. Текст озвучки подготовим после выбора карточки.'
     blocks = [
         f'Дисциплина · {row.series} · {row.episode}\n{row.title}\n\n'
         f'Знакомая проблема\n{row.problem}\n\nПервые секунды\n{row.hook}\n\n'
@@ -353,13 +360,18 @@ def build_story_session(row, *, english=True):
         session = {KEY: str(row.id), 'story_title': row.title}
         empty_chair.initialize(session, row.script)
         return session
-    from .discipline_modes import ARCHIVE, BOSS, DAY_STORY, LEARNING, LITERARY, MODE_KEY, SHORT_FORMATS
+    from .discipline_modes import ARCHIVE, BOSS, DAY_STORY, LEARNING, MODE_KEY, SHORT_FORMATS
     from .directorial_notes import remember_notes
     from .handlers.handlers_state_start import STATE_WAITING_STORY_SCRIPT_APPROVAL
     creative_headings = ('Ведущий приём внимания\n', 'Операторское решение\n', 'Анимационное решение\n')
     creative = '\n\n'.join(block for block in (row.review_plan or '').split('\n\n')
                            if block.startswith(creative_headings))
     source = row.script + '\n(' + row.direction + ('\n' + creative if creative else '') + ')'
+    if _needs_text_draft(row):
+        source = f'{row.title}\n{row.problem}\n{row.hook}\n{row.direction}\n{row.payoff}'
+        notes = [str(item.get('note', '')).strip() for item in (row.sources or []) if isinstance(item, dict)]
+        if any(notes):
+            source += '\nИсточники и заметки\n' + '\n'.join(filter(None, notes))
     session = {
         KEY: str(row.id), 'selected_project_key': 'discipline',
         'generation_mode': 'story', MODE_KEY: row.mode, 'discipline_intro_enabled': False,
@@ -387,6 +399,8 @@ def build_story_session(row, *, english=True):
     if row.mode == LITERARY:
         session['series_title_by_lang'] = {'ru': row.series, 'en': 'How the Character Acted'}
         session['series_counter_by_lang'] = {'ru': f'История {row.episode}', 'en': f'Story {row.episode}'}
+    if row.mode == BOOK_IDEAS:
+        session['series_title_by_lang'] = {'ru': row.series, 'en': 'Key Book Ideas in a Minute'}
     series = getattr(row, 'content_series', None)
     if series is not None:
         session['discipline_content_series_id'] = str(series.id)
@@ -492,6 +506,30 @@ async def callback(update, context):
                     await context.bot.send_message(chat_id, 'Выберите, как продолжить.', reply_markup=markup(str(idea_id), paused=True))
                     return
                 story = build_story_session(row)
+                if _needs_text_draft(row):
+                    from .story_generation import archive_story_voiceover_version, generate_story_voiceover
+
+                    # Preserve the offer through a failed provider call. Avoid holding DB locks while drafting.
+                    source, mode = story['story_source_text'], row.mode
+                    db.rollback()
+                    try:
+                        draft = await asyncio.to_thread(generate_story_voiceover, source, discipline_mode=mode)
+                    except Exception:
+                        logger.exception('discipline_queue.text_draft_failed idea=%s', idea_id)
+                        await context.bot.send_message(chat_id, 'Не удалось подготовить текст. Можно повторить с этой карточки.',
+                                                       reply_markup=markup(str(idea_id), paused=action == 'r'))
+                        return
+                    schedule = db.get(DisciplineQueueSchedule, 1, with_for_update=True)
+                    row = db.get(DisciplineIdea, idea_id, with_for_update=True)
+                    if not schedule or not row or row.status not in {'ready', 'offered', 'paused', 'deferred'}:
+                        await context.bot.send_message(chat_id, 'Карточка изменилась. Откройте текущую очередь.')
+                        return
+                    story = build_story_session(row)
+                    if not _needs_text_draft(row) or row.mode != mode or story['story_source_text'] != source:
+                        await context.bot.send_message(chat_id, 'Карточка изменилась. Откройте текущую очередь.')
+                        return
+                    archive_story_voiceover_version(story, draft, stage='initial')
+                    story['story_voiceover_text'] = draft['voiceover_text']
                 _persist(chat_id, story)
                 row.status = 'in_progress'
                 db.commit()

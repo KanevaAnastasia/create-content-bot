@@ -26,7 +26,7 @@ from .camera_direction import (
 from .day_story_silent import SILENT_KEY
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
 from .discipline_modes import (
-    ARCHIVE, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LEARNING, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
+    ARCHIVE, BOOK_IDEAS, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LEARNING, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
     SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
     script_direction, visual_direction,
 )
@@ -368,6 +368,11 @@ STORY_VISUAL_STYLES[SHORT_FORMATS[LITERARY].style_key] = {
     "prompt": SHORT_FORMATS[LITERARY].frame,
     "reference_path": "",
 }
+STORY_VISUAL_STYLES[SHORT_FORMATS[BOOK_IDEAS].style_key] = {
+    "label": "Светлая геометрическая 2D",
+    "prompt": SHORT_FORMATS[BOOK_IDEAS].frame,
+    "reference_path": "",
+}
 
 
 def normalize_story_visual_style(value: Any) -> str:
@@ -524,7 +529,7 @@ def generate_story_voiceover(
         "Целевая длительность ролика около 90 секунд. Оставь место для пауз и действий. "
         if discipline_mode == BOSS else
         "Целевая длительность около минуты, 105–135 русских слов. "
-        if discipline_mode == LITERARY else
+        if discipline_mode in {LITERARY, BOOK_IDEAS} else
         "Целевая длительность 18–28 секунд спокойной речи, ориентир 38–60 русских слов. "
         if discipline_mode in SHORT_FORMATS and discipline_mode != ARCHIVE else
         "Озвучка должна занимать от 45 до 110 секунд естественной спокойной речи и точно укладываться в две минуты. "

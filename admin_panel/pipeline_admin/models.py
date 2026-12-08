@@ -576,7 +576,7 @@ class DisciplineIdea(models.Model):
     series = models.TextField("Серия", default="", blank=True)
     content_series = models.ForeignKey(ContentSeries, verbose_name="Настройки серии и голоса", null=True, blank=True, on_delete=models.SET_NULL, db_column="content_series_id", related_name="discipline_ideas")
     episode = models.PositiveIntegerField("Выпуск", default=0)
-    script = models.TextField("Текст озвучки")
+    script = models.TextField("Текст озвучки", blank=True)
     direction = models.TextField("Сценарий видеоряда")
     review_plan = models.TextField("Приёмы, источники и план проверки", default="", blank=True)
     problem = models.TextField("Проблема зрителя")

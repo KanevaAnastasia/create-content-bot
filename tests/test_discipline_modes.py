@@ -75,7 +75,7 @@ def test_short_format_selects_its_illustration_and_script(monkeypatch, mode):
         return '{"title":"Книга","voiceover_text":"Вася открыл книгу."}'
     monkeypatch.setattr(story_generation, 'gemini_generate_sync', writer)
     story_generation.generate_story_voiceover('Книга', discipline_mode=mode)
-    expected_duration = {modes.BOSS: '90 секунд', modes.LITERARY: 'около минуты'}
+    expected_duration = {modes.BOSS: '90 секунд', modes.LITERARY: 'около минуты', modes.BOOK_IDEAS: 'около минуты'}
     assert expected_duration.get(mode, '18–28') in prompts[0]
     assert '45 до 110' not in prompts[0]
     assert modes.SHORT_FORMATS[mode].script in prompts[0]
