@@ -115,7 +115,7 @@ MOTION_CAMERA_GUIDANCE = (
 def normalize_camera_design(value):
     if not isinstance(value, dict):
         return {}
-    fields = ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en', 'static_reason')
+    fields = ('framing', 'camera_motion', 'foreground_motion', 'camera_prompt_en', 'static_reason', 'end_framing')
     design = {
         key: value[key].strip()[:500]
         for key in fields if isinstance(value.get(key), str) and value[key].strip()
@@ -130,6 +130,7 @@ CAMERA_MOTION_LABELS = (('camera_motion', 'Approved camera movement'), ('foregro
 CAMERA_MOVE_LABEL = CAMERA_MOTION_LABELS[0][1]
 VIDEO_ACTION_TIMING_LABEL = 'Action timing'
 VIDEO_VISUAL_PRIORITY_LABEL = 'Acting and attention'
+VIDEO_CAMERA_ENDPOINT_LABEL = 'Camera endpoint'
 _LANG_PREFIX = re.compile(r'^lang\s*[:=]\s*[a-z]{2,8}(?=\s|$)', re.IGNORECASE)
 
 
@@ -140,6 +141,31 @@ def selected_camera_move(scene: dict) -> CameraMove | None:
 def effective_camera_move(scene: dict) -> CameraMove | None:
     design = scene_camera_design(scene)
     return CAMERA_MOVES.get(design.get("selected_move") or design.get("planned_move"))
+
+
+def story_camera_endpoint(scene: dict) -> str:
+    if scene.get("project_slug") != "discipline" or not is_story_generation(scene):
+        return ""
+    design = scene_camera_design(scene)
+    if (design.get("selected_move") or design.get("planned_move")) in {"static", "stationary_handheld"}:
+        return ""
+    return " ".join(design.get("end_framing", "").split())
+
+
+def story_camera_reveal_allowed(scene: dict) -> bool:
+    return bool(selected_camera_move(scene) or scene.get("story_camera_reveal_requested") or story_camera_endpoint(scene))
+
+
+def append_story_camera_endpoint(scene: dict, prompt: str) -> str:
+    endpoint = story_camera_endpoint(scene)
+    if not endpoint or not prompt:
+        return prompt
+    label = f"{VIDEO_CAMERA_ENDPOINT_LABEL}:"
+    body = "\n".join(line for line in prompt.splitlines() if not line.startswith(label)).rstrip()
+    return (
+        f"{body}\n{label} {endpoint.rstrip('.')}. "
+        "Match the ending keyframe and reveal only its planned subject and setting."
+    )
 
 
 def select_camera_move(scene: dict, key: str) -> CameraMove:
@@ -227,6 +253,7 @@ def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provid
         from .story_visual_text import apply_scene_visual_text_policy
 
         prompt = append_story_video_priority(scene, prompt)
+        prompt = append_story_camera_endpoint(scene, prompt)
         prompt = apply_scene_visual_text_policy(prompt, scene, "video")
     if effective_camera_move(scene):
         return prefix_camera_move(scene, prompt, allow_planned=not raw)
@@ -237,7 +264,7 @@ def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provid
     design = scene_camera_design(scene)
     english = ' '.join(design.get('camera_prompt_en', '').split())
     if prompt and english and design.get('camera_motion'):
-        if scene.get('generation_mode') == 'story' and not scene.get('story_camera_reveal_requested'):
+        if scene.get('generation_mode') == 'story' and not story_camera_reveal_allowed(scene):
             from .story_generation import _safe_story_camera_direction
 
             english = _safe_story_camera_direction(english)
@@ -249,7 +276,7 @@ def kling_scene_motion_prompt(scene: dict, language: str, prompt: str, *, provid
         if tokens and tokens[0].lower() in {f'lang:{language}', f'lang={language}'}:
             return '\n'.join((tokens[0], line, *tokens[1:]))
         return '\n'.join(filter(None, (line, prompt)))
-    if scene.get('generation_mode') == 'story' and not scene.get('story_camera_reveal_requested'):
+    if scene.get('generation_mode') == 'story' and not story_camera_reveal_allowed(scene):
         design = scene_camera_design(scene)
         if motion := design.get('camera_motion'):
             from .story_generation import _safe_story_camera_direction
@@ -360,6 +387,8 @@ def format_end_frame_purpose(scene: dict, *, has_next_scene: bool = True) -> str
     if match:
         kind, pose = match
         return f"Зачем нужен конечный кадр. {MATCH_CUT_LABELS[kind]}. {shorten(pose, width=220, placeholder='…')}"
+    if endpoint := story_camera_endpoint(scene):
+        return f"Конечный ракурс камеры. {shorten(endpoint, width=220, placeholder='…')}"
     from .story_visual_text import scene_approved_lettering
 
     if scene_approved_lettering(scene).get("end"):
@@ -405,7 +434,9 @@ def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
         prompt = f"{prompt}\n\nКонечная позиция в текущей сцене. {pose}"
     from .story_visual_text import scene_approved_lettering
 
-    if not scene_approved_lettering(scene).get("end"):
+    endpoint = story_camera_endpoint(scene)
+    has_lettering = bool(scene_approved_lettering(scene).get("end"))
+    if not endpoint and not has_lettering:
         return prompt
     camera_label = "Камера в конечном кадре."
     prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith(camera_label)).rstrip()
@@ -416,7 +447,7 @@ def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
     camera = " ".join(
         part.rstrip(".") + "." for part in (
             camera_label, "Покажи неподвижную композицию в точке остановки камеры.",
-            "Надпись целиком видна и читаема.", movement, cue,
+            "Надпись целиком видна и читаема." if has_lettering else "", movement, cue, endpoint,
         ) if part
     )
     return f"{prompt}\n\n{camera}"

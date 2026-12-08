@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from app.project_modes import project_mode_rows
 from app import reference_generation as reference
 
@@ -220,6 +222,38 @@ def test_reference_video_prompt_resolves_camera_preset_from_catalogue(monkeypatc
 
     result = reference.generate_reference_video_prompt(b"approved-frame")
     assert result == f"Approved camera movement: {CAMERA_MOVES['dolly_in'].command}\nAt 1s: the hero opens the door."
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_discipline_reference_reveal_sends_the_final_frame_for_approval(monkeypatch, automatic):
+    from app.handlers import handlers_state_media as media
+    from app.scene_media_candidates import register_image_candidate
+
+    scene = reference.build_reference_scene(source_image=b"source", image_prompt="Дверь", comment="", project_key="discipline")
+    register_image_candidate(scene, kind="start", image_bytes=b"approved-frame")
+    session = {"selected_project_key": "discipline", "generation_mode": "reference", "image_scene_index": 0,
+               "production": {"json_plan": [scene]}}
+    monkeypatch.setattr(media, "_review_titles_after_start_frame_approval", AsyncMock(return_value=False))
+    monkeypatch.setattr(media, "_send_next_scene_media_step", AsyncMock())
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    endpoint = "Средний план. Видны открытая дверь и лицо героя."
+    comment = f"Камера поднимается от руки героя.\nКонечный ракурс: {endpoint}"
+    if automatic:
+        def generate(prompt, **kwargs):
+            assert "Start the action immediately" in prompt and "Camera endpoint" in prompt
+            return f"Camera preset: crane_up\nThe hero opens the door.\nCamera endpoint: {endpoint}"
+
+        monkeypatch.setattr(reference, "gemini_generate_sync", generate)
+
+    text = reference.REFERENCE_NO_COMMENT if automatic else comment
+    asyncio.run(media.handle_reference_video_comment_state(update, None, chat_id=1, session=session, text=text))
+
+    if automatic:
+        assert "Approved camera movement:" in scene["video_prompt"] and endpoint in scene["video_prompt"]
+    else:
+        assert scene["video_prompt"] == comment
+    assert scene["end_frame_requested"] and endpoint in scene["end_frame_prompt"]
+    assert session["scene_media_substep"] == "end_prompt"
 
 
 def test_legacy_reference_video_prompt_drops_automatic_voice_and_lip_sync():

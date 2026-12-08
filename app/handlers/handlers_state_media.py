@@ -14,8 +14,8 @@ from telegram.error import NetworkError, RetryAfter, TimedOut
 from ..character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from ..camera_direction import (
     CAMERA_MOVE_LABEL, effective_camera_move, kling_scene_motion_prompt, prefix_camera_move,
-    select_camera_move, selected_camera_move,
-    stage_start_frame_prompt, strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
+    select_camera_move, stage_start_frame_prompt, story_camera_endpoint, story_camera_reveal_allowed,
+    strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
 )
 from .camera_move_picker import camera_menu_action, camera_menu_markup, show_camera_menu
 from ..day_story_silent import (
@@ -70,6 +70,7 @@ from ..reference_generation import (
     generate_reference_description,
     generate_reference_video_prompt,
     is_reference_generation,
+    reference_camera_endpoint,
     reference_music_choice,
     reference_original_audio_choice,
     render_reference_music_variant,
@@ -4863,9 +4864,7 @@ def _scene_video_prompt_for_language(scene: dict, language: str) -> str:
     value = str(mapping.get(language, "")).strip()
     if value:
         if str(scene.get("generation_mode") or "").strip().lower() == "story":
-            value = ensure_story_video_camera_safety(value, allow_reveal=bool(
-                selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
-            ))
+            value = ensure_story_video_camera_safety(value, allow_reveal=story_camera_reveal_allowed(scene))
         if not isinstance(scene.get("video_prompt_by_lang"), dict) or str(scene["video_prompt_by_lang"].get(language, "")).strip() != value:
             scene["video_prompt_by_lang"] = {**(scene.get("video_prompt_by_lang") if isinstance(scene.get("video_prompt_by_lang"), dict) else {}), language: value}
             if language == "ru" or not str(scene.get("video_prompt") or "").strip():
@@ -4873,9 +4872,7 @@ def _scene_video_prompt_for_language(scene: dict, language: str) -> str:
         return kling_scene_motion_prompt(scene, language, value)
     value = str(scene.get("video_prompt", "")).strip()
     if value and str(scene.get("generation_mode") or "").strip().lower() == "story":
-        value = ensure_story_video_camera_safety(value, allow_reveal=bool(
-            selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
-        ))
+        value = ensure_story_video_camera_safety(value, allow_reveal=story_camera_reveal_allowed(scene))
         scene["video_prompt"] = value
     return kling_scene_motion_prompt(scene, language, value)
 
@@ -6710,7 +6707,7 @@ async def _continue_scene_from_previous_video(
         return True
 
     _invalidate_scene_videos_after_frame_change(scene, _scene_target_languages(session, scene))
-    needs_end = bool(scene_approved_lettering(scene).get("end")) and _scene_needs_end_frame_step(scene)
+    needs_end = bool(story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end")) and _scene_needs_end_frame_step(scene)
     _set_end_frame_requested(scene, needs_end)
     scene.pop("end_frame_image_b64", None)
     scene["start_frame_image_b64"] = _encode_b64(frame)
@@ -6724,7 +6721,7 @@ async def _continue_scene_from_previous_video(
     session["scene_media_language_index"] = 0
     await _safe_reply_text(
         update.message,
-        ("Стартовый кадр взят из предыдущего видео. Теперь согласуем конечный кадр с надписью."
+        ("Стартовый кадр взят из предыдущего видео. Теперь согласуем конечный кадр."
          if needs_end else "Стартовый кадр взят из предыдущего видео. Переходим к апруву генерации продолжения."),
     )
     await _send_next_scene_media_step(update, session)
@@ -7719,11 +7716,12 @@ async def _review_titles_after_start_frame_approval(update: Update, session: dic
     return await _maybe_ask_title_on_first_frame(update, session)
 
 
-async def _ask_reference_video_comment(update: Update) -> None:
+async def _ask_reference_video_comment(update: Update, *, discipline: bool = False) -> None:
     await _reply_text_with_optional_markup(
         update,
         "Кадр утверждён. Пришлите отдельный комментарий для видео. Опишите движение и звук. "
-        "Если хотите, чтобы я составила промпт по кадру, нажмите «Без комментария».",
+        "Если хотите, чтобы я составила промпт по кадру, нажмите «Без комментария»."
+        + (" Если движение меняет композицию, опишите вид после остановки отдельной строкой «Конечный ракурс:»." if discipline else ""),
         reply_markup=ReplyKeyboardMarkup(
             [[REFERENCE_NO_COMMENT], [NAV_BUTTON_PREVIOUS_STEP]], resize_keyboard=True,
         ),
@@ -7739,8 +7737,9 @@ async def handle_reference_video_comment_state(
     text: str,
 ) -> None:
     comment = text.strip()
+    discipline = session.get("selected_project_key") == "discipline"
     if not comment or comment.casefold() in {"ок", "ok", "okay", "approve"}:
-        await _ask_reference_video_comment(update)
+        await _ask_reference_video_comment(update, discipline=discipline)
         return
     scenes, idx = _scene_media_context(session)
     scene = scenes[idx] if scenes and 0 <= idx < len(scenes) else None
@@ -7759,7 +7758,7 @@ async def handle_reference_video_comment_state(
                 update, context, chat_id, "generate_reference_video_prompt",
                 lambda: asyncio.to_thread(
                     generate_reference_video_prompt, frame_bytes, characters=scene.get("characters"),
-                    **({"discipline": True} if session.get("selected_project_key") == "discipline" else {}),
+                    **({"discipline": True} if discipline else {}),
                 ),
             )
             if not video_prompt:
@@ -7771,12 +7770,30 @@ async def handle_reference_video_comment_state(
             logger.exception("reference video prompt generation failed")
             await update.message.reply_text(f"Ошибка генерации промпта видео: {_user_error_message(exc)}")
             return
+    previous_endpoint = reference_camera_endpoint(str(scene.get("video_prompt") or "")) if discipline else ""
     _set_scene_video_prompt_for_language(scene, "ru", video_prompt)
     _invalidate_scene_language_video(scene, "ru")
     scene["video_prompt_current_language"] = "ru"
     session["state"] = STATE_WAITING_SCENE_MEDIA
-    session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
-    _promote_draft_repair_frame_stage_to_video(session, scene, idx)
+    endpoint = reference_camera_endpoint(video_prompt) if discipline else ""
+    if previous_endpoint and previous_endpoint != endpoint:
+        scene.pop("end_frame_image_b64", None)
+    if endpoint:
+        scene["end_frame_prompt"] = (
+            "Покажи неподвижный кадр в момент остановки камеры. "
+            "Сохрани внешность героя, предметы, место и свет по утверждённому стартовому изображению. "
+            f"{endpoint}"
+        )
+        scene[END_PROMPT_RAW_MODE_KEY] = True
+        _set_end_frame_requested(scene, True)
+        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_END
+    else:
+        if previous_endpoint:
+            scene["end_frame_prompt"] = ""
+            scene.pop(END_PROMPT_RAW_MODE_KEY, None)
+            _set_end_frame_requested(scene, False)
+        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
+        _promote_draft_repair_frame_stage_to_video(session, scene, idx)
     if not await _review_titles_after_start_frame_approval(update, session, scene):
         await _send_next_scene_media_step(update, session)
 
@@ -7834,7 +7851,7 @@ async def _scene_media_start_image_approval_step(
                 await update.message.reply_text("Не вижу утверждённый кадр для video prompt. Сначала утвердите изображение.")
                 return True
             session["state"] = STATE_WAITING_REFERENCE_VIDEO_COMMENT
-            await _ask_reference_video_comment(update)
+            await _ask_reference_video_comment(update, discipline=session.get("selected_project_key") == "discipline")
             return True
         next_substep = (
             SCENE_MEDIA_SUBSTEP_END if _scene_needs_end_frame_step(scene) else SCENE_MEDIA_SUBSTEP_VIDEO
@@ -8598,6 +8615,11 @@ async def _scene_media_video_ok(
             session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_END
             await _send_next_scene_media_step(update, session)
             return True
+    elif is_reference_generation(scene) and _scene_needs_end_frame_step(scene) and not end_bytes:
+        await _safe_reply_text(update.message, "Сначала утверди конечный кадр после движения камеры.")
+        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_END
+        await _send_next_scene_media_step(update, session)
+        return True
     aspect_ratio = _scene_aspect_ratio(scene, session)
     scene["aspect_ratio"] = aspect_ratio
     video_quality = "720" if str(session.get("generation_mode") or "").strip().lower() == "silence" else "1080"

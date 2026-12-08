@@ -14,7 +14,8 @@ from uuid import UUID, uuid4, uuid5
 from telegram import ReplyKeyboardMarkup
 
 from ..camera_direction import (
-    CAMERA_PRESET_IDS, effective_camera_move, prefix_camera_move, select_camera_move, stage_end_frame_prompt,
+    CAMERA_PRESET_IDS, append_story_camera_endpoint, effective_camera_move, prefix_camera_move, select_camera_move,
+    stage_end_frame_prompt, story_camera_endpoint,
 )
 from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import BOSS, BOSS_VOICE_ID, MALE_VOICE_ID
@@ -67,6 +68,10 @@ LETTERING_SCRIPT_RULE = (
     DISCIPLINE_VISIBLE_TEXT_RULE
     + "Физическую надпись опиши отдельной строкой «Надпись в начале:», «Надпись в клипе:» или «Надпись в конце:». "
     "Для письма или печати обязательно дай строку «Надпись в конце:» с готовым текстом и местом надписи. "
+)
+CAMERA_ENDPOINT_SCRIPT_RULE = (
+    "Если движение раскрывает новый ракурс или заметно меняет композицию, опиши последний неподвижный кадр "
+    "строкой «Конечный ракурс:». Укажи, что стало видно и где в кадре главный объект. "
 )
 STYLE_DIR = Path(__file__).resolve().parents[2] / "assets/story"
 REFERENCE = STYLE_DIR / "inner_boss_character_reference.png"
@@ -157,7 +162,8 @@ def draft_script(idea: str) -> str:
             "Внутри сцены чередуй описания действия и отдельные реплики в порядке монтажа. "
             "После описания действия пиши отдельной строкой «Движение камеры: код». "
             f"Выбери один код по смыслу из списка: {CAMERA_PRESET_IDS}. "
-            "Для неподвижного ракурса по умолчанию укажи stationary_handheld. Соблюдай стороны кадра и стык с предыдущей сценой. "
+            + CAMERA_ENDPOINT_SCRIPT_RULE
+            + "Для неподвижного ракурса по умолчанию укажи stationary_handheld. Соблюдай стороны кадра и стык с предыдущей сценой. "
             "Если перед объективом движется деталь, укажи её траекторию отдельной строкой «Движение перед камерой:». "
             "Речь оформляй только Босс: «реплика» или Герой: «реплика». Не используй имена в диалоге. "
             "Звуковые эффекты пиши отдельной строкой «Звук:». Монтажные титры пиши строками «Титр:». "
@@ -198,7 +204,7 @@ def revise_scene(scene: dict, feedback: str) -> str:
             "Примени только правку. Сохрани неизменённые реплики дословно, все действия, "
             "звуки и титры на своих местах. Оставь заголовок и длительность, если их не просят изменить. "
             "Реплики оформляй Босс: «...» и Герой: «...». "
-            + LETTERING_SCRIPT_RULE + "\n" + json.dumps(data, ensure_ascii=False)
+            + LETTERING_SCRIPT_RULE + CAMERA_ENDPOINT_SCRIPT_RULE + "\n" + json.dumps(data, ensure_ascii=False)
         ), model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
     )
     replacement = str(extract_json_object(raw).get("scene") or "").strip()
@@ -233,9 +239,9 @@ def _snapshot(session):
     session["image_scene_index"] = data["index"]
     session["scenes_plan"] = [
         {"scene": index, "text": scene["body"], "duration_sec": scene.get("video_duration") or scene["duration"],
-         "generation_mode": "story", "discipline_narrative_mode": BOSS,
+         "generation_mode": "story", "discipline_narrative_mode": BOSS, "project_slug": "discipline",
          **({'camera_design': scene['camera_design']} if scene.get('camera_design') else {}),
-         **({"project_slug": "discipline", APPROVED_LETTERING_KEY: scene[APPROVED_LETTERING_KEY]}
+         **({APPROVED_LETTERING_KEY: scene[APPROVED_LETTERING_KEY]}
             if scene.get(APPROVED_LETTERING_KEY) else {})}
         for index, scene in enumerate(data["scenes"], 1)
     ]
@@ -290,7 +296,7 @@ def _continuation_is_current(data, scene):
 
 
 def _needs_boss_frame(scene):
-    if scene_approved_lettering(scene).get("end"):
+    if story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end"):
         return True
     if scene.get("continue_previous") or scene.get("end_frame_mode") == "none":
         return False
@@ -408,7 +414,8 @@ async def _boss_image(data, scene):
         action = appearance_override or " ".join(filter(None, (opening, appearance)))
         camera = (
             "Use the camera angle and composition reached at the end of the move. "
-            if scene_approved_lettering(scene).get("end") else "Match the original camera and composition. "
+            if story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end")
+            else "Match the original camera and composition. "
         )
         prompt = (
             "Create the final frame of this shot from the opening image. " + camera
@@ -443,7 +450,8 @@ async def _revise_frame(data, scene, stage, feedback):
     from ..vertex_images import generate_image_vertex
 
     visual_stage = "end" if stage == "boss_image" else "start"
-    keep_shadow = stage == "boss_image" and (not scene_approved_lettering(scene).get("end") or frame_actions(scene)[1])
+    has_specific_end = story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end")
+    keep_shadow = stage == "boss_image" and (not has_specific_end or frame_actions(scene)[1])
     prompt = (
         FRAME_ART_DIRECTION + "\n"
         "Edit reference image 1 in place. It is the exact approved composition and drawing style for this shot. "
@@ -483,8 +491,8 @@ def _frame_setup_change(data, index, scene):
 
 
 def _set_end_frame_mode(data, index, scene, mode):
-    if mode == "none" and scene_approved_lettering(scene).get("end"):
-        raise ValueError("Для надписи в конце нужен последний кадр. Создай его или загрузи готовый.")
+    if mode == "none" and (story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end")):
+        raise ValueError("По плану нужен последний кадр. Создай его или загрузи готовый.")
     if mode == scene.get("end_frame_mode"):
         return
     scene["end_frame_mode"] = mode
@@ -778,7 +786,7 @@ def _video_prompt_for_review(scene):
 
     text = enforce_video_prompt_visual_source_rule(_video_prompt(scene, _duration(scene), *frame_actions(scene)))
     text = prefix_camera_move(scene, text, allow_planned=not scene.get("video_prompt_override"))
-    text = apply_scene_visual_text_policy(text, scene, "video")
+    text = apply_scene_visual_text_policy(append_story_camera_endpoint(scene, text), scene, "video")
     limit = _syntax_prompt_max_chars()
     if not text or len(text) > limit:
         raise ValueError(f"Пришли текст видеопромпта длиной до {limit} символов.")
@@ -825,7 +833,7 @@ async def _video(update, data, scene, *, approved_prompt=None):
     end_image = Path(scene["boss_image"]).read_bytes() if needs_end else None
     prompt = approved_prompt if approved_prompt is not None else _video_prompt(scene, duration, opening, appearance)
     prompt = prefix_camera_move(scene, prompt, allow_planned=not scene.get("video_prompt_override"))
-    prompt = apply_scene_visual_text_policy(prompt, scene, "video")
+    prompt = apply_scene_visual_text_policy(append_story_camera_endpoint(scene, prompt), scene, "video")
     raw = await _generate_video_bytes_with_high_load_retry(
         update, prompt=prompt, model="kling_3_0", duration_sec=duration,
         start_image=start_image, end_image=end_image,
@@ -924,8 +932,12 @@ def _replace_scene(data, body):
     old_lettering = scene_approved_lettering(previous)
     new_lettering = scene_approved_lettering(replacement)
     same_start_text = old_lettering.get("start") == new_lettering.get("start")
-    same_end_frame = old_lettering.get("end") == new_lettering.get("end") and (
-        not new_lettering.get("end") or effective_camera_move(replacement) == effective_camera_move(previous)
+    end_framing = story_camera_endpoint(replacement)
+    same_end_frame = (
+        old_lettering.get("end") == new_lettering.get("end")
+        and story_camera_endpoint(previous) == end_framing and (
+            not (end_framing or new_lettering.get("end")) or effective_camera_move(replacement) == effective_camera_move(previous)
+        )
     )
     same_link = replacement.get("continue_previous") == previous.get("continue_previous")
     same_end_mode = replacement.get("end_frame_mode") == previous.get("end_frame_mode")

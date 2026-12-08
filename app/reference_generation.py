@@ -169,8 +169,15 @@ def generate_reference_video_prompt(
         "Use a single movement motivated by the action. If framing should stay steady, use stationary_handheld. "
         "Use static only when an exact still composition is essential. For an expressive change in perspective, "
         "dolly_zoom keeps the hero the same size while the background moves closer. "
+        "Start the action immediately. When the shot substantially changes the scale or reveals a new view, add a final line "
+        "starting with 'Camera endpoint:' describing the exact final framing, subject and setting for a separate ending image. "
         if discipline else "Use static if motion does not help the action. "
     )
+    camera_bounds = (
+        "Limit a reveal to the subject and setting described by Camera endpoint. " if discipline else
+        "Keep any scene-specific camera timing and target inside the supplied view. "
+    )
+    camera_preset = "camera preset" if discipline else "restrained camera preset"
     prompt = (
         "Напиши один точный English production prompt for Veo from the attached approved vertical start frame. "
         "This is one continuous 8-second 9:16 shot. Preserve the exact character identities, clothing, set, props, "
@@ -179,9 +186,9 @@ def generate_reference_video_prompt(
         "Use the visible foreground, subject plane and background to retain depth. Keep the doorway edge or shoulder in view "
         "if present and preserve the subject's sightline. When supported by the image, specify timed "
         "wind movement, falling snow or a leaf crossing between lens and subject. Keep the main action readable. "
-        f"Choose one restrained camera preset from: {CAMERA_PRESET_IDS}. {camera_default}"
+        f"Choose one {camera_preset} from: {CAMERA_PRESET_IDS}. {camera_default}"
         "Return the first line as Camera preset: <code> and the rest as the final Veo prompt. "
-        "Keep any scene-specific camera timing and target inside the supplied view. The preset supplies the trajectory. "
+        f"{camera_bounds}The preset supplies the trajectory. "
         "Keep the audio to natural room ambience and action sounds. No speech, narration, captions, logos or music.\n\n"
         f"CAST: {cast}"
     )
@@ -198,6 +205,11 @@ def generate_reference_video_prompt(
     if key and separator and body.strip():
         return prefix_camera_move({"camera_design": {"planned_move": key[1]}}, body.strip())
     return result
+
+
+def reference_camera_endpoint(prompt: str) -> str:
+    match = re.search(r"(?im)^[ \t]*(?:camera endpoint|конечный ракурс)[ \t]*:[ \t]*([^\r\n]+)", prompt)
+    return match[1].strip()[:500] if match else ""
 
 
 def _clean_description(value: str) -> str:

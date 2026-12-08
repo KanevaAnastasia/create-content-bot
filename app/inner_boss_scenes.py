@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from . import inner_boss_mix
+from .camera_direction import story_camera_endpoint
 from .camera_moves import CAMERA_MOVES
 from .story_visual_text import APPROVED_LETTERING_KEY, normalize_approved_lettering
 
@@ -21,7 +22,7 @@ QUOTED = re.compile(r'«([^»]+)»|"([^"]+)"|“([^”]+)”')
 LETTERING_DIRECTIVES = {"надпись в начале": "start", "надпись в конце": "end", "надпись в клипе": "video"}
 DIRECTIVE = re.compile(
     r"(?im)^\s*(звук|титр|титр en|стиль титра|позиция титра|в кадре|склейка|последний кадр|"
-    rf"движение камеры|движение перед камерой|{'|'.join(LETTERING_DIRECTIVES)})\s*:\s*([^\n]+)"
+    rf"движение камеры|движение перед камерой|конечный ракурс|{'|'.join(LETTERING_DIRECTIVES)})\s*:\s*([^\n]+)"
 )
 CONTINUE_PREVIOUS = "Продолжить предыдущую сцену"
 CONTINUITY_DIRECTIVE = f"Склейка: {CONTINUE_PREVIOUS}"
@@ -108,6 +109,7 @@ def parse_script(text: str) -> list[dict]:
         camera_design = {
             key: labels[label][-1] for label, key in (
                 ('движение камеры', 'camera_motion'), ('движение перед камерой', 'foreground_motion'),
+                ('конечный ракурс', 'end_framing'),
             ) if labels.get(label)
         }
         if (preset := camera_design.get("camera_motion", "").casefold()) in CAMERA_MOVES:
@@ -131,10 +133,13 @@ def parse_script(text: str) -> list[dict]:
         lettering = normalize_approved_lettering(lettering_input)
         if lettering.keys() != lettering_input.keys():
             raise ValueError(f"Сцена {index + 1}. Укажите точный текст надписи в двойных кавычках и её место.")
+        scene = scenes[-1]
+        if lettering or camera_design.get("end_framing"):
+            scene.update(project_slug="discipline", generation_mode="story")
         if lettering:
-            scenes[-1].update(project_slug="discipline", generation_mode="story", **{APPROVED_LETTERING_KEY: lettering})
-            if lettering.get("end") and scenes[-1].get("end_frame_mode") != "upload":
-                scenes[-1]["end_frame_mode"] = "generate"
+            scene[APPROVED_LETTERING_KEY] = lettering
+        if (lettering.get("end") or story_camera_endpoint(scene)) and scene.get("end_frame_mode") != "upload":
+            scene["end_frame_mode"] = "generate"
     return scenes
 
 

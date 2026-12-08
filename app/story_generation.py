@@ -19,9 +19,9 @@ from typing import Any
 from . import inner_boss_mix
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL,
-    append_story_video_priority, apply_camera_design,
+    append_story_camera_endpoint, append_story_video_priority, apply_camera_design,
     effective_camera_move, format_camera_summary, format_end_frame_purpose, format_scene_priority, next_shot_match, prefix_camera_move,
-    scene_camera_design, selected_camera_move, stage_end_frame_prompt,
+    scene_camera_design, stage_end_frame_prompt, story_camera_endpoint, story_camera_reveal_allowed,
 )
 from .day_story_silent import SILENT_KEY
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
@@ -1642,7 +1642,7 @@ def _planned_story_camera(scene, index, mode, previous, *, approved=False, disci
 
     motion = design.get("camera_motion")
     if preset := design.get("planned_move"):
-        if preset == "tilt_up" and not scene.get("story_camera_reveal_requested"):
+        if preset == "tilt_up" and not (scene.get("story_camera_reveal_requested") or discipline and design.get("end_framing")):
             design["planned_move"] = "slow_zoom_in"
             design.pop("camera_motion", None)
             return design, STORY_SAFE_ZOOM_IN_DIRECTION
@@ -1967,6 +1967,12 @@ def generate_story_scene_plan(
             " Обязательное постоянное правило финальной сцены этого проекта: "
             f"{project_final_scene_rule} "
         )
+    upward_move_rule = (
+        "При раскрытии снизу вверх опиши отдельный конечный ракурс в camera_design.end_framing. "
+        if discipline_project else
+        "Никогда не используй tilt up, pan up или движение снизу вверх: они заставляют image-to-video дорисовывать область "
+        "за исходным кадром, особенно потолок. Любое такое движение заменяй оптическим приближением строго внутри границ исходного изображения. "
+    )
     camera_instruction = (
         "В непрерывной части держи декорацию, свет и палитру. Продолжай утверждённую траекторию камеры через стык, "
         "сохрани ось, положение героя и скорость движения. "
@@ -1975,8 +1981,7 @@ def generate_story_scene_plan(
         "Чередуй общий, средний, крупный и макро-планы; сохраняй один главный визуальный факт на кадр. "
         "В camera_direction назови выбранный приём на английском. Для первого clip_visual может подойти "
         f"{STORY_SAFE_ZOOM_IN_DIRECTION}, если это помогает показать завязку. "
-        "Никогда не используй tilt up, pan up или движение снизу вверх: они заставляют image-to-video дорисовывать область "
-        "за исходным кадром, особенно потолок. Любое такое движение заменяй оптическим приближением строго внутри границ исходного изображения. "
+        f"{upward_move_rule}"
         "В следующих клипах осмысленно чередуй tracking shot, горизонтальную панораму, приближение и короткую дугу. "
         "POV shot и over-the-shoulder shot задают точку зрения, у них тоже может быть движение. "
         "Не повторяй одно и то же движение камеры в соседних клипах и не выбирай приём, который противоречит действию сцены."
@@ -2785,7 +2790,8 @@ def generate_story_production(
         "Continue the approved camera path without a reset. Keep each clip unbroken and its own cast on model. "
         if continuous else
         "When a camera preset is missing, use the scene's camera_direction literally. "
-        "Never use tilt up, pan up or any bottom-to-top camera travel. Replace it with a slow optical zoom-in that remains strictly "
+        "Allow a planned reveal with camera_design.end_framing between the approved starting and ending images. "
+        "Without an approved reveal, replace tilt up, pan up or bottom-to-top camera travel with a slow optical zoom-in that remains strictly "
         "inside the existing source-image boundaries and never reveals or generates space outside the frame, especially the ceiling. "
         "Later clips may use the approved varied tracking shot, POV shot, optical zoom-in, over-the-shoulder shot, gentle orbit shot "
         "or another planned camera technique that stays within the source frame. "
@@ -2794,6 +2800,7 @@ def generate_story_production(
         camera_instruction = (
             "Respect each approved camera preset, or camera_direction if there is no preset. "
             "Keep the camera inside the source-image boundaries unless the approved move calls for a reveal. "
+            "For camera_design.end_framing, reveal only the composition in the approved ending image. "
         )
     prompt = (
         "Create production prompts for an approved narrated story timeline. Return only a JSON object with key prompts, "
@@ -2802,7 +2809,8 @@ def generate_story_production(
         "that are already visible in the opening frame. Exclude only characters whose later entrance is explicit in the action. "
         "If everyone is visible at the start, use the full list. An approved match_cut with cut_to_next and next_start_pose "
         "requires an ending still of the outgoing scene in its own location, including when only the background changes at the edit. "
-        "A later entrance or an approved end lettering instruction also requires an ending still. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
+        "A later entrance, approved end lettering, or camera_design.end_framing requires an ending still. "
+        "Use the specified end_framing as the final viewpoint and composition. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
         "Use start_frame_state as the exact frozen starting pose and prop state. If it contradicts the later action, "
         "the frozen state takes priority. Show the visible gap before sitting, touching, picking up or closing an object. "
@@ -2861,7 +2869,8 @@ def generate_story_production(
         arriving = [name for name in cast if name not in opening_cast]
         outgoing_match = index + 1 < len(safe_scenes_plan) and next_shot_match(scene) is not None
         end_lettering = scene_approved_lettering(scene).get("end")
-        end_frame_requested = bool(arriving or outgoing_match or end_lettering)
+        endpoint = story_camera_endpoint(scene)
+        end_frame_requested = bool(arriving or outgoing_match or end_lettering or endpoint)
         end_prompt = "пусто"
         if arriving:
             labels = scene.get("story_character_labels") or {}
@@ -2870,7 +2879,7 @@ def generate_story_production(
             start_prompt += f" На момент старта в кадре только: {initial_names}. Ещё не появились: {arriving_names}."
             end_prompt = str(candidate.get("end_frame_prompt_ru") or "").strip()
             if not end_prompt or end_prompt.casefold() == "пусто":
-                framing = "В конечном ракурсе" if end_lettering else "В том же ракурсе"
+                framing = "В конечном ракурсе" if end_lettering or endpoint else "В том же ракурсе"
                 end_prompt = f"{framing} после описанного появления в кадре видны: {arriving_names}. {scene.get('action') or ''}"
         if outgoing_match:
             end_prompt = (
@@ -2879,11 +2888,11 @@ def generate_story_production(
             )
             if arriving:
                 end_prompt += f" После появления в кадре видны: {arriving_names}."
-        if end_lettering and end_prompt == "пусто":
+        if (end_lettering or endpoint) and end_prompt == "пусто":
             end_prompt = str(candidate.get("end_frame_prompt_ru") or "").strip()
             if not end_prompt or end_prompt.casefold() == "пусто":
                 end_prompt = "Конечный момент действия в той же локации."
-        if end_lettering:
+        if end_lettering or endpoint:
             end_prompt = stage_end_frame_prompt(scene, end_prompt)
         reconstruction = scene.get("project_slug") == "discipline" and scene.get("time_period") == "past"
         reconstruction = reconstruction and scene.get(MODE_KEY) not in STORY_CAST_MODES
@@ -2916,9 +2925,7 @@ def generate_story_production(
                 scene.get("camera_direction"),
                 duration_sec=generation_duration,
             )
-        video_prompt = ensure_story_video_camera_safety(video_prompt, allow_reveal=bool(
-            selected_camera_move(scene) or scene.get("story_camera_reveal_requested"),
-        ))
+        video_prompt = ensure_story_video_camera_safety(video_prompt, allow_reveal=story_camera_reveal_allowed(scene))
         if end_frame_requested:
             video_prompt = video_prompt.replace("Kling 3.0 image-to-video shot", "Kling 3.0 Keyframes", 1)
             video_prompt += " Finish on the approved ending frame at the planned cut."
@@ -2928,6 +2935,7 @@ def generate_story_production(
             camera_cue = scene_camera_design(scene).get("camera_motion")
             if camera_cue:
                 video_prompt += f" Camera timing and focus: {camera_cue}"
+        video_prompt = append_story_camera_endpoint(scene, video_prompt)
         video_prompt = prefix_camera_move(scene, video_prompt)
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)
         video_prompt = apply_story_motion_timing(scene, video_prompt, duration_sec=generation_duration)

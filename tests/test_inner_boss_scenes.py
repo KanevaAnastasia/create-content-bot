@@ -78,6 +78,29 @@ def test_written_answer_uses_a_final_keyframe_and_keeps_the_exact_text(monkeypat
     assert 'At the end of the clip: On the laptop screen show "Try again tomorrow".' in sent['prompt']
 
 
+def test_inner_boss_camera_reveal_requests_a_new_final_composition(monkeypatch, tmp_path):
+    endpoint = "Средний план. Видны герой и открытая дверь."
+    scene, = parse_script(
+        "Сцена 1. Дверь · 4 секунды\nРука героя нажимает ручку, дверь открывается.\n"
+        f"Движение камеры: crane_up\nКонечный ракурс: {endpoint}"
+    )
+    opening = tmp_path / "opening.png"
+    opening.write_bytes(b"opening")
+    scene["image"] = str(opening)
+    prompts = []
+
+    def generate(prompt, **kwargs):
+        prompts.append(prompt)
+        return b"ending"
+
+    monkeypatch.setattr("app.vertex_images.generate_image_vertex", generate)
+    monkeypatch.setattr(workflow, "_target", lambda data, suffix: tmp_path / ("scene" + suffix))
+    assert workflow._needs_boss_frame(scene)
+    asyncio.run(workflow._boss_image({}, scene))
+    assert endpoint in prompts[0] and "Match the original camera" not in prompts[0]
+    assert "Camera endpoint: " + endpoint in workflow._video_prompt_for_review(scene)
+
+
 def test_scene_five_title_is_bilingual_and_hero_stays_silent():
     scene = parse_script(PILOT_SCRIPT)[4]
     assert scene["turns"] == [{"speaker": "boss", "text": "Ты просто ленивый!"}]

@@ -58,8 +58,8 @@ def test_continuity_flags_survive_database_prompt_restore():
 
 
 @pytest.mark.parametrize("path", ["manual_button", "planned", "ai_approve"])
-@pytest.mark.parametrize("has_written_result", [False, True])
-def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generation(monkeypatch, path, has_written_result):
+@pytest.mark.parametrize("ending", [None, "lettering", "camera"])
+def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generation(monkeypatch, path, ending):
     previous = {}
     source = register_video_candidate(previous, language="ru", video_bytes=b"approved-video")
     source["approved_for_production"] = True
@@ -69,12 +69,15 @@ def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generatio
         "speech_by_lang": {"ru": "Продолжаем."},
         "video_approvals_by_lang": {"ru": False},
     }
-    if has_written_result:
+    if ending:
         current.update(
             project_slug="discipline", end_frame_requested=True,
-            end_frame_prompt='На экране после печати "Try again tomorrow".',
-            story_approved_lettering={"end": 'Show "Try again tomorrow" on the screen.'},
+            end_frame_prompt="Экран крупным планом после действия.",
         )
+        if ending == "lettering":
+            current["story_approved_lettering"] = {"end": 'Show "Try again tomorrow" on the screen.'}
+        else:
+            current["camera_design"] = {"planned_move": "dolly_in", "end_framing": "Крупный план экрана."}
     if path != "manual_button":
         current[modes.MODE_KEY] = modes.FLOW
     session = {
@@ -118,8 +121,8 @@ def test_continue_previous_video_uses_exact_last_frame_and_skips_image_generatio
     assert result is True
     assert extracted_from == [b"approved-video"]
     assert sent == [True]
-    assert session["scene_media_substep"] == ("end_prompt" if has_written_result else "video_prompt")
-    assert current["end_frame_requested"] is has_written_result
+    assert session["scene_media_substep"] == ("end_prompt" if ending else "video_prompt")
+    assert current["end_frame_requested"] is bool(ending)
     assert current["continuation_source_video_candidate_id"] == source["candidate_id"]
     assert selected_image_bytes_for_video(current, kind="start") == b"final-frame"
     assert current["image_candidates"][-1]["approved_for_video"] is True

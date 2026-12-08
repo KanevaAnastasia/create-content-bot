@@ -660,6 +660,59 @@ def test_story_planner_can_return_short_camera_catalogue_keys(monkeypatch):
     ]
 
 
+def test_discipline_camera_reveal_uses_its_own_final_keyframe(monkeypatch):
+    from app.camera_moves import CAMERA_MOVES
+    from app.discipline_modes import REFRAME
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+    from app.handlers.handlers_state_media import _scene_video_prompt_for_language
+
+    opening = "Низкий крупный план картонного шва и пальцев."
+    ending = "Средний план. Видны профиль героя и целый прототип на верстаке."
+    requests = []
+
+    def generate(prompt, **kwargs):
+        requests.append(prompt)
+        if len(requests) == 1:
+            return json.dumps({"scenes": [
+                {"visual": "Герой прижимает картон к корпусу.", "characters": ["vasily"],
+                 "start_frame_state": opening, "camera_design": {
+                     "planned_move": "tilt_up", "framing": opening, "end_framing": ending,
+                 }},
+                {"visual": "Герой осматривает шов.", "characters": ["vasily"],
+                 "camera_design": {"planned_move": "stationary_handheld"}},
+            ]})
+        return '{"prompts": []}'
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", generate)
+    plan = story_generation.generate_story_scene_plan(
+        source_story="Герой прижимает картон к корпусу. Затем осматривает шов.",
+        voiceover_text="Он пробует простую деталь. Проверяет, как она села.",
+        duration_sec=8, alignment={}, project_slug="discipline", discipline_mode=REFRAME,
+        project_characters=[{"id": "vasily", "description": "Вася"}, {"id": "knopka", "description": "Кнопка"}],
+    )["json_plan"]
+    assert "camera_design.end_framing" in requests[0]
+    assert ending in story_generation.format_story_visual_overview(plan)
+    production = story_generation.generate_story_production(plan)["json_plan"]
+    shot, quiet = production[:2]
+    assert shot["camera_design"]["planned_move"] == "tilt_up"
+    assert shot["end_frame_requested"] and ending in shot["end_frame_prompt"]
+    assert not quiet["end_frame_requested"]
+    assert ending not in shot["start_frame_prompt"]
+    restored = {"generation_mode": "story"}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(shot))
+    prompt = _scene_video_prompt_for_language(restored, "ru")
+    assert CAMERA_MOVES["tilt_up"].command in prompt
+    assert "Kling 3.0 Keyframes" in prompt and ending in prompt
+    assert "strictly inside the existing source-image boundaries" not in prompt
+    from app.syntax_telethon_fallback import _prepare_prompt_for_syntax
+
+    monkeypatch.setattr("app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync",
+                        lambda prompt, *, max_len: "The hero presses the cardboard in place.")
+    endpoint = next(line for line in prompt.splitlines() if line.startswith("Camera endpoint:"))
+    compact, shortened = _prepare_prompt_for_syntax(f'{"Movement details. " * 200}\n{endpoint}', max_len=400)
+    assert shortened and endpoint in compact
+
+
 def test_story_scene_plan_keeps_location_until_a_meaningful_transition(monkeypatch):
     captured_prompt = ""
 
