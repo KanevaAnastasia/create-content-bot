@@ -286,9 +286,41 @@ def test_story_voiceover_retries_when_revision_omits_requested_ending(monkeypatc
     assert result["voiceover_text"] == corrected
     assert len(prompts) == 4
     assert all("Почему это работает?" in prompt for prompt in prompts)
-    assert all("317 экспериментов" in prompt for prompt in prompts)
+    assert all("317 экспериментов" in prompt for prompt in prompts[::2])
+    assert all("317 экспериментов" not in prompt for prompt in prompts[1::2])
     assert "Сохрани совет закрыть ответ." in prompts[0]
     assert "В финале нет вопроса и объяснения." in prompts[2]
+
+
+def test_story_voiceover_reviewer_does_not_fact_check_requested_wording(monkeypatch):
+    original = "Дайсон взялся за пылесос. Он собрал много прототипов. Работа заняла годы."
+    wording = "Он ждал, когда появится первый рабочий прототип."
+    revised = original.replace("Он собрал много прототипов.", wording)
+    source_note = "5127 прототипов до модели, готовой к производству."
+    prompts = []
+
+    def fake_gemini(prompt, **kwargs):
+        prompts.append(prompt)
+        if "Черновик:\n" not in prompt:
+            return json.dumps({"title": "Дайсон", "voiceover_text": revised}, ensure_ascii=False)
+        issues = ["Источник не уточняет, когда появился первый рабочий прототип."] if source_note in prompt else []
+        return json.dumps({"missing_changes": issues}, ensure_ascii=False)
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", fake_gemini)
+    result = story_generation.generate_story_voiceover(
+        source_note, previous_text=original, previous_title="Дайсон",
+        user_feedback=f"Во второй фразе напиши: «{wording}»",
+        source_notes=[source_note],
+    )
+
+    assert result["voiceover_text"] == revised
+    assert len(prompts) == 2
+    edit_prompt, review_prompt = prompts
+    assert "дословно" in edit_prompt
+    assert "только выполнение запрошенных правок" in review_prompt
+    assert "подтверждаются данными" not in review_prompt
+    assert '"source_story"' not in review_prompt
+    assert '"source_notes"' not in review_prompt
 
 
 def test_story_voiceover_rejects_revision_after_second_incomplete_attempt(monkeypatch):
