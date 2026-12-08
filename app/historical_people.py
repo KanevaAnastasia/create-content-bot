@@ -1,6 +1,8 @@
 """Required real identities for the editorial historical series."""
 import re
 
+HISTORICAL_VISUAL_REFERENCES_SESSION_KEY = "story_historical_visual_references"
+
 # Search forms include Russian inflections; names are stable character identities.
 PEOPLE = (
     ('Стивен Кинг', r'Стивен.{0,12}Кинг|Кэрри|Stephen King|^Кинг', r'Стивен.*Кинг|Stephen.*King'),
@@ -19,6 +21,15 @@ PEOPLE = (
 
 def required_people(source):
     return [(name, pattern) for name, search, pattern in PEOPLE if re.search(search, source, re.I)]
+
+
+def historical_visual_reference(session: dict, subject: dict) -> str:
+    """Resolve a curated image for the exact age or model in the approved plan."""
+    references = session.get(HISTORICAL_VISUAL_REFERENCES_SESSION_KEY)
+    if not isinstance(references, dict):
+        return ""
+    uri = references.get(subject.get("id"))
+    return uri if isinstance(uri, str) and uri.startswith("file:///") else ""
 
 
 def validate_story_people(source, characters, scenes):

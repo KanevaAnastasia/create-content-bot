@@ -229,6 +229,67 @@ def test_primary_story_character_generation_uses_primary_project_reference_for_s
     assert "Не копируй его лицо, вид, анатомию" in prompt
 
 
+@pytest.mark.parametrize(
+    "subject_id,expected_reference,expected_prompt,archive",
+    [
+        ("james_dyson_early", b"young-face", "Черты лица", True),
+        ("james_dyson_1993", b"later-face", "Черты лица", True),
+        ("prop_dc01", b"dc01-photo", "точную версию предмета", True),
+        ("prop_dc01", b"dc01-photo", "точную версию предмета", False),
+    ],
+)
+def test_discipline_attaches_a_source_for_the_exact_subject(
+    monkeypatch, tmp_path, subject_id, expected_reference, expected_prompt, archive,
+):
+    from app.handlers import handlers_state_scene as handler
+    from app.session_store import _chat_session_cache_payload
+
+    young = tmp_path / "young.jpg"
+    later = tmp_path / "later.jpg"
+    dc01 = tmp_path / "DC01 archive.jpg"
+    young.write_bytes(b"young-face")
+    later.write_bytes(b"later-face")
+    dc01.write_bytes(b"dc01-photo")
+    characters = [
+        {"id": "james_dyson_early", "display_name": "Джеймс Дайсон", "age_stage": "adult"},
+        {"id": "james_dyson_1993", "display_name": "Джеймс Дайсон", "age_stage": "adult"},
+        {"id": "prop_dc01", "display_name": "Dyson DC01", "entity_type": "prop"},
+    ]
+    session = {
+        "selected_project_key": "discipline",
+        "discipline_narrative_mode": "lives_archive" if archive else None,
+        "story_visual_style": "warm_storybook_3d",
+        "story_character_bible": characters,
+        "story_voiceover_text": "История про Джеймса Дайсона.",
+        "scenes_plan": [{"characters": ["james_dyson_early", "james_dyson_1993"], "story_prop_ids": ["prop_dc01"]}],
+        "story_historical_visual_references": {
+            "james_dyson_early": young.as_uri(),
+            "james_dyson_1993": later.as_uri(),
+            "prop_dc01": dc01.as_uri(),
+        },
+    }
+    captured = {}
+
+    def generate(prompt, **kwargs):
+        captured.update(prompt=prompt, **kwargs)
+        return b"mock-reference"
+
+    monkeypatch.setattr(handler, "generate_image_vertex", generate)
+    monkeypatch.setattr(handler, "_store_story_character_image", lambda *args: str(tmp_path / "output.png"))
+    monkeypatch.setattr(handler, "_send_saved_story_reference", AsyncMock(return_value=True))
+    monkeypatch.setattr(handler, "reply_text_without_keyboard", AsyncMock())
+    monkeypatch.setattr(handler, "SESSIONS", {})
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+
+    index = next(i for i, subject in enumerate(characters) if subject["id"] == subject_id)
+    assert asyncio.run(handler._generate_story_character_reference(update, chat_id=1, session=session, index=index))
+    assert captured["reference_images"][-1] == expected_reference
+    assert expected_prompt in captured["prompt"]
+    cache = _chat_session_cache_payload(session)
+    assert cache["story_historical_visual_references"] == session["story_historical_visual_references"]
+    assert not session["story_character_references"][subject_id]["approved"]
+
+
 def test_story_character_approval_is_invalid_after_style_change(tmp_path):
     reference = tmp_path / "tourist.png"
     reference.write_bytes(b"old-style")

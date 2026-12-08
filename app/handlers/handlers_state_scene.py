@@ -6,6 +6,7 @@ import tempfile
 import contextlib
 import uuid
 from pathlib import Path
+from urllib.parse import unquote
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -2265,6 +2266,8 @@ async def _generate_story_character_reference(
 ) -> bool:
     from ..storybook_visual_styles import STORYBOOK_STYLES
 
+    from ..historical_people import historical_visual_reference
+
     if session.get("discipline_narrative_mode") == "lives_archive":
         from ..story_generation import validate_historical_cast
         validate_historical_cast(session.get(STORY_CHARACTER_BIBLE_SESSION_KEY) or [])
@@ -2292,13 +2295,17 @@ async def _generate_story_character_reference(
     # A same-person age reference preserves identity. In the «Основной» mode,
     # one project-primary reference is also attached strictly for material and
     # rendering language; the prompt explicitly forbids copying its identity.
-    asset_uri = str(character.get("asset_uri") or "")
-    asset_path = Path(asset_uri[7:] if asset_uri.startswith("file://") else asset_uri)
-    if character.get("entity_type") != "prop" and asset_uri and not asset_path.is_file():
-        await update.message.reply_text("Исходный референс персонажа не найден. Восстановите файл персонажа проекта; генерация без его лица остановлена.")
+    source_reference = historical_visual_reference(session, character)
+    is_prop = character.get("entity_type") == "prop"
+    asset_uri = source_reference or ("" if is_prop else str(character.get("asset_uri") or ""))
+    asset_path = Path(unquote(source_reference[7:]) if source_reference else (
+        asset_uri[7:] if asset_uri.startswith("file://") else asset_uri
+    ))
+    if asset_uri and not asset_path.is_file():
+        await update.message.reply_text(f"Исходный референс «{label}» не найден. Восстановите файл, чтобы продолжить.")
         return True
     identity_refs = []
-    if character.get("entity_type") != "prop" and asset_uri:
+    if asset_uri:
         try:
             identity = asset_path.read_bytes()
             if not identity:
@@ -2313,7 +2320,7 @@ async def _generate_story_character_reference(
     style_key = normalize_story_visual_style(session.get(STORY_VISUAL_STYLE_SESSION_KEY))
     style_sample = STORYBOOK_STYLES.get(style_key)
     identity_direction = ''
-    if identity_refs:
+    if identity_refs and not source_reference:
         identity_direction = (
             ' Первый приложенный референс задаёт личность исполнителя: сохрани узнаваемые индивидуальные черты. '
             'Пропорции головы, глаз и тела, степень карикатурности и материал полностью возьми из выбранной стилистики. '
@@ -2333,13 +2340,29 @@ async def _generate_story_character_reference(
                     ' Первое изображение задаёт стилистику, пропорции, фактуру и свет нового образа. '
                     'Покажи только заданного персонажа или предмет в этой визуальной манере. '
                 )
-                if identity_refs:
+                if identity_refs and not source_reference:
                     identity_direction += (
                         'Второе изображение подсказывает узнаваемые черты: причёску, характерные брови и цвет одежды '
                         'или вид, форму ушей, окрас и хвост зверька. Встрой эти приметы в визуальный язык первого изображения. '
                         'Из первого изображения возьми моделировку лица или мордочки, пропорции фигуры, '
                         'характер глаз и материал. Это правило имеет приоритет над фактурой в исходном описании. '
                     )
+        if source_reference:
+            order = "Второе" if identity_direction else "Первое"
+            identity_direction += f" {order} изображение — документальный ориентир для этого образа. "
+            if is_prop:
+                identity_direction += (
+                    "Воспроизведи точную версию предмета: силуэт, конструкцию, пропорции, материал, "
+                    "цвет и расположение деталей. Если это реконструкция, следуй подтверждённым "
+                    "деталям из описания. Покажи только указанный предмет. "
+                )
+            else:
+                identity_direction += (
+                    "Черты лица возьми из источника: форму лица, линию бровей, нос, подбородок и профиль. "
+                    "Возраст, причёску и одежду передай по времени сцены. "
+                    "Поза, фон и соседние предметы источника относятся к его съёмке. "
+                )
+            identity_direction += "Выбранная стилистика задаёт технику изображения и свет. "
         image_bytes = await asyncio.to_thread(
             generate_image_vertex,
             _story_character_reference_prompt(

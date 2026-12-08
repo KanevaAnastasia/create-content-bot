@@ -2103,8 +2103,19 @@ def generate_story_scene_plan(
             "В последнем плане Вася закрывает ноутбук, последние две секунды остаются спокойными для монтажного титра.\n"
             + prompt
         )
-    lettering_instruction = DISCIPLINE_LETTERING_PLANNING if discipline_project else ""
-    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + lettering_instruction + prompt
+    discipline_instructions = ""
+    if discipline_project:
+        discipline_instructions = DISCIPLINE_LETTERING_PLANNING + (
+            "Для реального героя используй доступные архивные фотографии, портреты или кадры съёмки, "
+            "которые соответствуют возрасту в сцене. Укажи источник и видимые черты в reference_prompt. "
+            "Для реальных прототипов и ключевых вещей используй фотографии, чертежи, патенты или музейные материалы. "
+            "Уточни точную модель или стадию разработки, силуэт, конструкцию, материалы и отличия от других версий. "
+            "Если ключевой документированный предмет появляется даже один раз, добавь его в props с "
+            "is_key_story_prop=true и is_documented_prop=true. Разные ключевые версии опиши отдельными предметами. "
+            "При отсутствии изображения нужного возраста или версии назови реконструкцией соответствующий образ, "
+            "опирайся на ближайший надёжный источник и подтверждённые детали. Источники не выдумывай. "
+        )
+    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + discipline_instructions + prompt
     raw = gemini_generate_sync(
         prompt,
         model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
@@ -2519,8 +2530,13 @@ def generate_story_scene_plan(
     for prop in props:
         prop["entity_type"] = "prop"
         name = f"{prop['id']} {prop['display_name']}".replace("_", " ")
-        important = narrative_format in {*STORY_CAST_MODES, DAY_STORY} and raw_props.get(prop["id"], {}).get("is_key_story_prop") is True and not minor_prop.search(name)
-        prop["requires_reference"] = bool(important and sum(prop["id"] in scene["story_prop_ids"] for scene in normalized) >= 2)
+        planned_prop = raw_props.get(prop["id"], {})
+        documented = discipline_project and planned_prop.get("is_documented_prop") is True
+        eligible = documented or (narrative_format in {*STORY_CAST_MODES, DAY_STORY} and not minor_prop.search(name))
+        appearances = sum(prop["id"] in scene["story_prop_ids"] for scene in normalized)
+        prop["requires_reference"] = bool(
+            eligible and planned_prop.get("is_key_story_prop") is True and appearances >= (1 if documented else 2)
+        )
         prop["asset_uri"] = ""
     character_bible.extend(props)
     return {

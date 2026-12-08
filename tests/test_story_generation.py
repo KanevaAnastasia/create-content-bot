@@ -713,6 +713,40 @@ def test_discipline_camera_reveal_uses_its_own_final_keyframe(monkeypatch):
     assert shortened and endpoint in compact
 
 
+def test_discipline_plans_a_reference_for_a_real_prop_seen_once(monkeypatch):
+    captured = {}
+
+    def fake_gemini(prompt, **_kwargs):
+        captured["prompt"] = prompt
+        return json.dumps({
+            "props": [
+                {"id": "prop_dc01", "display_name": "Dyson DC01", "description": "Серый корпус, прозрачный контейнер.",
+                 "is_key_story_prop": True,
+                 "is_documented_prop": True},
+            ],
+            "scenes": [
+                {"visual": "Василий показывает серийный DC01.", "characters": ["vasily"], "props": ["prop_dc01"]},
+                {"visual": "Василий смотрит на собранную модель.", "characters": ["vasily"]},
+            ],
+        })
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", fake_gemini)
+    result = story_generation.generate_story_scene_plan(
+        source_story="В кадре серийный Dyson DC01.",
+        voiceover_text="Вышла серийная модель. Так появился результат.",
+        duration_sec=6,
+        alignment={},
+        project_characters=[{"id": "vasily", "display_name": "Василий", "description": "Герой проекта."}],
+        primary_character_id="vasily",
+        project_slug="discipline",
+    )
+
+    assert "архивные фотографии, портреты или кадры съёмки" in captured["prompt"]
+    assert "назови реконструкцией" in captured["prompt"]
+    prop = next(item for item in result["character_bible"] if item["id"] == "prop_dc01")
+    assert prop["requires_reference"]
+
+
 def test_story_scene_plan_keeps_location_until_a_meaningful_transition(monkeypatch):
     captured_prompt = ""
 

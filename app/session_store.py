@@ -16,6 +16,7 @@ from .generation_store import (
     merge_scene_prompt_payload,
     overlay_title_by_lang_for_run,
 )
+from .historical_people import HISTORICAL_VISUAL_REFERENCES_SESSION_KEY
 from .models import ChatSession, GenerationArtifact, GenerationRun, Scene
 from .scene_media_store import persist_scene_video_prompts, rebuild_production_session, rebuild_scene_db_ids_for_session
 
@@ -133,6 +134,7 @@ _CHAT_SESSION_CACHE_KEYS = {
     "day_story_music",
     "story_character_bible",
     "story_character_references",
+    HISTORICAL_VISUAL_REFERENCES_SESSION_KEY,
     "story_character_approval_index",
     "visualization_source_media",
     "visualization_transcript_segments",
