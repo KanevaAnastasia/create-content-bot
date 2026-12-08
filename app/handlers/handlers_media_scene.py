@@ -13,7 +13,7 @@ from typing import Any
 from telegram import ReplyKeyboardMarkup, Update
 
 from ..assets import ASSETS
-from ..character_catalog import character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
+from ..character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
 from ..camera_direction import (
     format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, stage_end_frame_prompt, stage_start_frame_prompt,
@@ -37,7 +37,7 @@ from ..story_visual_text import apply_scene_visual_text_policy, story_visual_tex
 from ..vertex_images import generate_image_vertex, generate_image_vertex_result, next_image_generation_model
 from ..visual_props import append_visual_prop_descriptions
 from ..grandma_scene_contract import append_episode_prop_locks
-from ..generation_modes import uses_project_cast_for_reference
+from ..generation_modes import is_story_generation, uses_project_cast_for_reference
 
 logger = logging.getLogger("bot")
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -662,7 +662,10 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         from ..discipline_modes import FLOW, MODE_KEY
         has_added_cast = bool(scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY))
         can_continue = not has_added_cast and continuation_source_for_scene(session, scenes, idx) is not None
-        step_text = _image_approval_text(scene, idx + 1, total, include_continue_previous=can_continue)
+        step_text = _image_approval_text(
+            scene, idx + 1, total, include_continue_previous=can_continue,
+            project_slug=session.get("selected_project_key"),
+        )
         if idx > 0 and scene.get(MODE_KEY) == FLOW and not has_added_cast:
             step_text = "Плавная 2D-история. «ОК» возьмёт последний кадр утверждённого предыдущего клипа.\n\n" + step_text
         await _send_scene_generation_approval(
@@ -971,15 +974,35 @@ def _fruit_only_closeup_prompt(prompt: str) -> bool:
     return explicit_without_cast or explicit_only or (closeup and talking_food and office_bit)
 
 
-def _append_reference_style_to_image_prompt(base_prompt: str, attach_style_instruction: bool) -> str:
+def _append_reference_style_to_image_prompt(
+    base_prompt: str, attach_style_instruction: bool, *, include_kitchen: bool = True,
+) -> str:
     from ..image_atmosphere import add_image_atmosphere
 
-    text = add_image_atmosphere(sanitize_character_names_and_keys(base_prompt).strip())
+    text = sanitize_character_names_and_keys(base_prompt).strip()
+    if include_kitchen:
+        text = add_image_atmosphere(text)
     if not attach_style_instruction:
         return text
     if not text:
         return _IMAGE_REFERENCE_STYLE_BLOCK.strip()
     return f"{text}\n\n{_IMAGE_REFERENCE_STYLE_BLOCK}"
+
+
+def _scene_frame_style_prompt(
+    base_prompt: str, scene: dict, attach_style_instruction: bool, *, project_slug: str | None = None,
+) -> str:
+    if is_story_generation(scene):
+        return base_prompt.strip()
+    return _append_reference_style_to_image_prompt(
+        base_prompt, attach_style_instruction,
+        include_kitchen=_uses_grandma_frame_defaults(scene, project_slug),
+    )
+
+
+def _uses_grandma_frame_defaults(scene: dict, project_slug: str | None = None) -> bool:
+    project = scene.get("project_slug") or project_slug or GRANDMA_KITCHEN_PROJECT_SLUG
+    return project in {GRANDMA_KITCHEN_PROJECT_SLUG, "grandma_cat_cooking"} and not uses_project_cast_for_reference(scene)
 
 
 def _has_advertising_cast(scene: dict) -> bool:
@@ -1006,6 +1029,7 @@ def _append_scene_identity_to_image_prompt(
     scene_model = str(scene.get("model") or "").strip().lower()
     silence_scene = scene_generation_mode == "silence" or scene_model.startswith("kling")
     story_scene = scene_generation_mode == "story"
+    grandma_defaults = not story_scene and _uses_grandma_frame_defaults(scene)
     if story_scene and scene.get("story_visual_style_key"):
         from ..story_generation import story_visual_style_config, story_style_uses_character_references_only
         if not story_style_uses_character_references_only(scene["story_visual_style_key"]):
@@ -1036,10 +1060,10 @@ def _append_scene_identity_to_image_prompt(
             char_list = ["banana", "strawberry"]
         additions = scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {}
         char_list.extend(key for key in normalized if key in additions and key not in char_list)
-    if not fruit_only_closeup and not story_scene and "grandma" not in [c.lower() for c in char_list]:
+    if not fruit_only_closeup and grandma_defaults and "grandma" not in [c.lower() for c in char_list]:
         char_list.insert(0, "grandma")
     prompt_blob = text.lower()
-    if not story_scene and not _has_advertising_cast(scene):
+    if grandma_defaults and not _has_advertising_cast(scene):
         for key in (ASSETS.get("characters") or {}):
             ch_norm = _normalize_character_key(str(key))
             if ch_norm in {_normalize_character_key(c) for c in char_list}:
@@ -1138,7 +1162,7 @@ def _append_scene_identity_to_image_prompt(
     ).strip()
     if advertising_product_lock:
         identity_lines.append(advertising_product_lock)
-    if allow_grandma_face_crop_rule and (not story_scene or "grandma" in normalized_keys):
+    if allow_grandma_face_crop_rule and (grandma_defaults or "grandma" in normalized_keys):
         identity_lines.append(
             "Если бабушка присутствует в кадре, её лицо и голова должны быть полностью внутри кадра: глаза, нос, рот, "
             "подбородок и головной убор не должны быть обрезаны верхним или боковым краем."
@@ -1149,7 +1173,7 @@ def _append_scene_identity_to_image_prompt(
             "двух белых кошек или двух черно-белых котов; если в кадре несколько котов, они должны быть разными "
             "персонажами из списка выше и с разным окрасом."
         )
-    if scene.get("single_take"):
+    if scene.get("single_take") and grandma_defaults:
         identity_lines.append(
             "Бабушка и кот максимально мультяшные: округлые стилизованные формы и выразительные лица, "
             "никакого фотореализма, реалистичной кожи и натуралистичной шерсти. "
@@ -1165,7 +1189,7 @@ def _append_scene_identity_to_image_prompt(
     # Story scenes (including Discipline) carry their own setting and props;
     # injecting the kitchen table/window locks would pull every scene back
     # into the same room and can contradict outdoor or public locations.
-    prompt = append_episode_prop_locks(combined if story_scene else append_visual_prop_descriptions(combined), scene)
+    prompt = append_episode_prop_locks(append_visual_prop_descriptions(combined), scene) if grandma_defaults else combined
     return apply_scene_visual_text_policy(prompt, scene, visual_stage)
 
 
@@ -1248,6 +1272,7 @@ def _reference_keys_for_scene(
     character_prompt_blob = f"{prompt_blob} {_scene_supplemental_prompt_blob(scene)}".strip()
     fruit_only_closeup = _fruit_only_closeup_prompt(prompt_blob)
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
+    grandma_defaults = not story_scene and _uses_grandma_frame_defaults(scene)
     if fruit_only_closeup:
         additions = scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {}
         ch_list = [
@@ -1266,11 +1291,11 @@ def _reference_keys_for_scene(
         ch_norm = _normalize_character_key(ch_key)
         if fruit_only_closeup and ch_norm not in {"banana", "strawberry"}:
             continue
-        mention = not story_scene and not _has_advertising_cast(scene) and _prompt_mentions_character(ch_norm, character_prompt_blob)
+        mention = grandma_defaults and not _has_advertising_cast(scene) and _prompt_mentions_character(ch_norm, character_prompt_blob)
         if mention and ch_norm not in ch_list:
             ch_list.append(ch_norm)
     # Базовый минимум по продуктовым требованиям.
-    if not fruit_only_closeup and not story_scene:
+    if not fruit_only_closeup and grandma_defaults:
         if "grandma" not in ch_list:
             ch_list.append("grandma")
     # Стабильный порядок: grandma, cat, потом остальные.
@@ -1310,6 +1335,7 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
     fruit_only_closeup = _fruit_only_closeup_prompt(prompt_blob)
     closeup_cast = {"banana", "strawberry", *(scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY) or {})}
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
+    grandma_defaults = not story_scene and _uses_grandma_frame_defaults(scene)
     if isinstance(refs, dict):
         for k, v in refs.items():
             if isinstance(v, str) and v.strip():
@@ -1330,7 +1356,7 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
     ch_list = [_normalize_character_key(str(c)) for c in chars] if isinstance(chars, list) else []
     if fruit_only_closeup:
         ch_list = [ch for ch in ch_list if ch in closeup_cast]
-    elif not story_scene:
+    elif grandma_defaults:
         if "grandma" not in ch_list:
             ch_list.append("grandma")
     # Персонажи, упомянутые в промптах, тоже учитываем.
@@ -1339,7 +1365,7 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
         k = _normalize_character_key(str(key))
         if fruit_only_closeup and k not in closeup_cast:
             continue
-        if not story_scene and not _has_advertising_cast(scene) and _prompt_mentions_character(k, character_prompt_blob) and k not in ch_list:
+        if grandma_defaults and not _has_advertising_cast(scene) and _prompt_mentions_character(k, character_prompt_blob) and k not in ch_list:
             ch_list.append(k)
         if k in ch_list and isinstance(cfg, dict):
             base = cfg.get("base")
@@ -1493,7 +1519,7 @@ def _end_frame_delta_instruction(scene: dict) -> str:
     chars = scene.get("characters")
     ch_list = [str(c).strip() for c in chars] if isinstance(chars, list) else []
     story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
-    if story_scene:
+    if story_scene or not _uses_grandma_frame_defaults(scene):
         return (
             "Используй стартовый кадр как референс внешности, предметов и пространства. "
             "Зафиксируй конечную позу, направление взгляда, положение предметов и ракурс по промпту. "
@@ -1528,6 +1554,7 @@ def _image_approval_text(
     total: int,
     *,
     include_continue_previous: bool = False,
+    project_slug: str | None = None,
 ) -> str:
     shot = scene.get("shot_type", "medium")
     anchors = scene.get("continuity_anchors") or []
@@ -1538,15 +1565,7 @@ def _image_approval_text(
     if raw_mode:
         prompt = str(base_prompt or "").strip()
     else:
-        story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
-        # Keep preview and generation identical. Story scenes own their
-        # setting/style, so the cooking project's default Soviet interior
-        # must not override a planned street, park, hall, library, or cafe.
-        prompt = (
-            str(base_prompt or "").strip()
-            if story_scene
-            else _append_reference_style_to_image_prompt(base_prompt, bool(ref_files))
-        )
+        prompt = _scene_frame_style_prompt(base_prompt, scene, bool(ref_files), project_slug=project_slug)
         prompt = _append_scene_identity_to_image_prompt(prompt, scene, include_location=False)
         prompt = stage_start_frame_prompt(scene, prompt)
     prompt_with_cast = append_selected_start_characters(prompt, scene)

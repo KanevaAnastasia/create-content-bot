@@ -290,6 +290,73 @@ def test_discipline_attaches_a_source_for_the_exact_subject(
     assert not session["story_character_references"][subject_id]["approved"]
 
 
+@pytest.mark.parametrize("generation_mode", ["story", "reference"])
+def test_discipline_end_image_does_not_inherit_grandma_kitchen(monkeypatch, generation_mode):
+    from app.handlers import handlers_state_media as handler
+
+    scene = {
+        "generation_mode": generation_mode,
+        "project_slug": "discipline",
+        "end_frame_requested": True,
+        "end_frame_prompt": "Крупный профиль Дайсона у верстака.",
+        "start_frame_image_b64": "c3RhcnQ=",
+        "camera_design": {
+            "planned_move": "tilt_up",
+            "camera_motion": "Начать с крупного плана пальцев.",
+            "end_framing": "Глаза Дайсона в центре, пальцы у нижнего края.",
+        },
+    }
+
+    class Captured(BaseException):
+        pass
+
+    async def capture(prompt, *, reference_images, **kwargs):
+        assert "Крупный профиль Дайсона у верстака." in prompt
+        assert "Soviet family home" not in prompt
+        assert "ПОСТОЯННАЯ ГЕОМЕТРИЯ КУХНИ" not in prompt
+        assert "Замок идентичности бабушки" not in prompt
+        assert "Новые в кадре персонажи — строго по референсам character sheets: бабушка" not in prompt
+        if generation_mode == "story":
+            assert "Глаза Дайсона в центре, пальцы у нижнего края." in prompt
+        assert "Начать с крупного плана пальцев." not in prompt
+        assert reference_images == [b"start"]
+        raise Captured
+
+    monkeypatch.setattr(handler, "_generate_scene_image_result", capture)
+    monkeypatch.setattr(handler, "_safe_reply_text", AsyncMock())
+    monkeypatch.setattr(handler, "reply_text_without_keyboard", AsyncMock())
+    monkeypatch.setattr(handler, "_send_image_reference_debug", AsyncMock())
+    with pytest.raises(Captured):
+        asyncio.run(handler._scene_media_end_ok(SimpleNamespace(message=object()), session={}, scene=scene, idx=0))
+
+
+@pytest.mark.parametrize("paired_start,expected", [("fresh-start", "end_image_approval"), ("older-start", "end_prompt")])
+def test_start_approval_reuses_only_an_end_prepared_for_that_start(monkeypatch, paired_start, expected):
+    from app.handlers import handlers_state_media as handler
+
+    scene = {
+        "end_frame_requested": True,
+        "end_frame_prompt": "Final composition",
+        "image_candidates": [
+            {"kind": "start", "candidate_id": "fresh-start", "image_b64": "c3RhcnQ="},
+            {"kind": "end", "candidate_id": "fresh-end", "image_b64": "ZW5k"},
+        ],
+        "prepared_end_frame_pair": {
+            "start": paired_start, "end": "fresh-end", "prompt": "Final composition",
+        },
+    }
+    session = {}
+    monkeypatch.setattr(handler, "_refresh_image_candidates_from_storage", lambda *args, **kwargs: False)
+    monkeypatch.setattr(handler, "_persist_image_state_best_effort", lambda candidate: None)
+    monkeypatch.setattr(handler, "_review_titles_after_start_frame_approval", AsyncMock(return_value=False))
+    monkeypatch.setattr(handler, "_send_next_scene_media_step", AsyncMock())
+
+    assert asyncio.run(handler._scene_media_start_image_approval_step(
+        SimpleNamespace(message=object()), None, chat_id=1, session=session, scene=scene, idx=0, text="ОК",
+    ))
+    assert session["scene_media_substep"] == expected
+
+
 def test_story_character_approval_is_invalid_after_style_change(tmp_path):
     reference = tmp_path / "tourist.png"
     reference.write_bytes(b"old-style")

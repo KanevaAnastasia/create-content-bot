@@ -440,14 +440,10 @@ def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
         return prompt
     camera_label = "Камера в конечном кадре."
     prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith(camera_label)).rstrip()
-    design = scene_camera_design(scene)
-    move = effective_camera_move(scene)
-    cue = "" if selected_camera_move(scene) else design.get("camera_motion")
-    movement = move.label if move else _scene_note(scene, "camera_direction", width=200)
     camera = " ".join(
         part.rstrip(".") + "." for part in (
             camera_label, "Покажи неподвижную композицию в точке остановки камеры.",
-            "Надпись целиком видна и читаема." if has_lettering else "", movement, cue, endpoint,
+            "Надпись целиком видна и читаема." if has_lettering else "", endpoint,
         ) if part
     )
     return f"{prompt}\n\n{camera}"

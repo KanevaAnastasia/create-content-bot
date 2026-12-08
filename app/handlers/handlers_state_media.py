@@ -89,6 +89,7 @@ from .handlers_media_scene import (
     SCENE_MEDIA_ADD_CHARACTER_BUTTON,
     SCENE_START_CHARACTER_ADDITIONS_KEY,
     _end_frame_review_purpose,
+    _scene_frame_style_prompt,
     append_selected_start_characters,
 )
 from .handlers_media_core import SyntaxFallbackDispatchError
@@ -124,7 +125,6 @@ from .handlers_state_deps import (
     SyntaxFallbackPendingConfirmation,
     VideoProviderChoiceRequired,
     Update,
-    _append_reference_style_to_image_prompt,
     _append_scene_identity_to_image_prompt,
     _attempt_syntax_video_fallback_batch,
     _call_with_503_retries,
@@ -7060,14 +7060,8 @@ async def _scene_media_start_ok(
     if raw_mode:
         prompt = str(base_prompt or "").strip()
     else:
-        story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
-        # In Story mode references lock character identity only.  Its historic
-        # watercolor style comes from the scene prompt, because character
-        # sheets may intentionally come from different source styles.
-        styled_base_prompt = (
-            str(base_prompt or "").strip()
-            if story_scene
-            else _append_reference_style_to_image_prompt(base_prompt, bool(scene_refs))
+        styled_base_prompt = _scene_frame_style_prompt(
+            base_prompt, scene, bool(scene_refs), project_slug=session.get("selected_project_key"),
         )
         prompt = _append_scene_identity_to_image_prompt(
             styled_base_prompt,
@@ -7569,7 +7563,7 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
     )
     silence_mode = str(session.get("generation_mode") or "").strip().lower() == "silence"
     end_full = str(end_prompt or "").strip() if raw_end_mode else _append_scene_identity_to_image_prompt(
-        _append_reference_style_to_image_prompt(end_prompt, True),
+        _scene_frame_style_prompt(end_prompt, scene, bool(end_references), project_slug=session.get("selected_project_key")),
         scene,
         include_location=False,
         allow_grandma_face_crop_rule=not silence_mode,
@@ -7856,6 +7850,17 @@ async def _scene_media_start_image_approval_step(
         next_substep = (
             SCENE_MEDIA_SUBSTEP_END if _scene_needs_end_frame_step(scene) else SCENE_MEDIA_SUBSTEP_VIDEO
         )
+        if next_substep == SCENE_MEDIA_SUBSTEP_END and selected:
+            end_candidate = resolve_scene_image_for_video(scene, kind="end")
+            pair = scene.get("prepared_end_frame_pair")
+            if (
+                isinstance(pair, dict) and end_candidate
+                and pair.get("start") == selected.get("candidate_id")
+                and pair.get("end") == end_candidate.get("candidate_id")
+                and pair.get("prompt") == scene.get("end_frame_prompt")
+                and selected_image_bytes_for_video(scene, kind="end")
+            ):
+                next_substep = SCENE_MEDIA_SUBSTEP_END_IMAGE_APPROVAL
         session["scene_media_substep"] = next_substep
         if next_substep == SCENE_MEDIA_SUBSTEP_VIDEO:
             _promote_draft_repair_frame_stage_to_video(session, scene, idx)
