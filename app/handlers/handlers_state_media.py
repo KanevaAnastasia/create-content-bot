@@ -2816,7 +2816,7 @@ async def _run_ai_video_check(
     video_bytes: bytes,
 ) -> AIApprovalResult:
     cfg = get_ai_approval_config()
-    start_bytes = _decode_b64(str(scene.get("start_frame_image_b64", "")).strip())
+    start_bytes = selected_image_bytes_for_video(scene, kind="start")
     result = await _run_ai_approval_with_limit_retry(
         update,
         session,
@@ -7527,7 +7527,7 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
         session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
         await _send_next_scene_media_step(update, session)
         return True
-    start_bytes = _decode_b64(str(scene.get("start_frame_image_b64", "")).strip())
+    start_bytes = selected_image_bytes_for_video(scene, kind="start")
     if not start_bytes:
         await update.message.reply_text("Нет стартового изображения. Сначала согласуй стартовый кадр.")
         session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_START

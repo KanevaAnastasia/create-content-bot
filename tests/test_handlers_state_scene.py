@@ -290,8 +290,11 @@ def test_discipline_attaches_a_source_for_the_exact_subject(
     assert not session["story_character_references"][subject_id]["approved"]
 
 
-@pytest.mark.parametrize("generation_mode", ["story", "reference"])
-def test_discipline_end_image_does_not_inherit_grandma_kitchen(monkeypatch, generation_mode):
+@pytest.mark.parametrize(
+    "generation_mode,storage",
+    [("story", "inline"), ("reference", "inline"), ("story", "saved"), ("story", "saved_with_stale_inline")],
+)
+def test_discipline_end_image_uses_selected_start_and_its_own_project_prompt(monkeypatch, tmp_path, generation_mode, storage):
     from app.handlers import handlers_state_media as handler
 
     scene = {
@@ -299,13 +302,22 @@ def test_discipline_end_image_does_not_inherit_grandma_kitchen(monkeypatch, gene
         "project_slug": "discipline",
         "end_frame_requested": True,
         "end_frame_prompt": "Крупный профиль Дайсона у верстака.",
-        "start_frame_image_b64": "c3RhcnQ=",
         "camera_design": {
             "planned_move": "tilt_up",
             "camera_motion": "Начать с крупного плана пальцев.",
             "end_framing": "Глаза Дайсона в центре, пальцы у нижнего края.",
         },
     }
+    if storage == "inline":
+        scene["start_frame_image_b64"] = "c3RhcnQ="
+    else:
+        start = tmp_path / "approved_start.png"
+        start.write_bytes(b"start")
+        scene["image_candidates"] = [
+            {"kind": "start", "candidate_id": "approved", "approved_for_video": True, "media_uri": start.as_uri()},
+        ]
+        if storage == "saved_with_stale_inline":
+            scene["start_frame_image_b64"] = "b2xk"
 
     class Captured(BaseException):
         pass
@@ -327,7 +339,9 @@ def test_discipline_end_image_does_not_inherit_grandma_kitchen(monkeypatch, gene
     monkeypatch.setattr(handler, "reply_text_without_keyboard", AsyncMock())
     monkeypatch.setattr(handler, "_send_image_reference_debug", AsyncMock())
     with pytest.raises(Captured):
-        asyncio.run(handler._scene_media_end_ok(SimpleNamespace(message=object()), session={}, scene=scene, idx=0))
+        asyncio.run(handler._scene_media_end_ok(
+            SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock())), session={}, scene=scene, idx=0,
+        ))
 
 
 @pytest.mark.parametrize("paired_start,expected", [("fresh-start", "end_image_approval"), ("older-start", "end_prompt")])
