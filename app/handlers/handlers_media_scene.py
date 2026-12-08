@@ -31,7 +31,7 @@ from .handlers_media_core import (
 from ..llm_utils import GEMINI_MODEL_PROFILE_EDIT, gemini_generate_sync
 from ..pipeline_llm_steps import RUSSIAN_YO_RULE
 from ..pipeline_history import record_checkpoint, restore_scene_prompt_fields_from_history
-from ..scene_media_candidates import selected_image_bytes_for_video
+from ..scene_media_candidates import resolve_scene_image_for_video, selected_image_bytes_for_video
 from ..session_store import save_session_if_possible
 from ..story_visual_text import apply_scene_visual_text_policy, story_visual_text_rules
 from ..vertex_images import generate_image_vertex, generate_image_vertex_result, next_image_generation_model
@@ -1108,6 +1108,11 @@ def _append_scene_identity_to_image_prompt(
     for key in scene.get("story_prop_ids") or []:
         description = (scene.get("story_prop_descriptions") or {}).get(key, "")
         character_lines.append(f"Основной предмет {key}: {description}. Сохранять форму, материал и цвет по утверждённому референсу.")
+    if story_scene and scene.get("story_prop_ids"):
+        character_lines.append(
+            "Изображения в листе предмета показывают разные ракурсы одного предмета. "
+            "Количество экземпляров и их положение бери из описания текущего кадра."
+        )
     if scene.get("generation_mode") == "story":
         text_rules = story_visual_text_rules(narrative_mode)
         if text_rules not in text:
@@ -1376,23 +1381,30 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
 
 
 async def story_match_reference(session: dict, scene: dict, index: int) -> bytes | None:
-    """Use the prior approved clip only for explicitly matched Story openings."""
-    if (scene.get("generation_mode") != "story" or not scene.get("opening_match_pose")
-            or scene.get("start_frame_prompt_raw_mode") or index <= 0):
+    """Use the approved endpoint for an explicit match within one location."""
+    if (
+        not is_story_generation(scene) or not scene.get("opening_match_pose")
+        or scene.get("start_frame_prompt_raw_mode") or scene.get("location_transition") or index <= 0
+    ):
         return None
     from ..scene_media_candidates import continuation_source_for_scene, video_candidate_bytes
     from ..video_frame_extraction import extract_last_video_frame
 
     scenes = (session.get("production") or {}).get("json_plan") or []
+    if index >= len(scenes) or not isinstance(previous := scenes[index - 1], dict):
+        return None
     source = continuation_source_for_scene(session, scenes, index)
-    if source is None:
-        return None
-    try:
-        video = await asyncio.to_thread(video_candidate_bytes, source[1])
-        return await asyncio.to_thread(extract_last_video_frame, video_bytes=video) if video else None
-    except (ValueError, RuntimeError, OSError, SubprocessError):
-        logger.warning("story match reference unavailable for scene %s", index + 1, exc_info=True)
-        return None
+    if source is not None:
+        try:
+            video = await asyncio.to_thread(video_candidate_bytes, source[1])
+            if video and (frame := await asyncio.to_thread(extract_last_video_frame, video_bytes=video)):
+                return frame
+        except (ValueError, RuntimeError, OSError, SubprocessError):
+            logger.warning("story match clip frame unavailable for scene %s", index + 1, exc_info=True)
+    selected_end = resolve_scene_image_for_video(previous, kind="end")
+    if selected_end and selected_end.get("approved_for_video"):
+        return await asyncio.to_thread(selected_image_bytes_for_video, previous, kind="end")
+    return None
 
 
 def _load_scene_reference_images(

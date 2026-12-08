@@ -7055,6 +7055,8 @@ async def _scene_media_start_ok(
     from .handlers_media_scene import story_match_reference
 
     match_reference = await story_match_reference(session, scene, idx)
+    if match_reference:
+        scene_refs = _dedupe_image_reference_bytes([match_reference, *scene_refs])
     raw_mode = is_reference_generation(session) or bool(scene.get(START_PROMPT_RAW_MODE_KEY))
     silence_mode = str(session.get("generation_mode") or "").strip().lower() == "silence"
     if raw_mode:
@@ -7070,13 +7072,11 @@ async def _scene_media_start_ok(
             allow_grandma_face_crop_rule=not silence_mode,
         )
     if match_reference:
-        if match_reference not in scene_refs:
-            scene_refs.append(match_reference)
-        reference_number = scene_refs.index(match_reference) + 1
         prompt += (
-            f" Изображение №{reference_number} показывает конец предыдущего утверждённого клипа. "
-            f"Совмести только указанную опору в стартовой композиции: {scene['opening_match_pose']} "
-            "Фон, свет, персонажей и предметы возьми из описания текущего кадра."
+            " Изображение №1 показывает утверждённый финал предыдущей сцены. "
+            f"Опора для этой склейки: {scene['opening_match_pose']} "
+            "Сохрани указанные предметы, их дизайн и положение. Точный ракурс, позы, "
+            "состав кадра и любые новые детали бери из описания текущего старта."
         )
     if not raw_mode:
         prompt = stage_start_frame_prompt(scene, f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
@@ -7542,7 +7542,7 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
             include_location=False,
             prompt_keys=("end_frame_prompt", "end_frame_prompt_ru", "video_prompt"),
         )
-        if isinstance(first_scene, dict)
+        if isinstance(first_scene, dict) and not is_story_generation(scene)
         else []
     )
     current_scene_refs = _load_scene_reference_images(
