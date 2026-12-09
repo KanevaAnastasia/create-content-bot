@@ -22,7 +22,7 @@ from uuid import uuid4
 from .camera_direction import (
     CAMERA_MOTION_LABELS, VIDEO_ACTION_TIMING_LABEL, VIDEO_CAMERA_ENDPOINT_LABEL, VIDEO_VISUAL_PRIORITY_LABEL,
 )
-from .story_visual_text import EXACT_LETTERING_LABEL
+from .story_visual_text import EXACT_LETTERING_LABEL, VIDEO_NO_TEXT_LABEL, apply_scene_visual_text_policy
 from .syntax_getvideo_download import fetch_mp4_bytes_from_getvideo_page
 from .syntax_image_prepare import prepare_syntax_frame_bytes
 from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, extract_json_object, gemini_generate_sync
@@ -2244,6 +2244,7 @@ def _prepare_prompt_for_syntax(prompt: str, *, max_len: int | None = None) -> tu
     motion_prefixes = tuple(f'{label}:'.casefold() for _, label in CAMERA_MOTION_LABELS)
     protected_prefixes = (*motion_prefixes, *(f'{label}:'.casefold() for label in (
         VIDEO_ACTION_TIMING_LABEL, VIDEO_CAMERA_ENDPOINT_LABEL, VIDEO_VISUAL_PRIORITY_LABEL, EXACT_LETTERING_LABEL,
+        VIDEO_NO_TEXT_LABEL,
     )))
     lead_camera = ''
     main_lines, motion_lines = [], []
@@ -2275,6 +2276,8 @@ def _prepare_prompt_for_syntax(prompt: str, *, max_len: int | None = None) -> tu
         shortened = re.sub(r"^\s*lang\s*[:=]\s*[a-z]{2,8}\b\s*", "", shortened, flags=re.IGNORECASE)
     if shortened:
         shortened = '\n'.join(filter(None, (lead_camera, shortened, motion)))
+        if VIDEO_NO_TEXT_LABEL in motion:
+            shortened = apply_scene_visual_text_policy(shortened, {"project_slug": "discipline"}, "video")
         if token:
             shortened = f"{token} {shortened}".strip()
     if not shortened or len(shortened) > limit:

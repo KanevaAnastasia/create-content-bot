@@ -19,6 +19,10 @@ LEARNING_VISUAL_TEXT_RULES = (
 APPROVED_LETTERING_KEY = "story_approved_lettering"
 WRITES_VISIBLE_TEXT_KEY = "writes_visible_text"
 EXACT_LETTERING_LABEL = "Exact visible lettering"
+VIDEO_NO_TEXT_LABEL = "On-screen text policy"
+VIDEO_NO_TEXT_RULE = (
+    f"{VIDEO_NO_TEXT_LABEL}: Keep blank surfaces blank. No added words, digits, simulated writing, captions, logos, or graphic overlays."
+)
 DISCIPLINE_VISIBLE_TEXT_RULE = (
     "По умолчанию надписи на английском и одинаковы в русской и английской версиях. "
     "Запиши точный текст в двойных кавычках и укажи, где он виден. "
@@ -27,15 +31,15 @@ DISCIPLINE_VISIBLE_TEXT_RULE = (
     "Опиши итоговый ракурс в точке остановки камеры. "
 )
 DISCIPLINE_LETTERING_PLANNING = (
-    f"Если зритель должен прочитать в самом кадре слово, надпись или число, заполни {APPROVED_LETTERING_KEY} у clip_visual. "
-    "Ключи start, end и video задают отдельно старт, отдельный конечный кадр и движение. "
+    f"Если зритель должен прочитать надпись на стартовом или конечном изображении, заполни {APPROVED_LETTERING_KEY} у clip_visual. "
+    "Для точного текста используй только ключи start и end. "
     "Для каждого нужного этапа дай короткое указание на английском. "
     + DISCIPLINE_VISIBLE_TEXT_RULE
     + f"Для письма или печати верни {WRITES_VISIBLE_TEXT_KEY}=true: в end помести законченную надпись, "
-    "в video опиши её появление во время действия, а в cut_to_next зафиксируй конечный ракурс, руку и положение надписи в кадре. "
+    "в движении опиши работу руки, а в cut_to_next зафиксируй конечный ракурс, руку и положение надписи в кадре. "
     "В start оставь только содержимое, которое уже видно до действия. "
     "Если нужен учебный пример, приведи конкретную пару и оставь перевод на английском в обеих версиях. "
-    "Если текст меняется внутри клипа, зафиксируй порядок в video. При склейке повтори то же значение во всех кадрах, где оно должно быть видно. "
+    "Указания про вывод текста, его появление и чтение исключи из описания видео и тайминга. "
     "Ключ end используй, только если нужен отдельный конечный кадр. "
     "Где надписи не нужны, оставь поле пустым. Титры и субтитры относятся к монтажу. "
     "При правке сохрани точные надписи из предыдущего плана, если пользователь не просит менять их.\n"
@@ -56,6 +60,76 @@ _UNWANTED_VISUAL_WRITING = re.compile(
     r"russian translation|text texture|неразборчив\w*\s+(?:\w+\s+){0,2}(?:букв\w*|строк\w*|фактур\w*|слов\w*))\b|"
     r"Монтаж может показать пример)[^.!?\n]*[.!?]?", re.IGNORECASE,
 )
+
+
+_VIDEO_EDITING_CUE = re.compile(
+    r"\b(?:editorial (?:text|graphics?|overlays?)|(?:the )?editor (?:adds?|replac\w+|show\w+)|"
+    r"country ranking|(?:hold|pause)[^.\n]{0,80}(?:read (?:both |the )?(?:country names|caption|text))|"
+    r"монтажн\w* (?:строк\w*|надпис\w*|текст\w*|график\w*|титр\w*)|монтаж (?:сменяет|добавляет|показывает))\b",
+    re.IGNORECASE,
+)
+_VIDEO_TEXT_REQUEST = re.compile(
+    r"\b(?:show|display|add|render|animate|reveal|read|print|overlay|draw|покаж\w*|появ\w*|"
+    r"добав\w*|вывед\w*|прочита\w*|напечат\w*)\b[^.\n]{0,75}\b"
+    r"(?:ranking|words?|lettering|captions?|subtitles?|labels?|titles?|digits?|"
+    r"титр\w*|надпис\w*|букв\w*|цифр\w*|текст\w*|рейтинг\w*)\b",
+    re.IGNORECASE,
+)
+_VIDEO_NUMBER_REQUEST = re.compile(
+    r"\b(?:displays?|shows?|overlay|draw|вывед\w*|покаж\w*)\s+(?:"
+    r"(?:the )?(?:number|year)\s+\d+|[\"“]\d+(?:[.,]\d+)?[\"”]|"
+    r"\d{1,2}:\d{2}|(?:19|20)\d{2}(?=\s+(?:above|below|on|at|over)\b|[.!?,]|$))|"
+    r"\bна (?:будильнике|экране|табло|циферблате)\s+\d{1,2}:\d{2}\b",
+    re.IGNORECASE,
+)
+_VIDEO_TEXT_PROHIBITION = re.compile(r"\b(?:no|never|avoid|without|do not|без|не)\s*$", re.IGNORECASE)
+_TIMED_SEGMENT = re.compile(r"^(\s*(?:Action timing:\s*)?\d+(?:\.\d+)?[-–]\d+(?:\.\d+)?\s*s:\s*)(.*)$", re.I)
+_VIDEO_TEXT_VALUE_CONTEXT = re.compile(r"\b(?:writes?|types?|words?|screen|caption|label|надпис\w*|пиш\w*|печат\w*)\b", re.I)
+
+
+def _discipline_video_motion(text: str, lettering: dict[str, str]) -> str:
+    body = _strip_legacy_visual_text_rules(_LETTERING_BLOCK.sub("", text))
+    body = body.replace(STORY_VISUAL_TEXT_RULES, "").replace(LEARNING_VISUAL_TEXT_RULES, "")
+    body = re.sub(rf"{VIDEO_NO_TEXT_LABEL}: [^\n]*?graphic overlays\.", "", body)
+    literals = {match.group() for instruction in lettering.values() for match in _QUOTED_LETTERING.finditer(instruction)}
+
+    def clean_clause(clause: str) -> str:
+        if _UNWANTED_VISUAL_WRITING.search(clause):
+            return ""
+        # Keep the physical action before an instruction about later editing.
+        main, *ending = re.split(r"\s+(?:while|as)\s+(?=(?:the )?editor\b)|\s+long enough to (?=read\b)", clause, maxsplit=1, flags=re.I)
+        if ending:
+            clause = main.rstrip(" ,") + "."
+        if _VIDEO_EDITING_CUE.search(clause):
+            return ""
+        request = _VIDEO_TEXT_REQUEST.search(clause) or _VIDEO_NUMBER_REQUEST.search(clause)
+        if request and not _VIDEO_TEXT_PROHIBITION.search(clause[:request.start()]):
+            return ""
+        if _VIDEO_TEXT_VALUE_CONTEXT.search(clause):
+            clause = _QUOTED_LETTERING.sub("", clause)
+        clause = re.sub(r"\s+with \d{1,2}:\d{2} on (?:the|its) (?:display|screen)\b", "", clause, flags=re.I)
+        for literal in literals:
+            clause = clause.replace(literal, "")
+        return " ".join(clause.split())
+
+    def clean_segment(segment: str) -> str:
+        timing = _TIMED_SEGMENT.match(segment)
+        text = timing[2] if timing else segment
+        clean = " ".join(filter(None, (clean_clause(part) for part in re.split(r"(?<=[.!?])\s+", text))))
+        return timing[1] + (clean or "Hold the composition.") if timing else clean
+
+    lines = []
+    for line in body.splitlines():
+        if re.match(r"^\s*(?:CHARACTERS SPEAKS|DIALOGUE|VOICEOVER)\s*:", line, re.I):
+            lines.append(line)
+            continue
+        if re.match(r"^\s*Action timing:", line, re.I):
+            line = " | ".join(clean_segment(segment.strip()) for segment in line.split("|"))
+        else:
+            line = clean_segment(line)
+        if line:
+            lines.append(line)
+    return "\n".join((*lines, VIDEO_NO_TEXT_RULE))
 
 
 def story_visual_text_rules(mode: str | None) -> str:
@@ -107,22 +181,22 @@ def scene_approved_lettering(scene: dict) -> dict[str, str]:
 
 def format_scene_lettering(scene: dict) -> str:
     lettering = scene_approved_lettering(scene)
-    return "\n".join(f"{_LETTERING_STAGES[stage]}. {instruction}" for stage, instruction in lettering.items())
+    return "\n".join(f"{_LETTERING_STAGES[stage]}. {instruction}" for stage, instruction in lettering.items() if stage != "video")
 
 
 def apply_scene_visual_text_policy(text: str, scene: dict, stage: str) -> str:
     mode = scene.get(MODE_KEY)
     if not text.strip() or (mode != LEARNING and scene.get("project_slug") != "discipline"):
         return apply_story_visual_text_policy(text, mode)
-    body = _LETTERING_BLOCK.sub("", text).strip()
     lettering = scene_approved_lettering(scene)
+    if stage == "video":
+        return _discipline_video_motion(text, lettering)
+    body = _LETTERING_BLOCK.sub("", text).strip()
     instruction = lettering.get(stage, "").rstrip(".")
-    if stage == "video" and (ending := lettering.get("end")):
-        instruction = ". ".join(filter(None, (instruction, f"At the end of the clip: {ending.rstrip('.')}")))
     if not instruction:
         return apply_story_visual_text_policy(body, mode)
     body = clean_learning_visual_text(body).replace(LEARNING_VISUAL_TEXT_RULES, "")
     body = re.sub(r"\bno (?:on[- ]screen|readable) text\b", "no added text overlays", body, flags=re.I).strip()
     body = re.sub(r"\bбез читаем(?:ого текста|ых надписей)\b", "без наложенных надписей", body, flags=re.I)
     block = f"{EXACT_LETTERING_LABEL}: {instruction}. {_LITERAL_LETTERING_RULE} {_LETTERING_END}"
-    return "\n\n".join(filter(None, (body, block) if stage == "video" else (block, body)))
+    return "\n\n".join(filter(None, (block, body)))

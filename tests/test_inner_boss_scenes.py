@@ -11,6 +11,7 @@ from app.inner_boss_scenes import (
     render_scene, title_overlays,
 )
 from app.session_store import _chat_session_cache_payload
+from app.story_visual_text import VIDEO_NO_TEXT_RULE
 
 
 def test_pilot_and_inline_format_preserve_speakers_and_silent_titles():
@@ -75,7 +76,8 @@ def test_written_answer_uses_a_final_keyframe_and_keeps_the_exact_text(monkeypat
     asyncio.run(workflow._video(None, {}, scene, approved_prompt=prompt))
     sent = video.await_args.kwargs
     assert sent['end_image'] == b'ending' and sent['kling_keyframes'] is True
-    assert 'At the end of the clip: On the laptop screen show "Try again tomorrow".' in sent['prompt']
+    assert 'Try again tomorrow' not in sent['prompt'] and 'Exact visible lettering:' not in sent['prompt']
+    assert 'On-screen text policy:' in sent['prompt']
 
 
 def test_inner_boss_camera_reveal_requests_a_new_final_composition(monkeypatch, tmp_path):
@@ -667,7 +669,7 @@ def test_motion_feedback_after_video_keeps_scene_and_approved_start_frame(monkey
     rewrite.assert_awaited_once()
     assert data["stage"] == "video_prompt"
     assert data["video_prompt_review"]["return_stage"] == "video"
-    assert data["video_prompt_review"]["text"] == rewrite.return_value
+    assert data["video_prompt_review"]["text"].splitlines() == [rewrite.return_value, VIDEO_NO_TEXT_RULE]
     assert scene["body"] == body and scene["image"] == "approved-start.png" and scene["video"] == "previous-video.mp4"
     generate_image.assert_not_awaited()
     generate_video.assert_not_awaited()
@@ -684,6 +686,9 @@ def test_scene_video_prompt_override_is_sent_without_boilerplate():
         + prompt
     )
     assert workflow._video_prompt(scene, 7, *frame_actions(scene)) == prompt
+    outgoing = workflow._video_prompt_for_review(scene)
+    assert 'the alarm clock visibly vibrates' in outgoing and '06:00' not in outgoing
+    assert 'On-screen text policy:' in outgoing
 
 
 def test_boss_only_retake_requires_approval_of_the_new_prompt(monkeypatch):

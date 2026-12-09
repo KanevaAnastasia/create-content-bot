@@ -2845,7 +2845,7 @@ def generate_story_production(
         +
         "No added text overlays, subtitles, logos or watermarks.\n"
         f"{story_visual_text_rules(visual_text_mode)}\n"
-        "Exact wording and placement from story_approved_lettering override the blank-surface default for the corresponding start, end or video. "
+        "Exact wording and placement from story_approved_lettering override the default for the corresponding START or END still. "
         "Keep any specified English translations verbatim for either release.\n"
         "END: describe the visible final pose and prop state in cut_to_next, in the outgoing scene's setting. "
         "For a replacement show where the removed object now rests and where the installed one fits. "
@@ -2853,6 +2853,7 @@ def generate_story_production(
         "If the camera moves during the shot, use the framing at the end of that move. "
         "Use the light at the end of this action. Leave the following shot's scene and light for its own START.\n"
         "VIDEO: use each scene's generation_duration_sec exactly as planned for the Kling 3.0 image-to-video motion prompt in English. "
+        "Keep editorial overlays and literal visible copy out of the VIDEO action, timing, performance and camera cues. "
         f"{audio_instruction}"
         f"{camera_instruction}"
         "Begin exactly in the supplied START composition and pose at time zero. Then animate the approved visual beat in order; "

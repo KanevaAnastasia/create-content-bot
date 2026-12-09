@@ -8688,6 +8688,8 @@ async def _scene_media_video_ok(
         if (syntax_provider == SYNTAX_PROVIDER_KLING and (is_story_generation(scene) or is_story_generation(session))
                 and not _scene_video_prompt_raw(scene, language)):
             prompt_local = apply_story_motion_timing(scene, prompt_local, duration_sec=duration_sec, replace_existing=False)
+        if scene.get("project_slug") == "discipline" or session.get("selected_project_key") == "discipline":
+            prompt_local = apply_scene_visual_text_policy(prompt_local, {**scene, "project_slug": "discipline"}, "video")
         _set_scene_video_prompt_for_language(scene, language, prompt_local)
         prompts_by_language[language] = prompt_local
 

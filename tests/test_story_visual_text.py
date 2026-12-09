@@ -6,7 +6,7 @@ from app import discipline_modes, story_generation
 from app.handlers.handlers_state_scene import _story_character_reference_prompt
 from app.handlers.handlers_media_scene import _append_scene_identity_to_image_prompt
 from app.story_generation import _fallback_start_prompt
-from app.story_visual_text import STORY_VISUAL_TEXT_RULES
+from app.story_visual_text import STORY_VISUAL_TEXT_RULES, VIDEO_NO_TEXT_RULE
 
 
 def test_prop_reference_separates_russian_metadata_from_native_lettering():
@@ -94,16 +94,17 @@ def test_learning_visible_words_are_specific_to_the_approved_frame(monkeypatch):
     assert 'mashua' not in end and 'have blank surfaces' in end
     legacy = f'No on-screen text. {start}'.replace('\n', ' ')
     video = apply_scene_visual_text_policy(legacy, scene, 'video')
-    assert 'boat' not in video and 'No on-screen text' not in video
-    assert video.count('Exact visible lettering: Keep "mashua" visible. Leave the answer field blank.') == 1
+    assert all(term not in video for term in ('boat', 'mashua', 'Exact visible lettering'))
+    assert video.count(VIDEO_NO_TEXT_RULE) == 1
     assert apply_scene_visual_text_policy(video, scene, 'video') == video
     restored = {discipline_modes.MODE_KEY: discipline_modes.LEARNING}
     merge_scene_prompt_payload(restored, _scene_prompt_payload(scene))
     assert apply_scene_visual_text_policy('Monitor.', restored, 'video').endswith(video.splitlines()[-1])
     monkeypatch.setattr('app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync',
-                        lambda prompt, *, max_len: 'The student pauses.')
+                        lambda prompt, *, max_len: 'The student pauses. Show a caption.')
     compact, shortened = _prepare_prompt_for_syntax(f'{"Detail. " * 300}\n{video}', max_len=400)
-    assert shortened and compact.count(video.splitlines()[-1]) == 1
+    assert shortened and compact.count(VIDEO_NO_TEXT_RULE) == 1
+    assert 'Show a caption.' not in compact
 
 
 def test_english_image_prompt_with_locked_lettering_survives_reload():
@@ -121,7 +122,7 @@ def test_english_image_prompt_with_locked_lettering_survives_reload():
     assert 'A student sits by a monitor.' in prompt
 
 
-def test_discipline_plans_exact_digits_before_approval_and_passes_them_to_each_prompt(monkeypatch):
+def test_discipline_plans_exact_digits_for_the_two_still_prompts(monkeypatch):
     words = {
         'start': 'Show "12" on the scoreboard.',
         'end': 'Show "13" on the same scoreboard.',
@@ -145,12 +146,13 @@ def test_discipline_plans_exact_digits_before_approval_and_passes_them_to_each_p
     assert 'story_approved_lettering' in requests[0]
     assert scene['story_approved_lettering'] == words
     overview = story_generation.format_story_visual_overview(plan['json_plan'])
-    assert all(value in overview for value in words.values())
+    assert words['start'] in overview and words['end'] in overview and words['video'] not in overview
     output = story_generation.generate_story_production(plan['json_plan'])['json_plan'][0]
     assert output['end_frame_requested']
     assert words['start'] in output['start_frame_prompt'] and words['end'] not in output['start_frame_prompt']
     assert words['end'] in output['end_frame_prompt'] and words['start'] not in output['end_frame_prompt']
-    assert words['video'] in output['video_prompt']
+    assert 'Exact visible lettering:' not in output['video_prompt']
+    assert all(literal not in output['video_prompt'] for literal in ('"12"', '"13"'))
 
 
 def test_discipline_visible_text_requires_a_specific_literal():
@@ -205,8 +207,8 @@ def test_discipline_typing_uses_the_camera_endpoint_and_same_text_in_both_releas
     for language in ('ru', 'en'):
         video = kling_scene_motion_prompt(scene, language, scene['video_prompt'])
         assert 'Kling 3.0 Keyframes' in video
-        assert 'At the end of the clip: ' + final_text in video
-        assert video.count('Exact visible lettering:') == 1
+        assert 'Try again tomorrow' not in video and 'Exact visible lettering:' not in video
+        assert video.count(VIDEO_NO_TEXT_RULE) == 1
 
     select_camera_move(scene, 'static')
     new_end = _image_end_scene_prompt(scene)
@@ -227,3 +229,77 @@ def test_discipline_writing_plan_requires_the_exact_finished_inscription(monkeyp
             alignment={}, project_slug='discipline', discipline_mode=discipline_modes.REFRAME,
             project_characters=[{'id': 'vasily', 'description': 'Вася'}, {'id': 'knopka', 'description': 'Кнопка'}],
         )
+
+
+def test_discipline_video_excludes_editorial_cues_from_motion_and_timing():
+    from app.camera_direction import kling_scene_motion_prompt
+    from app.story_visual_text import apply_scene_visual_text_policy, VIDEO_NO_TEXT_RULE
+
+    scene = {
+        'generation_mode': 'story', 'project_slug': 'discipline',
+        'performance_direction': 'Переводит взгляд на монтажную строку о двух странах.',
+        'motion_timing': [
+            {'start_sec': 0, 'end_sec': 1.6, 'action': 'Dyson raises his hand.'},
+            {'start_sec': 1.6, 'end_sec': 3.5, 'action': 'He grips the handle while the editor replaces the total with the 2025 country ranking.'},
+            {'start_sec': 3.5, 'end_sec': 6, 'action': 'Show the ranking and country names.'},
+        ],
+        'story_approved_lettering': {'end': 'Show "50 million" on the screen.'},
+    }
+    prompt = kling_scene_motion_prompt(scene, 'ru', 'Dyson touches the vacuum. Hold the profile and clear space for editorial graphics.')
+    prompt = story_generation.apply_story_motion_timing(scene, prompt, duration_sec=6)
+    prompt = apply_scene_visual_text_policy(prompt, scene, 'video')
+    assert 'Dyson touches the vacuum.' in prompt
+    assert '0-1.6 s: Dyson raises his hand.' in prompt
+    assert '1.6-3.5 s: He grips the handle' in prompt
+    assert '3.5-6 s: Hold the composition.' in prompt
+    assert all(term not in prompt for term in ('монтажную', 'ranking', 'editorial', '2025', '50 million'))
+    assert prompt.count(VIDEO_NO_TEXT_RULE) == 1
+    assert prompt == apply_scene_visual_text_policy(prompt, scene, 'video')
+    assert '50 million' in apply_scene_visual_text_policy('A screen.', scene, 'end')
+
+
+def test_discipline_video_excludes_drawn_copy_and_preserves_a_spoken_line():
+    from app.story_visual_text import apply_scene_visual_text_policy
+
+    scene = {'project_slug': 'discipline'}
+    motion = (
+        'She turns toward the wall. Show 3 people stepping outside. Show 2025 above her. '
+        'The clock shows 06:00. На будильнике 06:00. No dialogue, then draw a caption.'
+    )
+    prompt = apply_scene_visual_text_policy(f'{motion}\nCHARACTERS SPEAKS: The words on screen were hard to read.', scene, 'video')
+    assert 'She turns toward the wall.' in prompt
+    assert 'Show 3 people stepping outside.' in prompt
+    assert '2025' not in prompt and '06:00' not in prompt and 'draw a caption' not in prompt
+    assert 'CHARACTERS SPEAKS: The words on screen were hard to read.' in prompt
+
+
+def test_discipline_video_policy_clean_after_final_timing_at_provider(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.handlers import handlers_state_media as media
+    from app.scene_media_candidates import register_image_candidate
+    from app.story_visual_text import VIDEO_NO_TEXT_RULE
+
+    scene = {'generation_mode': 'story', 'project_slug': 'discipline', 'model': 'kling_3_0',
+             'text': 'Дайсон касается пылесоса.', 'generation_duration_sec': 6,
+             'video_prompt_by_lang': {'ru': 'Dyson touches the vacuum.'},
+             'motion_timing': [{'start_sec': 0, 'end_sec': 6, 'action': 'He touches the vacuum. Show the 2025 country ranking.'}]}
+    register_image_candidate(scene, kind='start', image_bytes=b'approved-start')['approved_for_video'] = True
+    session = {'target_languages': ['ru'], 'generation_mode': 'story', 'production': {'json_plan': [scene]}}
+    calls = []
+
+    async def generate(_update, **kwargs):
+        calls.append(kwargs)
+        return b'video'
+
+    monkeypatch.setattr(media, '_generate_video_bytes_with_high_load_retry', generate)
+    for key in ('_deliver_scene_video_result', 'reply_text_without_keyboard', '_safe_reply_text', '_reply_text_with_optional_markup', '_send_next_scene_media_step'):
+        monkeypatch.setattr(media, key, AsyncMock())
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    assert asyncio.run(media._scene_media_video_ok(update, session=session, scene=scene, idx=0, total=1, regenerate_language='ru'))
+    [call] = calls
+    assert call['start_image'] == b'approved-start'
+    assert '2025' not in call['prompt'] and 'ranking' not in call['prompt']
+    assert f"Action timing: 0-{call['duration_sec']} s: He touches the vacuum." in call['prompt']
+    assert call['prompt'].count(VIDEO_NO_TEXT_RULE) == 1

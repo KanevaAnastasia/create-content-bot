@@ -786,7 +786,7 @@ def _video_prompt_for_review(scene):
 
     text = enforce_video_prompt_visual_source_rule(_video_prompt(scene, _duration(scene), *frame_actions(scene)))
     text = prefix_camera_move(scene, text, allow_planned=not scene.get("video_prompt_override"))
-    text = apply_scene_visual_text_policy(append_story_camera_endpoint(scene, text), scene, "video")
+    text = apply_scene_visual_text_policy(append_story_camera_endpoint(scene, text), {**scene, "project_slug": "discipline"}, "video")
     limit = _syntax_prompt_max_chars()
     if not text or len(text) > limit:
         raise ValueError(f"Пришли текст видеопромпта длиной до {limit} символов.")
@@ -833,7 +833,7 @@ async def _video(update, data, scene, *, approved_prompt=None):
     end_image = Path(scene["boss_image"]).read_bytes() if needs_end else None
     prompt = approved_prompt if approved_prompt is not None else _video_prompt(scene, duration, opening, appearance)
     prompt = prefix_camera_move(scene, prompt, allow_planned=not scene.get("video_prompt_override"))
-    prompt = apply_scene_visual_text_policy(append_story_camera_endpoint(scene, prompt), scene, "video")
+    prompt = apply_scene_visual_text_policy(append_story_camera_endpoint(scene, prompt), {**scene, "project_slug": "discipline"}, "video")
     raw = await _generate_video_bytes_with_high_load_retry(
         update, prompt=prompt, model="kling_3_0", duration_sec=duration,
         start_image=start_image, end_image=end_image,
