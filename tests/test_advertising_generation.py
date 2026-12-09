@@ -115,8 +115,8 @@ def test_advertising_scene_plan_for_how_to_has_veo_scenes_and_product_everywhere
     monkeypatch.setattr(
         advertising_generation,
         "gemini_generate_sync",
-        lambda *_args, **_kwargs: json.dumps(
-            {
+        lambda prompt, **_kwargs: json.dumps(
+            {"speech_edits": []} if "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА" in prompt else {
                 "title": "Белые кроссовки снова чистые",
                 "content_type": "how_to",
                 "scenes": [
@@ -244,6 +244,76 @@ def test_new_advertising_plan_has_motion_when_the_model_defaults_to_static(monke
     assert scenes[1]["camera_design"]["planned_move"] not in {"static", "stationary_handheld"}
 
 
+def test_new_advertising_plan_reviews_the_whole_spoken_script_before_approval(monkeypatch):
+    scenes = [
+        {"action": "Бабушка ставит ведро у грязной полосы.", "speech_ru": "Сейчас буду мыть пол."},
+        {"action": "Швабра проходит по грязной полосе.", "speech_ru": "Я держу рукоятку и веду швабру."},
+        {"action": "Бабушка показывает чистый пол.", "speech_ru": "Чистый пол и качественные материалы."},
+    ]
+    improved = "Тимоша, посиди на стуле. Проверим, уйдёт ли эта грязь за один проход."
+    calls = []
+
+    def generate(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return json.dumps({"scenes": scenes}, ensure_ascii=False)
+        return json.dumps({"speech_edits": [
+            {"scene": 2, "issue": "Реплика диктует действие вместо вопроса к результату.", "speech_ru": improved},
+        ]}, ensure_ascii=False)
+
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", generate)
+    plan = advertising_generation.generate_advertising_scene_plan(
+        source_text="Швабра и ведро.", product_brief=PRODUCT,
+    )
+    assert len(calls) == 2
+    for scene in scenes:
+        assert scene["action"] in calls[1] and scene["speech_ru"] in calls[1]
+    assert plan["json_plan"][1]["text"] == improved
+    assert plan["json_plan"][1]["display_action"] == scenes[1]["action"]
+    assert plan["json_plan"][2]["text"] == scenes[2]["speech_ru"]
+    assert improved in plan["text_plan"]
+
+
+def test_advertising_speech_review_retries_without_dropping_the_required_ending(monkeypatch):
+    ending = "Подписывайтесь на бабушку, тут много вкусных и простых рецептов и секретов."
+    scenes = [
+        {"action": "Бабушка показывает ведро.", "speech_ru": "Сейчас покажу швабру."},
+        {"action": "Она отжимает тряпку.", "speech_ru": "С тряпкой руками возиться не надо."},
+        {"action": "Бабушка показывает сухие руки.", "speech_ru": ending},
+    ]
+    improved = "Руки сухие. " + ending
+    requested = []
+
+    def generate(prompt, **kwargs):
+        requested.append(prompt)
+        if len(requested) == 1:
+            return json.dumps({"scenes": scenes})
+        return json.dumps({"speech_edits": [
+            {"scene": 3, "issue": "Нужна связь с результатом.", "speech_ru": "Руки сухие." if len(requested) == 2 else improved},
+        ]})
+
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", generate)
+    plan = advertising_generation.generate_advertising_scene_plan(
+        source_text=f"Финал дословно «{ending}»", product_brief=PRODUCT,
+    )
+    assert "Сохрани точную фразу из задания." in requested[2]
+    assert plan["json_plan"][-1]["text"] == improved
+
+
+def test_advertising_speech_review_rejects_a_broken_review_instead_of_showing_the_draft(monkeypatch):
+    scenes = [{"action": "Бабушка показывает ведро.", "speech_ru": "Сейчас покажу швабру."}] * 3
+    replies = iter([
+        json.dumps({"scenes": scenes}),
+        '{"speech_edits": [{"scene": 4, "issue": "Повтор.", "speech_ru": "Готово."}]}',
+        '{"speech_edits": [{"scene": 2, "issue": "Повтор.", "speech_ru": ""}]}',
+    ])
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", lambda *args, **kwargs: next(replies))
+    with pytest.raises(ValueError, match="Редактура сценария не прошла проверку"):
+        advertising_generation.generate_advertising_scene_plan(
+            source_text="Швабра и ведро.", product_brief=PRODUCT,
+        )
+
+
 def test_advertising_product_reference_survives_as_file_backed_session_value(tmp_path):
     path = tmp_path / "product.jpg"
     path.write_bytes(b"product-reference")
@@ -317,6 +387,8 @@ def test_advice_ad_preserves_two_speakers_through_production(monkeypatch):
     prompts = []
     def generate(prompt, **kwargs):
         prompts.append(prompt)
+        if "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА" in prompt:
+            return '{"speech_edits": []}'
         return json.dumps({'scenes': scenes} if len(prompts) == 1 else {'prompts': [
             {'speech_by_lang': {'ru': 'Wrong monologue'}, 'video_prompt_by_lang': {'ru': 'Wrong monologue'}}] * 3})
     monkeypatch.setattr(advertising_generation, 'gemini_generate_sync', generate)

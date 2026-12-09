@@ -276,16 +276,17 @@ def test_advice_regenerates_only_short_dialogue_and_stops_after_success(monkeypa
 
     scenes = _advice_scenes()
     expanded = [scenes[0]["dialogue"][0], {"speaker": "grandma", "text": scenes[1]["speech_ru"]}]
-    generate = Mock(return_value=json.dumps({"scenes": scenes}))
+    generate = Mock(side_effect=[json.dumps({"scenes": scenes}), '{"speech_edits": []}'])
     regenerate = Mock(side_effect=['{"dialogue": []}', json.dumps({"dialogue": expanded})])
     monkeypatch.setattr(generation, "gemini_generate_sync", generate)
     monkeypatch.setattr(speech, "gemini_generate_sync", regenerate)
     result = generation.generate_advertising_scene_plan(
         source_text="Товар", product_brief={"video_style": "advice", "speech_min_chars": 101},
     )["json_plan"]
-    generate.assert_called_once()
+    assert generate.call_count == 2
     assert regenerate.call_count == 2
-    assert "Вопрос дочери и ответ бабушки вместе должны содержать не менее 101 символов" in generate.call_args.args[0]
+    assert "Вопрос дочери и ответ бабушки вместе должны содержать не менее 101 символов" in generate.call_args_list[0].args[0]
+    assert expanded[1]["text"] in generate.call_args_list[1].args[0]
     assert "не менее 101 символов" in regenerate.call_args.args[0]
     assert result[0]["dialogue"] == expanded
     assert [scene["display_action"] for scene in result] == [scene["action"] for scene in scenes]
@@ -684,8 +685,11 @@ def test_excel_optional_type_column(label, value):
 def test_scene_plan_keeps_full_draft_over_130_characters(monkeypatch):
     from app import advertising_generation as generation
     text = "Бабушка показывает средство и объясняет, как внимательно прочитать инструкцию на упаковке перед применением. Затем она выбирает подходящий способ уборки и делится своим планом с котом."
-    monkeypatch.setattr(generation, "gemini_generate_sync", lambda *args, **kwargs: json.dumps({"scenes": [
-        {"speech_ru": text, "action": "Показывает товар"} for _ in range(3)]}))
+    generate = Mock(side_effect=[
+        json.dumps({"scenes": [{"speech_ru": text, "action": "Показывает товар"} for _ in range(3)]}),
+        '{"speech_edits": []}',
+    ])
+    monkeypatch.setattr(generation, "gemini_generate_sync", generate)
     result = generation.generate_advertising_scene_plan(source_text="Товар", product_brief={"speech_min_chars": 101})
     assert all(scene["text"] == text for scene in result["json_plan"])
 

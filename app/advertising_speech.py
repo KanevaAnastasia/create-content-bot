@@ -1,8 +1,11 @@
-"""Check that draft speech is developed enough, without an upper length limit."""
+"""Editorial review and speech length checks for advertising drafts."""
 import json
+import re
 
-from .advertising_style import advice_dialogue
-from .llm_utils import TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
+from .advertising_style import ADVERTISING_SCRIPT_RULES, advice_dialogue
+from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
+from .prose_review import prose_issues
+from .writing_style import with_writing_style
 
 
 ADVICE_DIALOGUE_TOO_SHORT = "Диалог первой сцены слишком короткий; нужны законченные вопрос и ответ."
@@ -16,6 +19,77 @@ class AdviceDialogueReviewRequired(SpeechLengthError):
     def __init__(self, scene_plan: dict):
         super().__init__(ADVICE_DIALOGUE_TOO_SHORT)
         self.scene_plan = scene_plan
+
+
+def review_advertising_scene_speech(scenes: list[dict], context: dict, *, generate) -> None:
+    """Review the spoken throughline and apply only validated speech edits."""
+    brief = context["product_brief"]
+    minimum = int(brief.get("speech_min_chars") or 0)
+    owner_text = "\n".join((context["source_text"], str(brief.get("owner_comment") or "")))
+    required_quotes = tuple(
+        left or right for left, right in re.findall(r'«([^»]+)»|"([^"\n]+)"', owner_text)
+    )
+    draft = [
+        {
+            "scene": number,
+            "action": scene.get("action") or scene.get("visual_description"),
+            "speech_ru": scene["speech_ru"],
+        }
+        for number, scene in enumerate(scenes, 1)
+    ]
+    advice_opening = brief.get("video_style") == "advice" and scenes[0].get("dialogue")
+    if advice_opening:
+        draft[0]["dialogue"] = advice_opening
+    length = f"от {minimum} символов, без верхнего лимита" if minimum else "до 105 символов"
+    prompt = with_writing_style(
+        "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА. Ты редактор озвучки. Вычитай весь черновик как одну устную историю.\n"
+        + ADVERTISING_SCRIPT_RULES
+        + "Проверь, зачем дослушивать начало и что каждая реплика даёт по сравнению с уже видимым действием. "
+        "Замени слабые реплики. Оставь сильные дословно. Используй только утверждённые действия и факты из задания. "
+        'Верни только исправления в JSON {"speech_edits": [{"scene": 2, "issue": "конкретный недостаток", "speech_ru": "новая реплика"}]}. '
+        "Для сцены с двумя голосами вместо speech_ru верни dialogue с теми же двумя говорящими в том же порядке. "
+        'При отсутствии недостатков верни {"speech_edits": []}. '
+        f"Ограничение для реплики или двух голосов вместе: {length}.\n"
+        + json.dumps({**context, "scenes": draft}, ensure_ascii=False)
+    )
+    problem = ""
+    for _ in range(2):
+        request = f"{prompt}\nИсправь предыдущий ответ редактора. {problem}" if problem else prompt
+        raw = generate(request, model_profile=GEMINI_MODEL_PROFILE_EDIT)
+        try:
+            edits = extract_json_object(raw).get("speech_edits")
+            if not isinstance(edits, list):
+                raise ValueError("Редактор не вернул список исправлений.")
+            updates = {}
+            for edit in edits:
+                number = edit.get("scene") if isinstance(edit, dict) else None
+                if type(number) is not int or not 1 <= number <= len(scenes) or number in updates:
+                    raise ValueError("Укажи существующие номера сцен без повторов.")
+                if not str(edit.get("issue") or "").strip():
+                    raise ValueError(f"Назови конкретный недостаток реплики сцены {number}.")
+                original = scenes[number - 1]
+                if number == 1 and advice_opening:
+                    revised = advice_dialogue(edit)
+                    text = " ".join(line["text"] for line in revised)
+                    replacement = {"speech_ru": text, "dialogue": revised}
+                else:
+                    speech = edit.get("speech_ru")
+                    text = " ".join(speech.split()) if isinstance(speech, str) else ""
+                    replacement = {"speech_ru": text}
+                if not text or len(text) < minimum or (not minimum and len(text) > 105):
+                    raise ValueError(f"Сцена {number}. Сохрани условия длины реплики.")
+                if any(quote in original["speech_ru"] and quote not in text for quote in required_quotes):
+                    raise ValueError(f"Сцена {number}. Сохрани точную фразу из задания.")
+                if prose_issues(text, protected_quotes=required_quotes):
+                    raise ValueError(f"Сцена {number}. Исправь пунктуацию и речевые штампы.")
+                updates[number] = replacement
+        except ValueError as exc:
+            problem = str(exc)
+            continue
+        for number, replacement in updates.items():
+            scenes[number - 1].update(replacement)
+        return
+    raise ValueError(f"Редактура сценария не прошла проверку. {problem}")
 
 
 def regenerate_advice_dialogue(scene: dict, context: dict, minimum: int) -> list[dict] | None:

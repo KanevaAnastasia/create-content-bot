@@ -8,7 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .advertising_speech import AdviceDialogueReviewRequired, regenerate_advice_dialogue, validate_scene_speech
+from .advertising_speech import (
+    AdviceDialogueReviewRequired, regenerate_advice_dialogue, review_advertising_scene_speech, validate_scene_speech,
+)
+from .advertising_style import ADVERTISING_SCRIPT_RULES
 from .grandma_editorial import GRANDMA_STORY_RULES, GRANDMA_PRODUCTION_RULES
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
@@ -156,7 +159,7 @@ def generate_advertising_campaigns(
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
     from .directorial_notes import RULE
-    prompt = RULE + advertising_editorial_rules(product_brief, source_text) + prompt
+    prompt = RULE + advertising_editorial_rules(product_brief, source_text) + ADVERTISING_SCRIPT_RULES + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     source = data.get("campaigns") if isinstance(data.get("campaigns"), list) else []
@@ -456,7 +459,10 @@ def generate_advertising_scene_plan(
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
     from .directorial_notes import RULE
-    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + advertising_editorial_rules(product_brief, source_text) + prompt
+    prompt = (
+        RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + advertising_editorial_rules(product_brief, source_text)
+        + ADVERTISING_SCRIPT_RULES + prompt
+    )
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     source_scenes = data.get("scenes") if isinstance(data.get("scenes"), list) else []
@@ -477,6 +483,13 @@ def generate_advertising_scene_plan(
                 source_scenes[0]["speech_ru"] = " ".join(item["text"] for item in dialogue)
             else:
                 needs_dialogue_review = True
+    if not user_feedback and not needs_dialogue_review and ADVERTISING_MIN_SCENE_COUNT <= len(source_scenes) <= ADVERTISING_MAX_SCENE_COUNT:
+        if all(isinstance(scene, dict) and str(scene.get("speech_ru") or "").strip() for scene in source_scenes):
+            if dialogue:
+                source_scenes[0]["dialogue"] = dialogue
+            review_advertising_scene_speech(source_scenes, payload, generate=gemini_generate_sync)
+            if dialogue:
+                dialogue = source_scenes[0]["dialogue"]
     product_lock_ru = advertising_product_lock_ru(product_brief)
     product_lock_en = advertising_product_lock_en(product_brief)
     normalized: list[dict[str, Any]] = []
