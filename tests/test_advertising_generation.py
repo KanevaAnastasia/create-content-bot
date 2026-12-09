@@ -190,6 +190,60 @@ def test_advertising_production_keeps_product_description_only_in_start_prompt(m
     assert scene["video_approvals_by_lang"] == {"ru": False}
 
 
+def test_advertising_keeps_planned_move_and_shared_light_in_production(monkeypatch):
+    from app.camera_moves import CAMERA_MOVES
+
+    requests = []
+    light = "Мягкий свет из окна слева, тёплые тени."
+    foreground = "Край косяка слева, флакон целиком виден рядом с бабушкой."
+    cue = "Когда бабушка протягивает руку к флакону, остановка на её руке."
+
+    def generate(prompt, **kwargs):
+        requests.append(prompt)
+        if len(requests) > 1:
+            return '{"prompts": []}'
+        return json.dumps({"scenes": [
+            {"action": "Бабушка протягивает руку к флакону.", "location": "Кухня", "lighting": light,
+             "camera_design": {"planned_move": "slider_right", "framing": foreground, "camera_motion": cue}},
+            {"action": "Бабушка отвинчивает крышку.", "location": "Кухня", "lighting": "Холодная лампа справа.",
+             "camera_design": {"planned_move": "static", "static_reason": "Нужен точный вид резьбы."}},
+            {"action": "Бабушка ставит флакон на подоконник.", "location": "Кухня"},
+        ]}, ensure_ascii=False)
+
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", generate)
+    plan = advertising_generation.generate_advertising_scene_plan(source_text="Флакон", product_brief=PRODUCT)
+    assert CAMERA_MOVES["slider_right"].label in plan["text_plan"]
+    production = advertising_generation.generate_advertising_production(plan["json_plan"], product_brief=PRODUCT)
+    opening, detail, _ = production["json_plan"]
+    assert opening["camera_design"]["planned_move"] == "slider_right"
+    assert detail["camera_design"]["planned_move"] == "static"
+    assert foreground in opening["start_frame_prompt"]
+    assert cue in opening["video_prompt"]
+    assert CAMERA_MOVES["slider_right"].command in opening["video_prompt"]
+    assert "with a locked camera" not in requests[1]
+    assert "reframing" not in detail["video_prompt"]
+    assert not opening["end_frame_requested"]
+    assert all(light in scene["start_frame_prompt"] for scene in (opening, detail))
+    assert "white balance" in opening["video_prompt"]
+
+
+def test_new_advertising_plan_has_motion_when_the_model_defaults_to_static(monkeypatch):
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", lambda *args, **kwargs: json.dumps({
+        "scenes": [
+            {"action": "Бабушка открывает ящик.",
+             "camera_design": {"planned_move": "static", "static_reason": "Сопоставление с финальным кадром."}},
+            {"action": "Бабушка ставит флакон рядом.",
+             "camera_design": {"planned_move": "static", "camera_motion": "Камера держится неподвижно."}},
+            {"action": "Бабушка показывает результат."},
+        ],
+    }))
+    scenes = advertising_generation.generate_advertising_scene_plan(
+        source_text="Флакон", product_brief=PRODUCT,
+    )["json_plan"]
+    assert scenes[0]["camera_design"]["planned_move"] == "static"
+    assert scenes[1]["camera_design"]["planned_move"] not in {"static", "stationary_handheld"}
+
+
 def test_advertising_product_reference_survives_as_file_backed_session_value(tmp_path):
     path = tmp_path / "product.jpg"
     path.write_bytes(b"product-reference")

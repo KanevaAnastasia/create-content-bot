@@ -709,8 +709,46 @@ def test_discipline_camera_reveal_uses_its_own_final_keyframe(monkeypatch):
     monkeypatch.setattr("app.syntax_telethon_fallback._shorten_prompt_for_syntax_with_gemini_sync",
                         lambda prompt, *, max_len: "The hero presses the cardboard in place.")
     endpoint = next(line for line in prompt.splitlines() if line.startswith("Camera endpoint:"))
-    compact, shortened = _prepare_prompt_for_syntax(f'{"Movement details. " * 200}\n{endpoint}', max_len=400)
-    assert shortened and endpoint in compact
+    light = next(line for line in prompt.splitlines() if line.startswith("Lighting continuity:"))
+    compact, shortened = _prepare_prompt_for_syntax(f'{"Movement details. " * 200}\n{endpoint}\n{light}', max_len=620)
+    assert shortened and endpoint in compact and light in compact
+
+
+def test_discipline_separates_camera_stop_from_an_ending_still(monkeypatch):
+    from app.discipline_modes import REFRAME
+
+    end = "Косяк вышел из кадра, герой и деталь видны целиком."
+    light = "Тёплый свет окна слева, мягкие тени справа."
+    scenes = [
+        {"visual": "Герой выравнивает деталь.", "location": "Мастерская", "lighting": light,
+         "camera_design": {"planned_move": "dolly_in", "end_framing": "Рука и деталь остаются в центре.",
+                           "requires_end_frame": False}},
+        {"visual": "Герой поднимает деталь.", "location": "Мастерская", "lighting": "Холодный верхний свет.",
+         "camera_design": {"planned_move": "slider_right", "framing": "Край дверного косяка перед объективом.",
+                           "end_framing": end, "requires_end_frame": True}},
+        {"visual": "Герой проверяет стык.", "location": "Мастерская", "lighting": "Свет настольной лампы.",
+         "lighting_transition_reason": "На следующем плане уже стемнело, он включил настольную лампу."},
+    ]
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", lambda *args, **kwargs: json.dumps({
+        "scenes": scenes,
+        "prompts": [{"end_frame_prompt_ru": "Герой держит деталь."} for _ in scenes],
+    }))
+    plan = story_generation.generate_story_scene_plan(
+        source_story="Герой выравнивает деталь, поднимает её и вечером проверяет стык.",
+        voiceover_text="Герой выравнивает деталь. Он поднимает её. К вечеру он проверяет стык.",
+        duration_sec=12, alignment={}, project_slug="discipline", discipline_mode=REFRAME,
+        project_characters=[{"id": "vasily", "description": "Вася"}, {"id": "knopka", "description": "Кнопка"}],
+    )["json_plan"]
+    slide, reveal, evening = story_generation.generate_story_production(plan)["json_plan"][:3]
+    assert slide["end_frame_requested"] is False
+    assert slide["end_frame_prompt"] == "пусто"
+    assert "Camera endpoint:" in slide["video_prompt"]
+    assert "ending keyframe" not in slide["video_prompt"].lower()
+    assert reveal["end_frame_requested"] is True
+    assert end in reveal["end_frame_prompt"]
+    assert light in reveal["start_frame_prompt"] and light in reveal["end_frame_prompt"]
+    assert "white balance" in reveal["video_prompt"]
+    assert "Свет настольной лампы." in evening["start_frame_prompt"]
 
 
 def test_discipline_plans_a_reference_for_a_real_prop_seen_once(monkeypatch):

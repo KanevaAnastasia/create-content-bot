@@ -14,7 +14,8 @@ from uuid import UUID, uuid4, uuid5
 from telegram import ReplyKeyboardMarkup
 
 from ..camera_direction import (
-    CAMERA_PRESET_IDS, append_story_camera_endpoint, effective_camera_move, prefix_camera_move, select_camera_move,
+    CAMERA_PRESET_IDS, VIDEO_LIGHTING_CONTINUITY, append_story_camera_endpoint, effective_camera_move,
+    prefix_camera_move, select_camera_move,
     stage_end_frame_prompt, story_camera_endpoint,
 )
 from ..camera_moves import CAMERA_MOVE_BUTTON
@@ -70,8 +71,10 @@ LETTERING_SCRIPT_RULE = (
     "Для письма или печати обязательно дай строку «Надпись в конце:» с готовым текстом и местом надписи. "
 )
 CAMERA_ENDPOINT_SCRIPT_RULE = (
-    "Если движение раскрывает новый ракурс или заметно меняет композицию, опиши последний неподвижный кадр "
-    "строкой «Конечный ракурс:». Укажи, что стало видно и где в кадре главный объект. "
+    "Укажи точку остановки движения строкой «Конечный ракурс:» и опиши, что к этому моменту видно. "
+    "Для короткого движения внутри исходной композиции добавь «Последний кадр: не нужен». "
+    "Важное раскрытие, новая поза для точной склейки или существенное изменение композиции "
+    "могут требовать «Последний кадр: создать». "
 )
 STYLE_DIR = Path(__file__).resolve().parents[2] / "assets/story"
 REFERENCE = STYLE_DIR / "inner_boss_character_reference.png"
@@ -432,7 +435,10 @@ async def _boss_image(data, scene):
             + (appearance_override or re.split(r"(?<=[.!?])\s+", appearance, maxsplit=1)[0])
             + "\nAction leading into this instant. Advance the Hero to the final scripted pose: " + opening
         )
-    prompt = apply_scene_visual_text_policy(f"{FRAME_ART_DIRECTION}\n{prompt}", scene, "end")
+    prompt = apply_scene_visual_text_policy(
+        f"{FRAME_ART_DIRECTION}\nMatch the opening reference's light sources, direction, shadows and exposure.\n{prompt}",
+        scene, "end",
+    )
     result = await asyncio.to_thread(
         generate_image_vertex, prompt,
         reference_images=[Path(scene["image"]).read_bytes(), REFERENCE.read_bytes()], aspect_ratio="9:16",
@@ -772,6 +778,7 @@ def _video_prompt(scene, duration, opening, appearance):
     prompt = "\n".join(filter(None, (
         "Keep the framing and characters consistent with the supplied artwork.",
         MOTION_CAMERA_GUIDANCE,
+        VIDEO_LIGHTING_CONTINUITY,
         " ".join(filter(None, (opening, appearance))), entrance, performance_cue, cue_notes,
     )))
     design = scene_camera_design(scene)

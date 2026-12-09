@@ -16,6 +16,9 @@ CAMERA_STAGING_RULES = (
     "передний план у объектива, герой или действие на среднем плане, узнаваемый задний план. "
     "Для наблюдения из дверного проёма поставь камеру снаружи комнаты и оставь край косяка перед объективом. "
     "Для взгляда через плечо оставь часть плеча наблюдателя у края кадра и покажи, на кого или на что он смотрит. "
+    "Для раскрытия из-за плеча или косяка начни с этого реального края близко к объективу. "
+    "На конкретном действии плавно сдвинь камеру мимо края: он уходит за границу кадра и открывает нужное действие "
+    "в той же комнате, по ту же сторону оси. Заранее укажи, что именно становится видно. "
     "В большинстве клипов запланируй одно движение камеры, привязанное к поступку, взгляду или развязке. "
     "Опиши по-русски, откуда, куда и когда движется камера и на чём останавливается. "
     "Выбирай по смыслу панораму, наезд, отъезд, боковое или обратное сопровождение, короткую дугу. "
@@ -28,7 +31,16 @@ CAMERA_STAGING_RULES = (
     "лист или снежинка пересекает пространство между объективом и героем. Укажи траекторию и момент, "
     "сохрани читаемыми лица, главные предметы и контакты рук. Не добавляй осадки, сквозняк и реквизит вразрез "
     "с местом, утверждённым исходником или ремаркой. Глубина и вторичное движение возможны с неподвижной камерой. "
-    "Сохраняй композицию референса и правила формата.\n"
+    "Сохраняй композицию референса и правила формата. "
+    "Для соседних планов одной локации зафиксируй источник, сторону, цвет, яркость света и направление теней. "
+    "Переноси это описание в следующий план. Смену света между планами допускай только по действию или при явном "
+    "переходе времени, с причиной в lighting_transition_reason. Поворот и движение камеры сами по себе свет не меняют.\n"
+)
+
+VIDEO_LIGHTING_LABEL = "Lighting continuity"
+VIDEO_LIGHTING_CONTINUITY = (
+    f"{VIDEO_LIGHTING_LABEL}: Keep the approved start frame's light sources, direction, shadows, white balance and exposure stable "
+    "throughout the camera move and the end hold. No automatic exposure or color temperature shifts."
 )
 
 CAMERA_PROMPT_RULES = (
@@ -37,6 +49,9 @@ CAMERA_PROMPT_RULES = (
     "In the video execute the approved camera motion from the exact starting framing, with its trigger, path, "
     "speed and stop. Keep the action and intended sightline readable throughout. Treat foreground motion separately: "
     "specify the approved timing and path of wind-driven cloth or foreground particles when applicable. "
+    "For a planned shoulder or doorway reveal, start with the actual shoulder or jamb near the lens. During the move "
+    "the edge clears naturally through parallax, revealing the planned action on the same axis. "
+    "Match the light sources, direction, color and exposure of the approved scene in both stills and the motion. "
     "Maintain the sightline and keep the subject readable. For a locked camera, keep the frame fixed while those elements move. "
     "When camera_design has planned_move or selected_move, the renderer inserts its camera command. "
     "Describe only scene-specific timing and target, with no second camera command. Respect selected_move over planned_move. "
@@ -123,6 +138,8 @@ def normalize_camera_design(value):
     for key in ("planned_move", "selected_move"):
         if isinstance(value.get(key), str) and (preset := value[key].strip().lower()) in CAMERA_MOVES:
             design[key] = preset
+    if isinstance(value.get("requires_end_frame"), bool):
+        design["requires_end_frame"] = value["requires_end_frame"]
     return design
 
 
@@ -153,7 +170,18 @@ def story_camera_endpoint(scene: dict) -> str:
 
 
 def story_camera_reveal_allowed(scene: dict) -> bool:
-    return bool(selected_camera_move(scene) or scene.get("story_camera_reveal_requested") or story_camera_endpoint(scene))
+    return bool(
+        selected_camera_move(scene) or scene.get("story_camera_reveal_requested")
+        or (story_camera_endpoint(scene) and story_requires_ending_still(scene))
+    )
+
+
+def story_requires_ending_still(scene: dict) -> bool:
+    design = scene_camera_design(scene)
+    if "requires_end_frame" in design:
+        return design["requires_end_frame"]
+    # Existing saved plans used end_framing itself to request the second image.
+    return bool(story_camera_endpoint(scene))
 
 
 def append_story_camera_endpoint(scene: dict, prompt: str) -> str:
@@ -162,10 +190,14 @@ def append_story_camera_endpoint(scene: dict, prompt: str) -> str:
         return prompt
     label = f"{VIDEO_CAMERA_ENDPOINT_LABEL}:"
     body = "\n".join(line for line in prompt.splitlines() if not line.startswith(label)).rstrip()
-    return (
-        f"{body}\n{label} {endpoint.rstrip('.')}. "
-        "Match the ending keyframe and reveal only its planned subject and setting."
-    )
+    end = f"{body}\n{label} {endpoint.rstrip('.')}."
+    needs_still = scene.get("end_frame_requested")
+    if needs_still is None:
+        mode = scene.get("end_frame_mode")
+        needs_still = mode != "none" if mode else story_requires_ending_still(scene)
+    if needs_still:
+        end += " Match the ending keyframe and reveal only its planned subject and setting."
+    return end
 
 
 def select_camera_move(scene: dict, key: str) -> CameraMove:
@@ -387,12 +419,12 @@ def format_end_frame_purpose(scene: dict, *, has_next_scene: bool = True) -> str
     if match:
         kind, pose = match
         return f"Зачем нужен конечный кадр. {MATCH_CUT_LABELS[kind]}. {shorten(pose, width=220, placeholder='…')}"
-    if endpoint := story_camera_endpoint(scene):
-        return f"Конечный ракурс камеры. {shorten(endpoint, width=220, placeholder='…')}"
     from .story_visual_text import scene_approved_lettering
 
     if scene_approved_lettering(scene).get("end"):
         return "Зачем нужен конечный кадр. Показать читаемую надпись в композиции, на которой заканчивается движение камеры."
+    if endpoint := story_camera_endpoint(scene):
+        return f"Конечный ракурс камеры. {shorten(endpoint, width=220, placeholder='…')}"
     if not is_story_generation(scene.get("generation_mode")) or not scene.get("end_frame_requested"):
         return ""
     if not _scene_note(scene, "end_frame_prompt", "end_frame_prompt_ru"):
@@ -432,6 +464,9 @@ def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
     pose = _scene_note(scene, "cut_to_next", width=500)
     if pose and pose.casefold() not in prompt.casefold():
         prompt = f"{prompt}\n\nКонечная позиция в текущей сцене. {pose}"
+    light = _scene_note(scene, "lighting", width=500)
+    if light and light.casefold() not in prompt.casefold():
+        prompt += f"\n\nОсвещение то же, что на старте. {light}"
     from .story_visual_text import scene_approved_lettering
 
     endpoint = story_camera_endpoint(scene)
@@ -440,10 +475,15 @@ def stage_end_frame_prompt(scene: dict, prompt: str) -> str:
         return prompt
     camera_label = "Камера в конечном кадре."
     prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith(camera_label)).rstrip()
+    lettering_framing = ""
+    if has_lettering and not endpoint:
+        move = effective_camera_move(scene)
+        cue = "" if selected_camera_move(scene) else scene_camera_design(scene).get("camera_motion", "")
+        lettering_framing = " ".join(part for part in (move.label + "." if move else "", cue) if part)
     camera = " ".join(
         part.rstrip(".") + "." for part in (
             camera_label, "Покажи неподвижную композицию в точке остановки камеры.",
-            "Надпись целиком видна и читаема." if has_lettering else "", endpoint,
+            "Надпись целиком видна и читаема." if has_lettering else "", endpoint, lettering_framing,
         ) if part
     )
     return f"{prompt}\n\n{camera}"

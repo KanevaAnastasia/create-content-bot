@@ -406,8 +406,8 @@ def scenes_plan_requirements() -> dict[str, Any]:
             "Even if shot_type suggests top/overhead, the frame must still show grandma+cat+action large "
             "(e.g. hands and food dominant, characters not tiny). "
             "Between scenes vary shot type, camera angle or continuity focus while keeping recurring props consistent. "
-            "For veo3_fast use a single continuous shot with a locked camera: no cuts, zoom, "
-            "pan, tracking, reframing or time jumps; one simple main action."
+            "For veo3_fast use a single continuous shot, no cuts or time jumps, with one simple main action. "
+            "Use only the planned camera move and keep the food, hands and faces readable."
         ),
         "veo3_speech_text": (
             "if model is veo3 or veo3_fast, field text must be plain readable spoken text without stress markers, "

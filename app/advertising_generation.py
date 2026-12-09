@@ -12,7 +12,7 @@ from .advertising_speech import AdviceDialogueReviewRequired, regenerate_advice_
 from .grandma_editorial import GRANDMA_STORY_RULES, GRANDMA_PRODUCTION_RULES
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
-    normalize_camera_design, scene_camera_design,
+    VIDEO_LIGHTING_CONTINUITY, effective_camera_move, format_camera_summary, normalize_camera_design, scene_camera_design,
 )
 from .grandma_scene_contract import lock_episode_props, append_episode_prop_locks
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, extract_json_object, gemini_generate_sync
@@ -440,7 +440,10 @@ def generate_advertising_scene_plan(
         "(например, чистка мебели или кроссовок) или небольшой историей. Верни только строгий JSON-объект с ключами title, "
         "content_type и scenes. content_type: recipe, how_to или story. scenes: от 3 до 6 последовательных сцен по 8 секунд для Veo 3 Fast.\n"
         "Выбирай количество сцен по сюжету: достаточно 3 — не растягивай до 6. Каждая сцена обязана иметь: scene, speech_ru, action, visual_description, shot_type, characters, product_use, "
-        "continuity_anchors, retention_function, micro_events, camera_design (framing, planned_move=static, foreground_motion). "
+        "continuity_anchors, retention_function, micro_events, location, lighting, and camera_design. "
+        "Choose a motivated move for the opening or the visible result. Reserve static for a precise product demonstration "
+        "or a deliberate pause, and say why in static_reason. Keep any shoulder or door frame at the edge so the product stays visible. "
+        "Choose motion that works from a single starting image. "
         f"{speech_rule}"
         "Если это рецепт: хук/результат, ключевые шаги, финальная подача. Если how_to: проблема, подготовка, 2–3 понятных действия, "
         "видимый результат до/после. Если story: хук, завязка, развитие, поворот и финальный вывод. Не превращай нерецептурный источник в готовку.\n"
@@ -489,6 +492,12 @@ def generate_advertising_scene_plan(
             speech = "Показываю следующий шаг, а товар всё время остаётся у нас перед глазами."
         anchors = [_clean_text(item, 180) for item in candidate.get("continuity_anchors") or [] if _clean_text(item, 180)]
         anchors.append("та же единственная упаковка товара с приложенного референса")
+        previous = normalized[-1] if normalized else {}
+        location = _clean_text(candidate.get("location"), 300) or previous.get("location", "")
+        lighting = _clean_text(candidate.get("lighting"), 500)
+        lighting_transition_reason = _clean_text(candidate.get("lighting_transition_reason"), 500)
+        if location.casefold() == previous.get("location", "").casefold() and not lighting_transition_reason:
+            lighting = previous.get("lighting") or lighting
         normalized.append(
             {
                 "scene": index + 1,
@@ -502,7 +511,10 @@ def generate_advertising_scene_plan(
                 "display_action": action,
                 "visual_description": f"{_clean_text(candidate.get('visual_description') or action, 1000)} {product_lock_ru}",
                 "shot_type": _clean_text(candidate.get("shot_type"), 120) or "close-up",
-                "camera_design": {**normalize_camera_design(candidate.get("camera_design")), "planned_move": "static"},
+                "camera_design": normalize_camera_design(candidate.get("camera_design")),
+                "location": location,
+                "lighting": lighting,
+                "lighting_transition_reason": lighting_transition_reason,
                 "start_frame_state": _clean_text(candidate.get("start_frame_state"), 600),
                 "performance_direction": _clean_text(candidate.get("performance_direction"), 500),
                 "cut_to_next": _clean_text(candidate.get("cut_to_next"), 500),
@@ -529,6 +541,22 @@ def generate_advertising_scene_plan(
                 },
             }
         )
+    has_motion = any(
+        move.key not in {"static", "stationary_handheld"} if (move := effective_camera_move(scene))
+        else scene["camera_design"].get("camera_motion")
+        for scene in normalized
+    )
+    if not has_motion:
+        for scene in normalized:
+            design = scene["camera_design"]
+            if design.get("selected_move") or design.get("static_reason") or design.get("planned_move") == "stationary_handheld":
+                continue
+            # With only one image, an optical move can keep the existing set intact.
+            design.update(
+                planned_move="slow_zoom_in",
+                camera_motion="Ease in as the approved action begins and settle on its result. Keep the entire product visible.",
+            )
+            break
     normalized = lock_episode_props(normalized)
     if dialogue:
         from .advertising_style import apply_advice_dialogue
@@ -563,7 +591,7 @@ def format_advertising_scene_plan(scenes: list[dict[str, Any]], *, title: str, c
             f"Реплика: {speech}\n"
             f"Действие: {scene.get('display_action') or scene.get('action') or '—'}\n"
             f"Товар: {scene.get('product_use') or 'целиком виден в кадре'}\n"
-            f"План: {scene.get('shot_type') or '—'}"
+            f"Камера: {format_camera_summary(scene) or '—'}"
         )
     return "\n\n---\n\n".join(blocks)
 
@@ -580,8 +608,6 @@ def generate_advertising_production(
     # invariant here too, so resumed legacy sessions cannot request an EN render.
     languages = ["ru"]
     scenes_plan = lock_episode_props([dict(scene) for scene in scenes_plan])
-    for scene in scenes_plan:
-        scene["camera_design"] = {**scene_camera_design(scene), "planned_move": "static"}
     payload = {
         "scenes": [_production_scene_payload(scene) for scene in scenes_plan],
         "product_brief": product_brief,
@@ -598,7 +624,8 @@ def generate_advertising_production(
         "VIDEO: an 8-second Veo 3 Fast prompt for every target language. Refer to the item only as the product from the approved start frame. "
         "Do not repeat product_brief and do not describe its name, package, shape, cap, colors, label, logo or other appearance in video_prompt_by_lang. "
         "Preserve the approved start-frame appearance without introducing, removing, duplicating, redesigning or transforming the product. "
-        "Animate one simple approved action in one continuous shot with a locked camera, no cuts or movement of the camera, "
+        "Animate one simple approved action in one continuous shot with no cuts. Use only its approved camera_design and keep "
+        "the product fully visible during the move. Keep the approved scene lighting through the whole shot. Include the "
         "spoken phrase with accurate lip sync, no subtitles, no added on-screen text except the preserved original package label/logo, "
         "no watermark and no background music. "
         "Preserve the approved scene text verbatim in speech_by_lang.ru, even when long. Do not shorten or rewrite it. Use only scene.characters as the cast; animals drawn on packaging are not live characters. video_prompt_by_lang must include the exact corresponding "
@@ -621,6 +648,8 @@ def generate_advertising_production(
             start_prompt = f"Вертикальный кадр 9:16. {scene.get('display_action') or scene.get('action')}. {lock_ru}"
         elif lock_ru not in start_prompt:
             start_prompt = f"{start_prompt}\n\n{lock_ru}"
+        if (light := _clean_text(scene.get("lighting"), 500)) and light.casefold() not in start_prompt.casefold():
+            start_prompt += f"\n\nОсвещение. {light}"
         raw_speech = candidate.get("speech_by_lang") if isinstance(candidate.get("speech_by_lang"), dict) else {}
         raw_video = candidate.get("video_prompt_by_lang") if isinstance(candidate.get("video_prompt_by_lang"), dict) else {}
         speech_by_lang: dict[str, str] = {}
@@ -644,6 +673,11 @@ def generate_advertising_production(
                 video = f"{video} {video_continuity}".strip()
             if not user_feedback:
                 start_prompt, video = apply_camera_design(scene, start_prompt, video)
+            cue = scene_camera_design(scene).get("camera_motion")
+            if effective_camera_move(scene) and cue and cue not in video:
+                video += f"\nCamera timing and focus: {cue}"
+            if VIDEO_LIGHTING_CONTINUITY not in video:
+                video += f"\n{VIDEO_LIGHTING_CONTINUITY}"
             speech_by_lang[language] = speech
             video_by_lang[language] = video
         scene_out = dict(scene)

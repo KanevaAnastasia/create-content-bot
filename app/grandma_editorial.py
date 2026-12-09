@@ -152,9 +152,9 @@ improve. Preserve every word and speaker. Keep editorial analysis out of spoken
 lines. Use only the approved cast. A product-label illustration or a negative
 mention does not add a live character. Stage the first frame BEFORE the main
 action, then show a small, physically executable sequence within the duration.
-Use one continuous locked-camera shot with one simple main action by default.
-When the scene has a non-static camera preset, use only that planned movement
-from the approved start frame. Keep the subject and critical actions visible.
+Use one continuous shot with one simple main action. Execute only the movement
+planned from the approved start frame. Keep the subject and critical actions visible.
+Hold the framing when the approved plan calls for a fixed composition.
 No cuts, inserts, montage, time jumps or time lapse inside a recipe scene.
 Preparation and elapsed time happen BETWEEN
 scenes, off camera; start the next scene with the specified prepared state.

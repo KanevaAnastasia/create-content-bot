@@ -70,6 +70,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "shot_type",
     "location",
     "lighting",
+    "lighting_transition_reason",
     "color_palette",
     "location_segment",
     "location_transition",

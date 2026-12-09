@@ -19,9 +19,11 @@ from typing import Any
 from . import inner_boss_mix
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL,
+    VIDEO_LIGHTING_CONTINUITY,
     append_story_camera_endpoint, append_story_video_priority, apply_camera_design,
     effective_camera_move, format_camera_summary, format_end_frame_purpose, format_scene_priority, next_shot_match, prefix_camera_move,
     scene_camera_design, stage_end_frame_prompt, story_camera_endpoint, story_camera_reveal_allowed,
+    story_requires_ending_still,
 )
 from .day_story_silent import SILENT_KEY
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
@@ -1629,6 +1631,11 @@ def _story_camera_direction(
 
 def _planned_story_camera(scene, index, mode, previous, *, approved=False, discipline=False):
     design = scene_camera_design(scene)
+    has_fixed_framing = mode in {FORK, TWO_LIVES} or (design.get("framing") and not design.get("camera_motion"))
+    if has_fixed_framing and not (design.get("selected_move") or design.get("planned_move")):
+        if str(scene.get("camera_direction") or "").strip().casefold() == "locked-off camera":
+            design.pop("camera_motion", None)
+            return design, "locked-off camera"
     requested = design.get("camera_motion") or scene.get("camera_direction") or scene.get("camera_movement")
     if discipline or mode in LABELS:
         preset = design.get("planned_move")
@@ -1642,7 +1649,8 @@ def _planned_story_camera(scene, index, mode, previous, *, approved=False, disci
 
     motion = design.get("camera_motion")
     if preset := design.get("planned_move"):
-        if preset == "tilt_up" and not (scene.get("story_camera_reveal_requested") or discipline and design.get("end_framing")):
+        reveal = discipline and design.get("end_framing") and design.get("requires_end_frame") is not False
+        if preset == "tilt_up" and not (scene.get("story_camera_reveal_requested") or reveal):
             design["planned_move"] = "slow_zoom_in"
             design.pop("camera_motion", None)
             return design, STORY_SAFE_ZOOM_IN_DIRECTION
@@ -2065,7 +2073,7 @@ def generate_story_scene_plan(
         "grandma_age (young/current/none), cat_present, time_period (present/past), "
         "characters (grandma, cat и/или id из characters), continuity_anchors, location_segment, "
         "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
-        "location_transition (true/false), transition_note, match_cut, next_start_pose.\n"
+        "location_transition (true/false), transition_note, lighting_transition_reason, match_cut, next_start_pose.\n"
         "Все clip_visuals одного beat подтверждают ПОЛНЫЙ смысл narration_excerpt, а не отдельные обрывки слов. "
         "Первый clip_visual сразу устанавливает весь смысловой тезис; следующие развивают его визуально. "
         f"{camera_instruction}{sound_instruction}"
@@ -2260,12 +2268,18 @@ def generate_story_scene_plan(
             locked_environment=environment_locks.get(time_period),
             allow_transition=location_transition,
         )
-        if narrative_format == DAY_STORY:
+        lighting_transition_reason = " ".join(str(candidate.get("lighting_transition_reason") or "").split())[:500]
+        if not continuous and lighting_transition_reason:
             lighting = str(candidate.get('lighting') or '').strip() or lighting
         environment_locks[time_period] = (location, lighting, color_palette)
         camera_design, camera_direction = _planned_story_camera(
             candidate, index, narrative_format, previous_camera_direction, discipline=discipline_project,
         )
+        if discipline_project and camera_design.get("end_framing"):
+            camera_design.setdefault(
+                "requires_end_frame",
+                camera_design.get("planned_move") == "tilt_up",
+            )
         previous_camera_direction = camera_direction
         if reference_style_only:
             era_style = ""
@@ -2322,6 +2336,7 @@ def generate_story_scene_plan(
                 "next_start_pose": str(candidate.get("next_start_pose") or "").strip()[:500],
                 "location": location,
                 "lighting": lighting,
+                "lighting_transition_reason": lighting_transition_reason,
                 "color_palette": color_palette,
                 "location_segment": str(candidate.get("location_segment") or "").strip(),
                 "location_transition": location_transition,
@@ -2806,7 +2821,7 @@ def generate_story_production(
         "Continue the approved camera path without a reset. Keep each clip unbroken and its own cast on model. "
         if continuous else
         "When a camera preset is missing, use the scene's camera_direction literally. "
-        "Allow a planned reveal with camera_design.end_framing between the approved starting and ending images. "
+        "Allow a planned reveal with camera_design.requires_end_frame=true between the approved starting and ending images. "
         "Without an approved reveal, replace tilt up, pan up or bottom-to-top camera travel with a slow optical zoom-in that remains strictly "
         "inside the existing source-image boundaries and never reveals or generates space outside the frame, especially the ceiling. "
         "Later clips may use the approved varied tracking shot, POV shot, optical zoom-in, over-the-shoulder shot, gentle orbit shot "
@@ -2816,7 +2831,7 @@ def generate_story_production(
         camera_instruction = (
             "Respect each approved camera preset, or camera_direction if there is no preset. "
             "Keep the camera inside the source-image boundaries unless the approved move calls for a reveal. "
-            "For camera_design.end_framing, reveal only the composition in the approved ending image. "
+            "For a reveal with an ending image, reveal only its planned subject and setting. "
         )
     prompt = (
         "Create production prompts for an approved narrated story timeline. Return only a JSON object with key prompts, "
@@ -2825,8 +2840,9 @@ def generate_story_production(
         "that are already visible in the opening frame. Exclude only characters whose later entrance is explicit in the action. "
         "If everyone is visible at the start, use the full list. An approved match_cut with cut_to_next and next_start_pose "
         "requires an ending still of the outgoing scene in its own location, including when only the background changes at the edit. "
-        "A later entrance, approved end lettering, or camera_design.end_framing requires an ending still. "
-        "Use the specified end_framing as the final viewpoint and composition. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
+        "A later entrance, approved end lettering, or camera_design.requires_end_frame=true requires an ending still. "
+        "Use end_framing as the final viewpoint or cut_to_next for the changed state. For legacy plans with no "
+        "requires_end_frame marker, an end_framing requests the ending still. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
         "Use start_frame_state as the exact frozen starting pose and prop state. If it contradicts the later action, "
         "the frozen state takes priority. Show the visible gap before sitting, touching, picking up or closing an object. "
@@ -2838,7 +2854,8 @@ def generate_story_production(
         "If two props meet, replace one another or look similar, give each a distinct material, exact count, "
         "position and visible role. Treat multiple views in a prop reference sheet as one object. "
         "Explicitly include location, lighting, color_palette and any approved detail visible at the start. "
-        "A planned change of light is allowed at the same location. Change the physical setting only when the approved scene has location_transition=true; "
+        "Use the approved lighting as written. Only shift light across cuts when the approved plan establishes a "
+        "motivated change of light or location. Change the physical setting only when the approved scene has location_transition=true; "
         "then visually establish the motivated arrival described in transition_note and keep that new setting continuous in following clips. "
         "Never invent an unapproved change of setting. Use only the framing at the start of the planned shot. "
         + style_instruction
@@ -2891,7 +2908,8 @@ def generate_story_production(
         outgoing_match = index + 1 < len(safe_scenes_plan) and next_shot_match(scene) is not None
         end_lettering = scene_approved_lettering(scene).get("end")
         endpoint = story_camera_endpoint(scene)
-        end_frame_requested = bool(arriving or outgoing_match or end_lettering or endpoint)
+        end_frame_requested = bool(arriving or outgoing_match or end_lettering or story_requires_ending_still(scene))
+        scene["end_frame_requested"] = end_frame_requested
         end_prompt = "пусто"
         if arriving:
             labels = scene.get("story_character_labels") or {}
@@ -2909,11 +2927,11 @@ def generate_story_production(
             )
             if arriving:
                 end_prompt += f" После появления в кадре видны: {arriving_names}."
-        if (end_lettering or endpoint) and end_prompt == "пусто":
+        if end_frame_requested and end_prompt == "пусто":
             end_prompt = str(candidate.get("end_frame_prompt_ru") or "").strip()
             if not end_prompt or end_prompt.casefold() == "пусто":
                 end_prompt = "Конечный момент действия в той же локации."
-        if end_lettering or endpoint:
+        if end_frame_requested:
             end_prompt = stage_end_frame_prompt(scene, end_prompt)
         reconstruction = scene.get("project_slug") == "discipline" and scene.get("time_period") == "past"
         reconstruction = reconstruction and scene.get(MODE_KEY) not in STORY_CAST_MODES
@@ -2956,6 +2974,8 @@ def generate_story_production(
             camera_cue = scene_camera_design(scene).get("camera_motion")
             if camera_cue:
                 video_prompt += f" Camera timing and focus: {camera_cue}"
+        if scene.get("lighting") and VIDEO_LIGHTING_CONTINUITY not in video_prompt:
+            video_prompt += f"\n{VIDEO_LIGHTING_CONTINUITY}"
         video_prompt = append_story_camera_endpoint(scene, video_prompt)
         video_prompt = prefix_camera_move(scene, video_prompt)
         scene["motion_timing"] = motion_timing_for_story_scene(scene, generation_duration)

@@ -273,6 +273,20 @@ def test_manual_frame_setup_for_future_scene_and_independent_prompt_edits(tmp_pa
     assert single["end_image"] is None and "kling_keyframes" not in single
 
 
+def test_inner_boss_camera_stop_can_use_only_the_starting_still():
+    scene = parse_script(
+        "Сцена 1. У стола · 5 секунд\n"
+        "Герой выравнивает раскрытую книгу.\n"
+        "Движение камеры: dolly_in\n"
+        "Конечный ракурс: Руки и книга остаются в центре.\n"
+        "Последний кадр: не нужен"
+    )[0]
+    assert scene["end_frame_mode"] == "none"
+    prompt = workflow._video_prompt_for_review(scene)
+    assert "Руки и книга остаются в центре." in prompt
+    assert "ending keyframe" not in prompt.lower()
+
+
 def test_script_can_set_last_frame_requirement_independently_of_cast():
     source = "Сцена 1\nГерой открывает глаза. Появляется Босс.\nПоследний кадр: не нужен"
     single, = parse_script(source)

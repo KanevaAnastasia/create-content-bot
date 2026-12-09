@@ -138,7 +138,8 @@ def parse_script(text: str) -> list[dict]:
             scene.update(project_slug="discipline", generation_mode="story")
         if lettering:
             scene[APPROVED_LETTERING_KEY] = lettering
-        if (lettering.get("end") or story_camera_endpoint(scene)) and scene.get("end_frame_mode") != "upload":
+        mode = scene.get("end_frame_mode")
+        if mode != "upload" and (lettering.get("end") or (not mode and story_camera_endpoint(scene))):
             scene["end_frame_mode"] = "generate"
     return scenes
 
