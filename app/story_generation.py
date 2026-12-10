@@ -1657,8 +1657,15 @@ def _story_camera_direction(
 
 def _planned_story_camera(scene, index, mode, previous, *, approved=False, discipline=False):
     design = scene_camera_design(scene)
-    if mode == BOOK_IDEAS and not design.get("selected_move") and not scene_approved_lettering(scene).get("end"):
-        design["requires_end_frame"] = False
+    if mode == BOOK_IDEAS and not design.get("selected_move"):
+        for key in ("camera_motion", "camera_prompt_en", "end_framing"):
+            design.pop(key, None)
+        design.update(
+            planned_move="static",
+            static_reason="Один боковой ракурс показывает исходную ситуацию, жест и его результат.",
+            requires_end_frame=bool(scene_approved_lettering(scene).get("end")),
+        )
+        return design, "locked-off camera"
     has_fixed_framing = mode in {FORK, TWO_LIVES} or (design.get("framing") and not design.get("camera_motion"))
     if has_fixed_framing and not (design.get("selected_move") or design.get("planned_move")):
         if str(scene.get("camera_direction") or "").strip().casefold() == "locked-off camera":
@@ -1917,6 +1924,13 @@ def generate_story_scene_plan(
     semantic_beats = visual_beats or book_beats or build_semantic_narration_beats(voiceover_text, duration_sec, alignment)
     windows = (_history_beat_clips(semantic_beats) if narrative_format in FLEXIBLE_SHOT_MODES else
                _expand_semantic_beats_to_clips(semantic_beats, continuous=bool(short_format)))
+    if book_beats:
+        narration = build_narration_windows_for_intervals(
+            voiceover_text, duration_sec, alignment,
+            [(clip["start_sec"], clip["end_sec"]) for clip in windows],
+        )
+        for clip, excerpt in zip(windows, narration):
+            clip["narration_excerpt"] = excerpt["narration_excerpt"]
     if normalized_generation_mode == "visualization":
         windows = _apply_visualization_final_clip_policy(windows, visualization_output_policy)
     clips_key = "semantic_clips" if narrative_format in FLEXIBLE_SHOT_MODES else "continuous_clips" if continuous else ("four_second_clips" if short_format else "three_second_clips")
@@ -2054,7 +2068,17 @@ def generate_story_scene_plan(
             "Две горизонтальные панели со стабильной границей. Используй синхронное движение камеры в панелях. "
             "Время сверху и снизу может расходиться по сценарию. Переходы по совпадающей позе. "
         )
-    if discipline_project:
+    if narrative_format == BOOK_IDEAS:
+        camera_instruction = (
+            "Первый клип под названием книги сразу показывает конкретную ситуацию из примера первого тезиса. "
+            "Сама книга может быть реквизитом, если её присутствие объясняет действие. "
+            "Для каждого клипа по narration_excerpt выбери один наглядный момент: что герой видит, "
+            "что это побуждает его сделать и какая перемена становится видна. Если пример занимает несколько "
+            "клипов, распредели моменты по их фрагментам речи. Общий semantic_beat даёт контекст всей мысли. "
+            "Камера неподвижна, профиль сбоку. В start_frame_state покажи причину до реакции. "
+            "В cut_to_next укажи наблюдаемое изменение. В выделенных местах оставь поле под титры. "
+        )
+    elif discipline_project:
         camera_instruction += DISCIPLINE_CAMERA_RULES
     location_instruction = (
         "В клипах непрерывной линии сохраняй исходную локацию и выставляй location_transition=false. "
@@ -2116,9 +2140,14 @@ def generate_story_scene_plan(
         "characters (grandma, cat и/или id из characters), continuity_anchors, location_segment, "
         "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
         "location_transition (true/false), transition_note, lighting_transition_reason, match_cut, next_start_pose.\n"
-        "Все clip_visuals одного beat подтверждают ПОЛНЫЙ смысл narration_excerpt, а не отдельные обрывки слов. "
-        "Первый clip_visual сразу устанавливает весь смысловой тезис; следующие развивают его визуально. "
-        f"{camera_instruction}{sound_instruction}"
+        + (
+            "Каждый clip_visual показывает именно свой фрагмент речи и продвигает общий пример абзаца. "
+            "Если звучит название тезиса, покажи ситуацию, которую раскроет следующий фрагмент. "
+            if narrative_format == BOOK_IDEAS else
+            "Все clip_visuals одного beat подтверждают ПОЛНЫЙ смысл narration_excerpt, а не отдельные обрывки слов. "
+            "Первый clip_visual сразу устанавливает весь смысловой тезис; следующие развивают его визуально. "
+        )
+        + f"{camera_instruction}{sound_instruction}"
         "Выбери основную начальную физическую локацию современного слоя и верни её в scenario_environment с полями location, "
         "lighting и color_palette. Сохраняй архитектуру, ключевой реквизит, основу света и палитру. "
         f"{location_instruction}"
@@ -2874,6 +2903,13 @@ def generate_story_production(
             "Keep the camera inside the source-image boundaries unless the approved move calls for a reveal. "
             "For a reveal with an ending image, reveal only its planned subject and setting. "
         )
+    if any(scene.get(MODE_KEY) == BOOK_IDEAS for scene in safe_scenes_plan):
+        camera_instruction = (
+            "For book-idea clips, keep the approved side view locked unless the user selected a different camera move. "
+            "Show the cause before the reaction. The start image includes the cue, prop and usable space for the gesture. "
+            "Animate the visible response from that pose, with the result in the same framing. A normal cut, or just a changed "
+            "hand or prop position, needs only the starting image. Respect any explicitly required ending lettering. "
+        )
     prompt = (
         "Create production prompts for an approved narrated story timeline. Return only a JSON object with key prompts, "
         "one item per input scene in exactly the same order. Each item has start_frame_prompt_ru, video_prompt_en, "
@@ -2882,6 +2918,8 @@ def generate_story_production(
         "If everyone is visible at the start, use the full list. An approved match_cut with cut_to_next and next_start_pose "
         "requires an ending still of the outgoing scene in its own location, including when only the background changes at the edit. "
         "A later entrance, approved end lettering, or camera_design.requires_end_frame=true requires an ending still. "
+        "When using end_framing for a camera reveal, state what becomes newly visible. If an object or face is "
+        "already visible in the approved START, it cannot be the reveal at END. "
         "Use end_framing as the final viewpoint or cut_to_next for the changed state. For legacy plans with no "
         "requires_end_frame marker, an end_framing requests the ending still. Otherwise return 'пусто' for end_frame_prompt_ru.\n"
         "START: self-contained Russian vertical 9:16 still frame at time zero, immediately before the first movement. "
@@ -2980,10 +3018,12 @@ def generate_story_production(
             end_prompt = stage_end_frame_prompt(scene, end_prompt)
         reconstruction = scene.get("project_slug") == "discipline" and scene.get("time_period") == "past"
         reconstruction = reconstruction and scene.get(MODE_KEY) not in STORY_CAST_MODES
-        # Motion in cast-led stories uses the accepted action and camera; a second
-        # free-form camera interpretation can contradict the approved blocking.
-        video_prompt = (_fallback_video_prompt(scene) if reconstruction or scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY} else
-                        str(candidate.get("video_prompt_en") or "").strip() or _fallback_video_prompt(scene))
+        # A second free-form camera interpretation can contradict approved blocking.
+        use_approved_action = (
+            reconstruction or scene.get(MODE_KEY) in {*STORY_CAST_MODES, DAY_STORY}
+            or (scene.get(MODE_KEY) == BOOK_IDEAS and not user_feedback)
+        )
+        video_prompt = "" if use_approved_action else str(candidate.get("video_prompt_en") or "").strip()
         if not video_prompt.lower().startswith(required_prefix.lower()):
             video_prompt = _fallback_video_prompt(scene)
         short_format = SHORT_FORMATS.get(scene.get(MODE_KEY))

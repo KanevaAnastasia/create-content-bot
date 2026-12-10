@@ -194,13 +194,45 @@ def test_book_ideas_use_start_only_for_planned_camera_motion_but_keep_readable_e
         'match_cut': 'gesture', 'next_start_pose': 'Рука рядом с коробкой', 'cut_to_next': 'Склейка по руке.',
     }
     inscribed = {**scene, APPROVED_LETTERING_KEY: {'end': 'Show "DONE" centered on the box lid.'}}
-    monkeypatch.setattr(story_generation, 'gemini_generate_sync', lambda *args, **kwargs: '{"prompts":[]}')
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', lambda *args, **kwargs: json.dumps({
+        'prompts': [{'video_prompt_en': '4-second Kling 3.0 image-to-video shot. No audio. Reveal a new room.'}],
+    }))
     first, second = story_generation.generate_story_production([scene, inscribed])['json_plan']
     assert first['end_frame_requested'] is False
     assert first['end_frame_prompt'] == 'пусто'
+    assert first['camera_design']['planned_move'] == 'static'
+    assert 'end_framing' not in first['camera_design']
     assert 'Kling 3.0 image-to-video shot' in first['video_prompt']
+    assert 'Reveal a new room' not in first['video_prompt']
+    assert 'Вася ставит коробку на полку' in first['video_prompt']
     assert second['end_frame_requested'] is True
     assert 'DONE' in second['end_frame_prompt']
+
+
+def test_book_clips_get_only_the_words_spoken_during_their_own_window(monkeypatch):
+    text = (
+        'Идеи книги за минуту.\n\n'
+        'Заметный сигнал. После ужина Вася подходит к столу и видит раскрытую книгу. '
+        'Он ставит чашку рядом со страницей и начинает читать.'
+    )
+    prompts = []
+
+    def writer(prompt, **kwargs):
+        prompts.append(prompt)
+        return '{"scenes":[]}'
+
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', writer)
+    result = story_generation.generate_story_scene_plan(
+        source_story='Книга.', voiceover_text=text, duration_sec=20, alignment={},
+        project_slug='discipline', discipline_mode=modes.BOOK_IDEAS,
+        project_characters=[{'id': 'vasily', 'display_name': 'Василий', 'description': 'герой'}],
+    )
+    clips = [scene for scene in result['json_plan'] if scene['semantic_beat'] == 2]
+    assert len(clips) > 1
+    assert sum('раскрытую книгу' in scene['narration_excerpt'] for scene in clips) == 1
+    assert sum('начинает читать' in scene['narration_excerpt'] for scene in clips) == 1
+    assert 'Первый клип под названием книги' in prompts[0]
+    assert 'От крупной детали к лицу часто подходит tilt_up' not in prompts[0]
 
 
 @pytest.mark.parametrize("mode", modes.SHORT_FORMATS)
@@ -410,9 +442,12 @@ def test_short_plans_preserve_clip_timing_and_follow_mode_camera_rules(monkeypat
         assert all(0 <= row['duration_sec'] - row['timeline_duration_sec'] < 1.01 for row in plan)
     else:
         assert all(row['duration_sec'] >= 4 for row in plan)
-    assert all(row['camera_direction'] != 'locked-off camera' for row in plan)
-    assert plan[0]['camera_direction'] == 'orbit shot'
-    assert 'stationary_handheld' in captured[0]
+    if mode == modes.BOOK_IDEAS:
+        assert all(row['camera_direction'] == 'locked-off camera' for row in plan)
+    else:
+        assert all(row['camera_direction'] != 'locked-off camera' for row in plan)
+        assert plan[0]['camera_direction'] == 'orbit shot'
+        assert 'stationary_handheld' in captured[0]
     assert sum(row['timeline_duration_sec'] for row in plan)==pytest.approx(12.4)
     result=story_generation.generate_story_production(scenes_plan=plan)['json_plan']
     assert all(MOTION_RULES in row['video_prompt'] for row in result)
