@@ -314,6 +314,7 @@ def persist_image_candidate(session: dict[str, Any], *, scene_idx: int, candidat
         row.liked = bool(candidate.get("liked"))
         row.approved_for_video = bool(candidate.get("approved_for_video"))
         db.commit()
+    candidate["media_uri"] = media_uri
     persist_generation_artifact(
         session,
         artifact_type=f"scene_{str(candidate.get('kind') or 'start')}_image",

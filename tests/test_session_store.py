@@ -31,6 +31,7 @@ from app.scene_media_candidates import (
     register_video_candidate,
     resolve_latest_approved_scene_video_for_final_build,
     resolve_scene_video_for_production,
+    selected_image_bytes_for_video,
 )
 from app.scene_media_store import (
     persist_image_candidate,
@@ -1863,6 +1864,18 @@ def test_reaction_like_works_after_memory_clear(monkeypatch):
     assert restored is not None
     restored_scene = restored["production"]["json_plan"][0]
     assert restored_scene["image_candidates"][0]["liked"] is True
+
+
+def test_saved_end_frame_uses_candidate_file_when_inline_copy_is_damaged(monkeypatch, tmp_path):
+    _install_sqlite(monkeypatch)
+    monkeypatch.setenv("SCENE_MEDIA_ARTIFACTS_DIR", str(tmp_path))
+    scene = {"scene": 1, "text": "Scene"}
+    session = {"production": {"json_plan": [scene]}}
+    candidate = register_image_candidate(scene, kind="end", image_bytes=b"original frame")
+    persist_image_candidate(session, scene_idx=0, candidate=candidate)
+    candidate["image_b64"] = "YnJva2Vu"
+
+    assert selected_image_bytes_for_video(scene, kind="end") == b"original frame"
 
 
 def test_rebuild_production_session_restores_message_index(monkeypatch):

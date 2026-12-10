@@ -588,7 +588,11 @@ def selected_image_bytes_for_video(scene: dict[str, Any], *, kind: str = "start"
     selected = resolve_scene_image_for_video(scene, kind=kind)
     if selected is None:
         return None
-    return _decode_b64(str(selected.get("image_b64") or "")) or read_media_uri_bytes(str(selected.get("media_uri") or ""))
+    try:
+        stored = read_media_uri_bytes(selected.get("media_uri"))
+    except OSError:
+        stored = None
+    return stored or _decode_b64(selected.get("image_b64"))
 
 
 def selected_video_bytes_for_production(scene: dict[str, Any], language: str) -> bytes | None:
