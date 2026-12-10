@@ -31,6 +31,16 @@ from app.pipeline import (
 from app.generation_modes import GENERATION_MODE_LONG
 
 
+@pytest.fixture(autouse=True)
+def skip_random_neighbor_cat_casting(monkeypatch):
+    from app.character_catalog import maybe_choose_romantic_subplot
+
+    monkeypatch.setattr(
+        pipeline_llm_steps, "maybe_choose_romantic_subplot",
+        lambda: maybe_choose_romantic_subplot(random_fn=lambda: 0.9),
+    )
+
+
 def _long_scene(scene: int, *, model: str = "veo3_fast", action: str | None = None) -> dict:
     return {
         "scene": scene,
@@ -459,7 +469,7 @@ def test_pipeline_llm_steps_initial_plan_keeps_full_scene_rules():
     assert "dish_audience_type=neutral" in prompt
     assert pipeline_llm_steps.RUSSIAN_YO_RULE in prompt
     assert "Не добавляй лишних персонажей" in prompt
-    assert "только крупный план, не средний и не средне-крупный" in prompt
+    assert "когда важен отклик кота, держи в кадре его лицо или лапы" in prompt
     assert "не вставляй в результат громоздкие служебные метки" in prompt
     assert "подробные описания внешности" in prompt
     assert "ВЕСЬ ролик" in prompt
@@ -509,11 +519,59 @@ def test_scenes_payload_can_enable_romantic_drama(monkeypatch):
     assert payload["character_short_descriptions"]["cat"] == "рыжий кот"
 
 
-def test_scenes_payload_does_not_auto_enable_romantic_drama():
-    payload = pipeline_llm_steps.build_scenes_plan_payload("пирог", "замесить и испечь", "", [])
+def test_sponsored_scenes_payload_does_not_draw_for_romantic_drama(monkeypatch):
+    def unexpected_draw():
+        raise AssertionError("A sponsored episode must not add neighbor cats by chance")
+
+    monkeypatch.setattr(pipeline_llm_steps, "maybe_choose_romantic_subplot", unexpected_draw)
+    payload = pipeline_llm_steps.build_scenes_plan_payload(
+        "пирог", "замесить и испечь", "", [], sponsored_content=True,
+    )
 
     assert payload["romantic_drama_subplot"]["enabled"] is False
     assert payload["romantic_drama_subplot"]["characters"] == []
+
+
+def test_scene_planner_keeps_neighbor_cat_requested_in_generation_comment(monkeypatch):
+    scenes = [
+        {"scene": index, "characters": ["grandma", "cat", "zaya"], "action": "Бабушка подаёт пирог. Белая кошка подходит к рыжему коту.", "text": "Я пеку пирог."}
+        for index in range(1, 4)
+    ]
+
+    async def fake_model(_prompt, **_kwargs):
+        return json.dumps(scenes, ensure_ascii=False)
+
+    monkeypatch.setattr(pipeline_llm_steps, "gemini_text", fake_model)
+    plan = asyncio.run(pipeline.generate_scenes_plan(
+        "пирог", full_recipe_text="Испечь пирог.", generation_comment="Добавь Заю.",
+    ))
+    assert plan["romantic_drama_subplot"]["characters"] == ["zaya"]
+    assert all("zaya" in scene["characters"] for scene in plan["json_plan"])
+
+
+def test_scene_planner_removes_markiz_when_the_draw_selects_only_zaya(monkeypatch):
+    scenes = [
+        {
+            "scene": index, "characters": ["grandma", "cat", "zaya", "markiz"],
+            "action": "Бабушка подаёт пирог. Маркиз выглядывает из-за окна.",
+            "text": "Я пеку пирог.",
+            "romantic_drama_episode": {"markiz_arc": "Маркиз наблюдает из-за окна."},
+        }
+        for index in range(1, 4)
+    ]
+
+    async def fake_model(_prompt, **_kwargs):
+        return json.dumps(scenes, ensure_ascii=False)
+
+    monkeypatch.setattr(pipeline_llm_steps, "gemini_text", fake_model)
+    monkeypatch.setattr(pipeline_llm_steps, "maybe_choose_romantic_subplot",
+                        lambda: {"enabled": True, "characters": ["zaya"]})
+    plan = asyncio.run(pipeline.generate_scenes_plan("пирог", full_recipe_text="Испечь пирог."))
+    assert plan["romantic_drama_subplot"]["characters"] == ["zaya"]
+    assert all(scene["characters"] == ["grandma", "cat", "zaya"] for scene in plan["json_plan"])
+    assert all("Бабушка подаёт пирог" in scene["action"] for scene in plan["json_plan"])
+    assert "черно-белый кот" not in json.dumps(plan["json_plan"], ensure_ascii=False).lower()
+    assert len({scene["romantic_drama_beat"] for scene in plan["json_plan"]}) == 3
 
 
 def test_generate_scenes_plan_keeps_drama_in_data_not_approval_text(monkeypatch):
@@ -1284,7 +1342,7 @@ def test_normalize_frame_prompts_adds_scene_metadata_and_framing():
     assert out[0]["characters"] == ["grandma", "cat", "zaya"]
     assert out[0]["romantic_drama_beat"] == "Белая кошка машет рыжему коту за окном"
     assert "Крупный план" in out[0]["start_frame_prompt_ru"]
-    assert "Фоновая драма этой сцены: Белая кошка машет рыжему коту за окном" in out[0]["start_frame_prompt_ru"]
+    assert "Коты в начале сцены: По эпизоду «Белая кошка машет рыжему коту за окном»" in out[0]["start_frame_prompt_ru"]
     assert "Бабушка должна быть видна полностью в кадре, лицо и голова бабушки полностью внутри кадра." in out[0]["start_frame_prompt_ru"]
     assert "лицо и голова бабушки полностью внутри кадра" in out[0]["start_frame_prompt_ru"]
     assert "Ровно один рыжий cartoon cat обязательно есть в кадре" in out[0]["start_frame_prompt_ru"]
@@ -1314,7 +1372,7 @@ def test_generate_frame_prompts_for_approval_builds_plan(monkeypatch):
     assert "описание блюда" in captured_prompt["text"]
     assert "подробные описания ингредиентов" in captured_prompt["text"]
     assert "romantic_drama_beat" in captured_prompt["text"]
-    assert "using concrete pose, distance, gaze, blocking or object interaction" in captured_prompt["text"]
+    assert "where each cat is and where it looks before the gesture" in captured_prompt["text"]
     assert "верхние примерно 30% кадра должны оставаться свободными" in captured_prompt["text"]
     assert "не делай пустую искусственную полосу сверху" in captured_prompt["text"]
     assert "fruit-only first-moment exception" in captured_prompt["text"]
@@ -1397,11 +1455,11 @@ def test_generate_full_production_with_approved_frames(monkeypatch):
     assert scene["model"] == "veo3_fast"
     assert scene["voice_provider"] == "none"
     assert scene["start_frame_prompt"]
-    assert "Фоновая драма этой сцены: белая кошка машет рыжий кот за окном" in scene["start_frame_prompt"]
+    assert "Коты в начале сцены: По эпизоду «белая кошка машет рыжий кот за окном»" in scene["start_frame_prompt"]
     assert "voice_lock_full:" in scene["video_prompt"]
     assert "title_safe_top_30:" not in scene["video_prompt"]
     assert "верхние примерно 30%" in scene["start_frame_prompt"]
-    assert "background romantic drama beat: белая кошка машет рыжий кот за окном" in scene["video_prompt"]
+    assert "Cat interaction: белая кошка машет рыжий кот за окном" in scene["video_prompt"]
     assert "Zaya" not in scene["video_prompt"]
     assert "Timosha" not in scene["video_prompt"]
     assert "Markiz" not in scene["video_prompt"]

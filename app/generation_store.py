@@ -64,6 +64,8 @@ SCENE_META_SNAPSHOT_KEYS = (
     "visual_description",
     "retention_function",
     "micro_events",
+    "romantic_drama_episode",
+    "romantic_drama_beat",
     "continuity_anchors",
     "continuity_state",
     "dish_description",

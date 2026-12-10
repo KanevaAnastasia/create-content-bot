@@ -69,6 +69,10 @@ def add_image_atmosphere(prompt: str) -> str:
         "For a waist-up shot, keep grandma's face, hands and food clearly visible. ",
     )
     text = text.replace("Камера сбоку от бабушки, видит её лицо в три четверти, руки и варочную поверхность. ", "")
+    text = text.replace(
+        "Кот и игрушка находятся вдали от плиты и горячей посуды. ",
+        "Кот находится вдали от плиты и горячей посуды. Если в сцене есть игрушка, держи её в той же безопасной зоне. ",
+    )
     authored = text.replace(SOVIET_IMAGE_ATMOSPHERE, "").replace(KITCHEN_LAYOUT_RULES, "").strip()
     stove_in_frame = bool(_STOVE_IN_FRAME.search(authored))
     if not stove_in_frame:

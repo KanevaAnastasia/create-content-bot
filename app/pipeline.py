@@ -34,7 +34,7 @@ from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
 )
 from .assets import ASSETS
-from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
+from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, disabled_romantic_subplot, sanitize_character_names_and_keys
 from .constants import ELEVENLABS_VOICE_ID_ENV_NAME
 from .formatting import (
     build_human_readable_plan,
@@ -336,9 +336,8 @@ def _romantic_subplot_from_scenes(
             if isinstance(ch, str) and ch.strip():
                 scene_characters.add(ch.strip().lower())
         raw = scene.get("romantic_drama_episode")
-        if isinstance(raw, dict) and raw:
+        if isinstance(raw, dict) and raw and not episode:
             episode = raw
-            break
     if not subplot.get("enabled") and (episode or "zaya" in scene_characters or "markiz" in scene_characters):
         subplot["enabled"] = True
         subplot["characters"] = [
@@ -364,12 +363,12 @@ def _replace_character_names_with_short_descriptions(text: str) -> str:
     return sanitize_character_names_and_keys(text)
 
 
-_NEIGHBOR_CAT_KEYS = {"zaya", "markiz"}
-_NEIGHBOR_CAT_TEXT_RE = re.compile(
-    r"(?<!\w)(?:zaya|markiz|за(?:я|ю|и|ей|е)|маркиз(?:а|у|ом|е)?|бел[а-яё]*\s+ко[шщ][а-яё]*|white\s+cat|"
-    r"черно-бел[а-яё-]*\s+кот|ч[её]рно-бел[а-яё-]*\s+кот|black[-\s]and[-\s]white\s+cat)(?!\w)",
-    re.IGNORECASE,
-)
+_NEIGHBOR_CAT_PATTERNS = {
+    "zaya": r"(?<!\w)(?:zaya|за(?:я|ю|и|ей|е)|бел[а-яё]*\s+ко[шщ][а-яё]*|white\s+(?:cartoon\s+)?cat)(?!\w)",
+    "markiz": r"(?<!\w)(?:markiz|маркиз(?:а|у|ом|е)?|ч[её]рно-бел[а-яё-]*\s+кот[а-яё]*|black[-\s]and[-\s]white\s+(?:cartoon\s+)?cat)(?!\w)",
+}
+_NEIGHBOR_CAT_KEYS = frozenset(_NEIGHBOR_CAT_PATTERNS)
+_NEIGHBOR_CAT_TEXT_RE = re.compile("|".join(_NEIGHBOR_CAT_PATTERNS.values()), re.IGNORECASE)
 _NEIGHBOR_CAT_REMOVE_INTENT_RE = re.compile(
     r"убер[а-яё]*|удал[а-яё]*|исключ[а-яё]*|без\s+|не\s+добавля[а-яё]*|не\s+нужн[а-яё]*|"
     r"не\s+должн[а-яё]*\s+быть|remove|delete|without|no\s+",
@@ -386,17 +385,8 @@ def _feedback_requests_remove_neighbor_cats(feedback: str | None) -> bool:
     return bool(_NEIGHBOR_CAT_TEXT_RE.search(text) and _NEIGHBOR_CAT_REMOVE_INTENT_RE.search(text))
 
 
-def _disabled_romantic_subplot() -> dict[str, Any]:
-    return {
-        "enabled": False,
-        "characters": [],
-        "brief": "",
-        "decision_scope": "episode",
-    }
-
-
-def _strip_neighbor_cat_text(value: Any) -> Any:
-    if not isinstance(value, str) or not _NEIGHBOR_CAT_TEXT_RE.search(value):
+def _strip_neighbor_cat_text(value: str, pattern: re.Pattern) -> str:
+    if not pattern.search(value):
         return value
     text = sanitize_character_names_and_keys(value)
     chunks = re.split(r"([,;.!?\n]+)", text)
@@ -404,20 +394,20 @@ def _strip_neighbor_cat_text(value: Any) -> Any:
     for idx in range(0, len(chunks), 2):
         chunk = chunks[idx]
         sep = chunks[idx + 1] if idx + 1 < len(chunks) else ""
-        if _NEIGHBOR_CAT_TEXT_RE.search(chunk):
+        if pattern.search(chunk):
             continue
         kept.append(chunk + sep)
     cleaned = " ".join("".join(kept).split())
     return cleaned.strip(" ,;.!?") or ""
 
 
-def _strip_neighbor_cat_value(value: Any) -> Any:
+def _strip_neighbor_cat_value(value: Any, keys: frozenset[str], pattern: re.Pattern) -> Any:
     if isinstance(value, str):
-        return _strip_neighbor_cat_text(value)
+        return _strip_neighbor_cat_text(value, pattern)
     if isinstance(value, list):
         cleaned_list: list[Any] = []
         for item in value:
-            cleaned = _strip_neighbor_cat_value(item)
+            cleaned = _strip_neighbor_cat_value(item, keys, pattern)
             if cleaned in ("", None, [], {}):
                 continue
             cleaned_list.append(cleaned)
@@ -426,9 +416,9 @@ def _strip_neighbor_cat_value(value: Any) -> Any:
         cleaned_dict: dict[Any, Any] = {}
         for key, item in value.items():
             key_text = str(key or "").strip().lower()
-            if key_text in _NEIGHBOR_CAT_KEYS or _NEIGHBOR_CAT_TEXT_RE.search(key_text):
+            if key_text.removesuffix("_arc") in keys or pattern.search(key_text):
                 continue
-            cleaned = _strip_neighbor_cat_value(item)
+            cleaned = _strip_neighbor_cat_value(item, keys, pattern)
             if cleaned in ("", None, [], {}):
                 continue
             cleaned_dict[key] = cleaned
@@ -436,8 +426,13 @@ def _strip_neighbor_cat_value(value: Any) -> Any:
     return value
 
 
-def _strip_neighbor_cat_subplot_from_scenes(scenes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Remove neighbor-cat subplot data from scene plans after an explicit remove/no-white-cat request."""
+def _strip_neighbor_cat_subplot_from_scenes(
+    scenes: list[dict[str, Any]], *, keys: frozenset[str] = _NEIGHBOR_CAT_KEYS,
+) -> list[dict[str, Any]]:
+    """Remove unselected neighbors and their beats from generated scenes."""
+    if not keys:
+        return scenes
+    pattern = re.compile("|".join(_NEIGHBOR_CAT_PATTERNS[key] for key in sorted(keys)), re.IGNORECASE)
     cleaned: list[dict[str, Any]] = []
     for scene in scenes:
         if not isinstance(scene, dict):
@@ -448,10 +443,11 @@ def _strip_neighbor_cat_subplot_from_scenes(scenes: list[dict[str, Any]]) -> lis
             item["characters"] = [
                 ch
                 for ch in chars
-                if str(ch).strip().lower() not in _NEIGHBOR_CAT_KEYS
+                if str(ch).strip().lower() not in keys
             ]
-        item.pop("romantic_drama_beat", None)
-        item.pop("romantic_drama_episode", None)
+        if keys == _NEIGHBOR_CAT_KEYS:
+            item.pop("romantic_drama_beat", None)
+            item.pop("romantic_drama_episode", None)
         dialogue = item.get("dialogue")
         if isinstance(dialogue, list):
             item["dialogue"] = [
@@ -459,13 +455,13 @@ def _strip_neighbor_cat_subplot_from_scenes(scenes: list[dict[str, Any]]) -> lis
                 for entry in dialogue
                 if not (
                     isinstance(entry, dict)
-                    and str(entry.get("speaker") or "").strip().lower() in _NEIGHBOR_CAT_KEYS
+                    and str(entry.get("speaker") or "").strip().lower() in keys
                 )
             ]
         for key, value in list(item.items()):
             if key == "characters":
                 continue
-            item[key] = _strip_neighbor_cat_value(value)
+            item[key] = _strip_neighbor_cat_value(value, keys, pattern)
         cleaned.append(item)
     return cleaned
 
@@ -479,10 +475,10 @@ def _append_romantic_drama_to_start_prompt(prompt: str, scene: dict[str, Any]) -
     text = sanitize_character_names_and_keys(prompt).strip()
     if not beat:
         return text
-    marker = "Фоновая драма этой сцены:"
-    if marker.lower() in text.lower() or beat.lower() in text.lower():
+    marker = "Коты в начале сцены:"
+    if marker.casefold() in text.casefold() or beat.casefold() in text.casefold():
         return text
-    return f"{text}\n\n{marker} {beat}. Драма должна быть видна и понятна зрителю в этом кадре.".strip()
+    return f"{text}\n\n{marker} По эпизоду «{beat.rstrip('.')}» покажи исходные позы и взгляды."
 
 
 def _append_romantic_drama_to_video_prompt(prompt: str, scene: dict[str, Any]) -> str:
@@ -490,11 +486,12 @@ def _append_romantic_drama_to_video_prompt(prompt: str, scene: dict[str, Any]) -
     text = sanitize_character_names_and_keys(prompt).strip()
     if not beat:
         return text
-    marker = "background romantic drama beat:"
-    if marker in text.lower() or beat.lower() in text.lower():
+    marker = "Cat interaction:"
+    if marker.casefold() in text.casefold() or beat.casefold() in text.casefold():
         return text
     return (
-        f"{text} {marker} {beat}. The subplot must be visible and understandable as background action throughout this clip."
+        f"{text} {marker} {beat.rstrip('.')}. Keep the gesture and the other character's response readable "
+        "at the planned moment."
     ).strip()
 
 
@@ -505,7 +502,17 @@ def _enforce_romantic_subplot_characters(scenes: list[dict[str, Any]], subplot: 
     required = [str(ch).strip().lower() for ch in (subplot.get("characters") or ["zaya"]) if str(ch).strip()]
     if "zaya" not in required:
         required.insert(0, "zaya")
-    for scene in scenes:
+    fallback_beats = (
+        "Белая кошка заглядывает с порога. Рыжий кот поворачивает уши и замечает её.",
+        "Белая кошка останавливается и поднимает лапу. Рыжий кот подходит навстречу и наклоняет голову.",
+        "Рыжий кот и белая кошка садятся рядом с бабушкой. Кошка расслабляется и опускает лапу.",
+    )
+    markiz_beats = (
+        "Черно-белый кот за окном замечает их и настораживает уши.",
+        "Черно-белый кот за окном отвечает коротким взмахом лапы.",
+        "Черно-белый кот за окном видит, что они сели вместе, и спокойно прищуривается.",
+    )
+    for index, scene in enumerate(scenes):
         chars = scene.get("characters")
         if not isinstance(chars, list):
             chars = []
@@ -516,12 +523,11 @@ def _enforce_romantic_subplot_characters(scenes: list[dict[str, Any]], subplot: 
                 normalized.append(ch)
         scene["characters"] = chars
         if not str(scene.get("romantic_drama_beat") or "").strip():
+            phase = 0 if index == 0 else 2 if index == len(scenes) - 1 else 1
+            beat = fallback_beats[phase]
             if "markiz" in required:
-                scene["romantic_drama_beat"] = (
-                    "Белая кошка напряженно следит за рыжим котом во время готовки, а черно-белый кот виден снаружи окна."
-                )
-            else:
-                scene["romantic_drama_beat"] = "Белая кошка напряженно следит за рыжим котом во время готовки."
+                beat += " " + markiz_beats[phase]
+            scene["romantic_drama_beat"] = beat
 
 
 def _ensure_image_prompt_framing_requirements(
@@ -2528,16 +2534,24 @@ async def generate_scenes_plan(
     )
     if mode == GENERATION_MODE_ADVICE:
         comment = (comment + "\n\n" + ADVICE_SCENE_RULE).strip()
-    remove_neighbor_cats = _feedback_requests_remove_neighbor_cats(fb)
-    explicit_neighbor_cat_request = _feedback_mentions_neighbor_cats(fb) and not remove_neighbor_cats
-    effective_romantic_subplot = _disabled_romantic_subplot() if remove_neighbor_cats else romantic_drama_subplot
+    cast_direction = next(
+        (direction for direction in (latest_feedback, fb, generation_comment) if _feedback_mentions_neighbor_cats(direction)),
+        "",
+    )
+    remove_neighbor_cats = _feedback_requests_remove_neighbor_cats(cast_direction)
+    explicit_neighbor_cat_request = bool(cast_direction and not remove_neighbor_cats)
+    effective_romantic_subplot = romantic_drama_subplot
+    if remove_neighbor_cats or (effective_romantic_subplot is None and (
+        cast_direction or sponsored_content or mode != GENERATION_MODE_NORMAL or not _is_grandma_cat_cooking_project_scope()
+    )):
+        effective_romantic_subplot = disabled_romantic_subplot()
     if mode == GENERATION_MODE_SILENCE:
         comment = (
             (comment + "\n\n") if comment else ""
         ) + (
             "SILENCE MODE: no dialogue, no voiceover, no subtitles. Split the recipe into 5-8 dynamic 3-4 second Kling shots. "
             "Several compatible cooking actions may happen in one shot. Every shot must work as a silent visual beat: "
-            "nostalgic rustic grandma kitchen, extreme close-up food-first framing, with the orange cartoon cat visibly active in the background. "
+            "nostalgic rustic grandma kitchen, with readable food preparation or a clear reaction from the orange cartoon cat. "
             "No other cats, animals, or people except grandmother and exactly one orange cat."
         )
     elif mode == GENERATION_MODE_LONG:
@@ -2561,7 +2575,8 @@ async def generate_scenes_plan(
                     concept,
                     viral_concept_brief=viral_concept_brief,
                 )
-                if not explicit_neighbor_cat_request:
+                cached_subplot = effective_romantic_subplot or cached.get("romantic_drama_subplot")
+                if not (explicit_neighbor_cat_request or (cached_subplot or {}).get("enabled")):
                     fixed = _strip_neighbor_cat_subplot_from_scenes(fixed)
                 if mode == GENERATION_MODE_SILENCE:
                     fixed = _apply_silence_scene_constraints(fixed)
@@ -2570,10 +2585,7 @@ async def generate_scenes_plan(
                     viral_concept_brief=viral_concept_brief,
                     sponsored_content=sponsored_content,
                 )
-                romantic_subplot = _romantic_subplot_from_scenes(
-                    cached.get("romantic_drama_subplot") if explicit_neighbor_cat_request else _disabled_romantic_subplot(),
-                    fixed,
-                )
+                romantic_subplot = _romantic_subplot_from_scenes(cached_subplot, fixed)
                 _enforce_romantic_subplot_characters(fixed, romantic_subplot)
                 return {
                     "text_plan": build_human_readable_plan(fixed),
@@ -2709,11 +2721,18 @@ async def generate_scenes_plan(
             sponsored_content=sponsored_content,
         )
     payload_romantic_subplot = effective_romantic_subplot if is_scene_revision else payload.get("romantic_drama_subplot")
-    allow_neighbor_cats = explicit_neighbor_cat_request or bool(
+    if is_scene_revision and not remove_neighbor_cats and not payload_romantic_subplot:
+        payload_romantic_subplot = _romantic_subplot_from_scenes(None, previous_scenes)
+    allow_neighbor_cats = not remove_neighbor_cats and (explicit_neighbor_cat_request or bool(
         isinstance(payload_romantic_subplot, dict) and payload_romantic_subplot.get("enabled")
-    )
+    ))
     if not allow_neighbor_cats:
         raw_scenes = _strip_neighbor_cat_subplot_from_scenes(raw_scenes)
+    elif not explicit_neighbor_cat_request and payload_romantic_subplot.get("enabled"):
+        selected_neighbors = payload_romantic_subplot.get("characters") or ["zaya"]
+        raw_scenes = _strip_neighbor_cat_subplot_from_scenes(
+            raw_scenes, keys=_NEIGHBOR_CAT_KEYS.difference(selected_neighbors),
+        )
     romantic_subplot = _romantic_subplot_from_scenes(payload_romantic_subplot, raw_scenes)
     _enforce_romantic_subplot_characters(raw_scenes, romantic_subplot)
     if mode in {GENERATION_MODE_NORMAL, GENERATION_MODE_ADVICE}:
@@ -3260,9 +3279,8 @@ async def generate_frame_prompts_for_approval(
             ),
             "romantic_drama_rule": (
                 "If scene.romantic_drama_beat is non-empty, every start_frame_prompt_ru must explicitly describe "
-                "that background drama beat as visible action in the frame, using concrete pose, distance, gaze, "
-                "blocking or object interaction rather than abstract labels. Do not leave subplot characters only "
-                "in scene.characters; if a subplot character is listed, they must be described in the frame."
+                "where each cat is and where it looks before the gesture. Use the approved framing. "
+                "Show each listed subplot character at the start if present in that moment."
             ),
             "no_text_overlay": True,
         },
@@ -3290,7 +3308,7 @@ async def generate_frame_prompts_for_approval(
         "start_frame_prompt_ru/end_frame_prompt_ru.\n"
         "Do not use location names or location references. Preserve continuity through continuity_anchors and continuity_state.\n"
         "Do not reference other scenes; each prompt must be independent.\n"
-        "If a scene contains romantic_drama_beat, include it visibly and clearly in start_frame_prompt_ru for that exact scene.\n"
+        "If a scene contains romantic_drama_beat, use its opening pose and sightline in start_frame_prompt_ru.\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
     image_payloads = [image for image in (reference_images or []) if isinstance(image, bytes) and image]
@@ -3399,7 +3417,8 @@ async def generate_full_production(
             index for index, scene in enumerate(scenes, 1)
             if scene.get("single_take") and str(scene.get("model") or "veo3_fast").lower().startswith("veo3")
             and str(scene.get("text") or "").strip()
-            and scene.get("dialogue_mode") != "multi" and _scene_voice_speakers(scene) <= {"grandma"}
+            and scene.get("dialogue_mode") != "multi" and not scene.get("romantic_drama_beat")
+            and _scene_voice_speakers(scene) <= {"grandma"}
         }
     compact_video_instruction = ""
     if compact_video_scenes:
@@ -3408,7 +3427,7 @@ async def generate_full_production(
             f"\nUse the short Action and Camera format for video_prompt_en in scenes {scene_numbers}. "
             "For those scenes this replaces the long video prompt formatting, voice, duration, and framing blocks above. "
             "Return two lines: 'Action: ' followed by two or three sentences in English describing what moves, in order, "
-            "including the relevant foreground action, reactions and any important timing relative to speech; then 'Camera: ' "
+            "including the approved visible action of the cat and any important timing relative to speech; then 'Camera: ' "
             "followed by one sentence in English with the approved framing and movement. Describe the approved motion even "
             "when a camera preset is selected in the plan. Follow the supplied frames for the cartoon cast and set, keep the "
             "cooking operation physically grounded, and leave the dialogue and voice instructions to the renderer.\n"
@@ -3543,9 +3562,8 @@ async def generate_full_production(
                     "texture, ingredient form, serving/process state, and readable non-cropped framing."
                 ),
                 "romantic_drama_rule": (
-                    "If scene.romantic_drama_beat is non-empty, video_prompt_en must explicitly include that background "
-                    "drama beat as visible action throughout the clip, using concrete staging and behavior rather than "
-                    "abstract labels. Do not leave subplot characters only in scene.characters."
+                    "If scene.romantic_drama_beat is non-empty, video_prompt_en must show its gesture and response "
+                    "at the planned moment. Match framing and positions to the approved start."
                 ),
                 "kitchen_physics_rule": VIDEO_KITCHEN_PHYSICS_RULE,
                 "viral_retention_rule": (
@@ -3593,7 +3611,8 @@ async def generate_full_production(
             "name the dish from the scenario; the viewer must hear the dish name in the first scene. "
             "Do not include title_safe_top_30 or top-30-percent overlay instructions in video_prompt_en; that rule is only for start_frame_prompt_ru. "
             f"Scene 1 fruit-only first-moment exception: {FRUIT_ONLY_FIRST_MOMENT_RULE} "
-            "Veo framing: tight food-first waist-up composition; grandmother's face, hands and dish dominate; listed characters remain recognizable. "
+            "Veo framing: keep the approved composition. Feature the food and working hands during the recipe step, "
+            "or the cat's face and gesture when its reaction is the focus. "
             "Lower bodies, legs and furniture may be outside the frame. Kling macro inserts follow the approved camera_design.\n"
             + _LLM_VIDEO_CHARACTERS_SPEAKS_RULE
             + "\n"
@@ -3614,7 +3633,7 @@ async def generate_full_production(
             "Respect the approved scene retention fields. The first shot must establish the visual hook; "
             "final scene must deliver the visual payoff. If sponsored_content is true, integrate the brand naturally "
             "inside the cooking story, not as an ad break.\n"
-            "If a scene contains romantic_drama_beat, video_prompt_en must show that beat as visible background action for that exact scene.\n"
+            "If a scene contains romantic_drama_beat, video_prompt_en must show that gesture and reaction.\n"
             + compact_video_instruction
             + (f"MANDATORY GENERATION COMMENT FROM QUEUE/USER:\n{comment}\n" if comment else "")
             + (f"DISH VISUAL BRIEF:\n{dish_brief}\n" if dish_brief else "")
@@ -3795,9 +3814,8 @@ async def generate_full_production(
                 "texture, ingredient form, serving/process state, and readable non-cropped framing of the main food."
             ),
             "romantic_drama_rule": (
-                "If scene.romantic_drama_beat is non-empty, both start_frame_ru and video_prompt_en must explicitly "
-                "include that background drama beat as visible action, using concrete staging and behavior rather than "
-                "abstract labels. Do not leave subplot characters only in scene.characters."
+                "If scene.romantic_drama_beat is non-empty, describe the starting positions and gaze in the still, "
+                "then the gesture and response in video_prompt_en. Use the approved camera framing."
             ),
             "kitchen_physics_rule": VIDEO_KITCHEN_PHYSICS_RULE,
             "viral_retention_rule": (
@@ -3847,7 +3865,8 @@ async def generate_full_production(
         "name the dish from the scenario; the viewer must hear the dish name in the first scene. "
         "Do not include title_safe_top_30 or top-30-percent overlay instructions in video_prompt_en; that rule is only for START FRAME. "
         f"Scene 1 fruit-only first-moment exception: {FRUIT_ONLY_FIRST_MOMENT_RULE} "
-        "Veo framing: tight food-first waist-up composition; grandmother's face, hands and dish dominate; listed characters remain recognizable. "
+        "Veo framing: keep the approved composition. Feature the food and working hands during the recipe step, "
+        "or the cat's face and gesture when its reaction is the focus. "
         "Lower bodies, legs and furniture may be outside the frame. Kling macro inserts follow the approved camera_design.\n"
         + _LLM_VIDEO_CHARACTERS_SPEAKS_RULE
         + "\n"
@@ -3868,7 +3887,7 @@ async def generate_full_production(
         "Respect the approved scene retention fields. The first shot must establish the visual hook; "
         "final scene must deliver the visual payoff. If sponsored_content is true, integrate the brand naturally "
         "inside the cooking story, not as an ad break.\n"
-        "If a scene contains romantic_drama_beat, both start_frame_prompt_ru and video_prompt_en must show that beat as visible background action for that exact scene.\n"
+        "If a scene contains romantic_drama_beat, show the setup in start_frame_prompt_ru and the visible gesture in video_prompt_en.\n"
         + compact_video_instruction
         + (f"MANDATORY GENERATION COMMENT FROM QUEUE/USER:\n{comment}\n" if comment else "")
         + (f"DISH VISUAL BRIEF:\n{dish_brief}\n" if dish_brief else "")

@@ -1,11 +1,14 @@
 """Editorial direction for the grandmother's culinary and advertising scripts."""
 
 GRANDMA_CAT_STORY_RULES = """
-Придумай рыжему коту небольшое занятие на фоне, которое развивается от начала
-к финалу ролика. В action каждой обычной сцены, где он виден, назови одно
-простое заметное движение или реакцию кота. После первой сцены продолжай
-начатое занятие следующим движением.
-Например, кот замечает блик, провожает его взглядом, а потом накрывает лапой.
+Дай рыжему коту небольшое занятие, которое развивается от начала к финалу
+ролика. В action укажи его место, взгляд и одно простое движение или реакцию.
+Когда важна его реакция, покажи её крупнее: рядом с бабушкой, сбоку от неё
+или на переднем плане. Подбери место и крупность под действие этой сцены.
+После первой сцены продолжай начатое занятие следующим движением.
+Например, кот рядом с бабушкой ловит её взгляд, поднимает лапу и настораживает
+уши, когда она к нему обращается. В другом выпуске он замечает блик, провожает
+его взглядом, а потом накрывает лапой.
 В других роликах подбирай другие занятия по ситуации: кот выглядывает из
 коробки, умывается или навостряет уши на голос бабушки. Рыбка лишь один из
 вариантов. Сон и лежание допускаются по замыслу конкретной сцены, а не как
@@ -17,13 +20,11 @@ GRANDMA_CAT_STORY_RULES = """
 """
 
 GRANDMA_CAT_PRODUCTION_RULES = """
-When the orange cat is in the approved cast, use its approved action for this
-shot. Set up its starting pose in the first frame and show the simple visible
-movement during the shot. Keep the order of the cat's actions across scenes
-and match any recurring prop to its approved design. Add no unapproved toys
-or animals. Keep the cat clear of
-the main action, knives and hot cookware. The cat never eats, licks or touches
-human food.
+Keep the approved cat's reaction readable in frame. Use the approved framing,
+position and gaze. Show the cat's starting pose before the movement, then
+animate its planned gesture. Preserve the order of its actions across scenes
+and reuse a toy only when it belongs to that action. Keep the cat clear of
+knives, hot cookware and human food.
 """
 
 GRANDMA_STORY_RULES = """
@@ -139,7 +140,8 @@ action описывает только простое движение внут�
 
 GRANDMA_PRODUCTION_RULES = """
 Generate no on-screen text, captions, subtitles, ingredient labels or end cards.
-Frame grandma waist-up with her face intact, hands and food large in the foreground.
+Keep grandma’s face fully visible. Frame the food, hands or the cat’s reaction
+at the scale called for by the approved shot.
 Keep the cat recognizable; lower bodies may be outside the frame. Never pull
 back to show legs, floor, furniture legs or all holiday decorations. Background
 furnishings remain consistent even when outside the crop. Keep the approved
@@ -234,8 +236,9 @@ GRANDMA_RETENTION_REVIEW_RULES += """
 превращения; не путать готовый десерт во вступлении с сырыми продуктами процесса.
 7. Повод подать блюдо: новогодний стол, семейный чай или конкретная ситуация,
 если она дана пользователем. Не выдумывать гостей, прошлые события и реплики.
-8. Один центр внимания: крупно блюдо и рабочие руки, фон и кот поддерживают
-сцену. После доказательства результата короткая человеческая реакция и CTA.
+8. Один центр внимания в каждый момент. Покажи крупно блюдо или рабочие руки
+во время готовки. Если смысл эпизода в реакции кота, дай зрителю увидеть его
+морду, взгляд или лапы. После доказательства результата короткая реакция и CTA.
 Эти приёмы не обязательны все сразу. В editorial_review.recipe_techniques
 укажи выбранные приёмы и конкретные сцены, не обещай прироста просмотров.
 """

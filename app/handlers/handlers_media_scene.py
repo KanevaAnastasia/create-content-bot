@@ -1202,6 +1202,12 @@ def _append_scene_identity_to_image_prompt(
             "двух белых кошек или двух черно-белых котов; если в кадре несколько котов, они должны быть разными "
             "персонажами из списка выше и с разным окрасом."
         )
+    if grandma_defaults and any(key in {"cat", "zaya", "markiz"} for key in normalized_keys):
+        identity_lines.append(
+            "Поза, взгляд, место и масштаб кота берутся из описания текущего кадра. "
+            "Референс задаёт внешность. Покажи морду или лапы, по которым читается запланированная реакция. "
+            "Реквизит бери из этой сцены."
+        )
     if scene.get("single_take") and grandma_defaults:
         identity_lines.append(
             "Бабушка и кот максимально мультяшные: округлые стилизованные формы и выразительные лица, "
@@ -1209,8 +1215,11 @@ def _append_scene_identity_to_image_prompt(
             "Кот не ест, не облизывает и не трогает человеческую еду."
         )
     identity_block = "\n".join(identity_lines)
-    if drama_beat:
-        identity_block = f"{identity_block}\nФоновая драма этой сцены должна быть видна в кадре: {drama_beat}"
+    if drama_beat and visual_stage == "start" and drama_beat.casefold() not in text.casefold():
+        identity_block = (
+            f"{identity_block}\nИсходные позы и взгляды котов для этого эпизода: {drama_beat} "
+            "Покажи момент до жеста или реакции."
+        )
     if descriptions:
         identity_block = f"{identity_block}\n{descriptions}"
     combined = f"{text}\n\n{identity_block}" if text else identity_block

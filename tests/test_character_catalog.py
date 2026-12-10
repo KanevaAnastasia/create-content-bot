@@ -15,13 +15,13 @@ def test_maybe_choose_romantic_subplot_disabled():
     assert "series" in out["series_rule"].lower()
 
 
-def test_maybe_choose_romantic_subplot_never_auto_adds_neighbor_cats():
-    draws = iter([0.01, 0.01])
+def test_maybe_choose_romantic_subplot_adds_markiz_in_a_tenth_of_zaya_episodes():
+    draws = iter([0.09, 0.09])
 
     out = maybe_choose_romantic_subplot(random_fn=lambda: next(draws))
 
-    assert out["enabled"] is False
-    assert out["characters"] == []
+    assert out["enabled"] is True
+    assert out["characters"] == ["zaya", "markiz"]
 
 
 def test_neighbor_cat_roles_are_encoded():
@@ -75,12 +75,17 @@ def test_sanitize_character_names_and_keys_removes_generated_aliases():
     assert "черно-белый кот" in out
 
 
-def test_maybe_choose_romantic_subplot_keeps_disabled_shape():
-    draws = iter([0.05, 0.85])
+def test_maybe_choose_romantic_subplot_keeps_zaya_without_markiz_on_threshold():
+    draws = iter([0.09, 0.10])
 
     out = maybe_choose_romantic_subplot(random_fn=lambda: next(draws))
 
-    assert out["enabled"] is False
-    assert out["characters"] == []
+    assert out["enabled"] is True
+    assert out["characters"] == ["zaya"]
     assert out["brief"] == ""
     assert out["decision_scope"] == "episode"
+
+
+def test_zaya_threshold_never_draws_for_markiz():
+    draws = iter([0.10])
+    assert not maybe_choose_romantic_subplot(random_fn=lambda: next(draws))["enabled"]

@@ -284,23 +284,26 @@ def sanitize_character_names_and_keys(text: str) -> str:
     return out
 
 
+def disabled_romantic_subplot() -> dict[str, Any]:
+    return {"enabled": False, "characters": [], "brief": "", "decision_scope": "episode"}
+
+
 def maybe_choose_romantic_subplot(
     *,
     random_fn: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
-    """Return the default episode-level neighbor-cat drama decision.
-
-    The neighbor-cat subplot stays available for explicit user requests/refines,
-    but normal generations must not auto-inject the white cat.
-    """
-    _ = random_fn or random.random
+    """Choose Zaya for 10% of episodes and Markiz for 10% of Zaya episodes."""
+    draw = random_fn or random.random
     series_rule = (
         "Grandma Kitchen keeps stable relationship canon across the series: the orange cat and the white cat are a pair; "
         "the black-and-white cat is the white cat's admirer only in episodes where he is selected."
     )
+    if draw() >= 0.10:
+        return {**disabled_romantic_subplot(), "series_rule": series_rule}
+    characters = ["zaya", "markiz"] if draw() < 0.10 else ["zaya"]
     return {
-        "enabled": False,
-        "characters": [],
+        "enabled": True,
+        "characters": characters,
         "brief": "",
         "decision_scope": "episode",
         "series_rule": series_rule,

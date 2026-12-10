@@ -159,3 +159,34 @@ def test_single_take_veo_keeps_face_visible_even_during_silent_action():
     out = append_veo3_video_framing_constraints('Grandma lifts a lid.', {'model':'veo3_fast', 'single_take':True, 'characters':['grandma','cat']})
     assert 'EVERY frame, including silent moments' in out
     assert 'no face-free inserts or rear views' in out
+def test_cat_framing_keeps_approved_performance_readable():
+    from app.grandma_editorial import GRANDMA_CAT_PRODUCTION_RULES, GRANDMA_CAT_STORY_RULES
+    from app.handlers.handlers_media_scene import _append_scene_identity_to_image_prompt
+    from app.image_atmosphere import add_image_atmosphere
+    from app.pipeline_llm_steps import build_scenes_plan_payload, build_scenes_plan_prompt
+
+    scene = {"project_slug": "grandma_kitchen", "characters": ["grandma", "cat"]}
+    authored = "Рыжий кот крупно справа у спинки стула, смотрит на бабушкину руку."
+    still = _append_scene_identity_to_image_prompt(authored, scene)
+    planner = build_scenes_plan_prompt(build_scenes_plan_payload("пирог", "замесить тесто", "", []))
+
+    assert authored in still
+    assert "Поза, взгляд, место и масштаб кота берутся из описания текущего кадра" in still
+    assert "Когда важна его реакция, покажи её крупнее" in GRANDMA_CAT_STORY_RULES
+    assert "Keep the approved cat's reaction readable in frame" in GRANDMA_CAT_PRODUCTION_RULES
+    assert "короткое фоновое действие" not in planner
+    assert "Если в сцене есть игрушка" in add_image_atmosphere("Бабушка ставит сотейник на плиту.")
+
+
+def test_neighbor_cat_subplot_survives_scene_snapshot():
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+
+    scene = {
+        "characters": ["grandma", "cat", "zaya", "markiz"],
+        "romantic_drama_episode": {"brief": "Маркиз замечает потерянную ленту из-за окна."},
+        "romantic_drama_beat": "Белая кошка видит, куда смотрит черно-белый кот за окном.",
+    }
+    restored = {}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(scene))
+    for key in scene:
+        assert restored[key] == scene[key]

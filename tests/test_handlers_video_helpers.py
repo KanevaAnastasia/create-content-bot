@@ -2310,7 +2310,7 @@ def test_image_identity_can_skip_location_for_video_images():
     prompt = _append_scene_identity_to_image_prompt("base with Zaya and Markiz", scene, include_location=False)
     assert "Персонажи в кадре: бабушка, рыжий кот" in prompt
     assert "белая кошка" in prompt
-    assert "Фоновая драма этой сцены должна быть видна в кадре: белая кошка смотрит на рыжий кот" in prompt
+    assert "Исходные позы и взгляды котов для этого эпизода: белая кошка смотрит на рыжий кот" in prompt
     assert "Zaya" not in prompt
     assert "Markiz" not in prompt
     assert "Timosha" not in prompt
@@ -2573,7 +2573,7 @@ def test_image_identity_keeps_fruit_only_closeup_visible_cast():
     assert "Персонажи в кадре: banana, strawberry" in prompt
     assert "бабушка, рыжий кот" not in prompt
     assert "белая кошка" not in prompt
-    assert "Фоновая драма этой сцены" not in prompt
+    assert "Исходные позы и взгляды котов" not in prompt
 
 
 def test_reference_keys_pick_character_mentioned_in_prompt():
@@ -5884,7 +5884,7 @@ def test_start_ok_uses_raw_manual_prompt_without_identity_block(monkeypatch, leg
     assert out is True
     assert str(captured["prompt"]).startswith("Крупный план рыжего кота у двери")
     assert "Персонажи в кадре" not in str(captured["prompt"])
-    assert "Фоновая драма" not in str(captured["prompt"])
+    assert "Исходные позы и взгляды котов" not in str(captured["prompt"])
     assert "REAL DISH VISUAL REQUIREMENTS" in str(captured["prompt"])
     assert "Как сохранить свежесть зелени" not in str(captured["prompt"])
     assert "Ма, почему" not in str(captured["prompt"])
@@ -5938,7 +5938,7 @@ def test_image_approval_text_uses_raw_prompt_verbatim():
     assert "Крупный план рыжего кота у двери" in text
     assert "Режим raw prompt" in text
     assert "Персонажи в кадре" not in text
-    assert "Фоновая драма этой сцены" not in text
+    assert "Исходные позы и взгляды котов" not in text
 
 
 def test_start_image_upgrade_model_command_does_not_regenerate(monkeypatch):
