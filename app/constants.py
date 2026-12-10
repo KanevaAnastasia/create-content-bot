@@ -27,6 +27,12 @@ GEMINI_CREATIVE_MODEL_FALLBACKS_ENV_NAME: Final[str] = "GEMINI_CREATIVE_MODEL_FA
 GEMINI_EDIT_MODEL_FALLBACKS_ENV_NAME: Final[str] = "GEMINI_EDIT_MODEL_FALLBACKS"
 # Макс. секунд ожидания ответа Vertex `generate_content` (см. ``app.llm_queue``).
 GEMINI_GENERATE_TIMEOUT_SEC_ENV_NAME: Final[str] = "GEMINI_GENERATE_TIMEOUT_SEC"
+OPENAI_CONNECT_TIMEOUT_SEC: Final[int] = 15
+OPENAI_READ_TIMEOUT_SEC: Final[int] = 1000
+# Report collection, screening and drafting share a worker budget.
+MARKETER_REPORT_SOFT_TIME_LIMIT_SEC: Final[int] = 2100
+MARKETER_REPORT_HARD_TIME_LIMIT_SEC: Final[int] = MARKETER_REPORT_SOFT_TIME_LIMIT_SEC + 60
+MARKETER_REPORT_STALE_AFTER_SEC: Final[int] = MARKETER_REPORT_HARD_TIME_LIMIT_SEC + 240
 # Image generation is materially slower than text generation and needs its own deadline.
 VERTEX_IMAGE_GENERATE_TIMEOUT_SEC_ENV_NAME: Final[str] = "VERTEX_IMAGE_GENERATE_TIMEOUT_SEC"
 DEFAULT_GEMINI_MODEL: Final[str] = "gemini-2.5-flash"

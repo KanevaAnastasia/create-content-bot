@@ -35,6 +35,8 @@ from .constants import (
     GEMINI_KEYS_ENV_NAME,
     GEMINI_MODEL_FALLBACKS_ENV_NAME,
     GEMINI_MODEL_ENV_NAME,
+    OPENAI_CONNECT_TIMEOUT_SEC,
+    OPENAI_READ_TIMEOUT_SEC,
 )
 from .llm_logging import get_llm_io_logger
 from .llm_queue import LLMCallTimeoutError, resolve_llm_generate_timeout_sec, submit_llm
@@ -232,7 +234,6 @@ LLM_TRANSPORT_BACKOFF_INITIAL_SEC = 2.0
 LLM_TRANSPORT_BACKOFF_MAX_SEC = 20.0
 _MAX_USER_VISIBLE_LLM_ERROR_LEN = 1200
 GEMINI_MODEL_PROFILE_CREATIVE = "creative"
-SCENE_PLAN_READ_TIMEOUT_SEC = 1000
 GEMINI_MODEL_PROFILE_EDIT = "edit"
 TEXT_MODEL_PROFILE_SHORT = "short"
 _DEFAULT_CREATIVE_MODEL_FALLBACKS = ("gemini-2.5-pro", "gemini-2.5-flash-lite")
@@ -299,6 +300,7 @@ def safe_llm_call(
     backoff_initial_sec: float = LLM_BACKOFF_INITIAL_SEC,
     backoff_max_sec: float = LLM_BACKOFF_MAX_SEC,
     retry_transport: bool = True,
+    retry_unknown_result: bool = True,
     queue_timeout_sec: float | None = None,
 ) -> T:
     """
@@ -320,6 +322,11 @@ def safe_llm_call(
         try:
             return submit_llm(fn, **submit_kwargs)
         except Exception as e:
+            if not retry_unknown_result and isinstance(
+                e, (RequestsTimeout, RequestsConnectionError, LLMCallTimeoutError),
+            ):
+                # The provider may already have run the request and charged for it.
+                raise
             last_err = e
             if _is_quota_exhausted_no_retry(e):
                 _log_gemini_quota_exhausted(e)
@@ -761,7 +768,6 @@ def openai_generate_sync(
     model_profile: str | None = None,
     response_schema: dict[str, Any] | None = None,
     max_output_tokens: int | None = None,
-    read_timeout_sec: float | None = None,
     retry_transport: bool = True,
 ) -> str:
     """Generate text through Responses API and the shared bounded retry queue."""
@@ -780,25 +786,20 @@ def openai_generate_sync(
 
     payload = text_request(prompt, model=model, profile=model_profile, images=content,
                            response_schema=response_schema, max_output_tokens=max_output_tokens)
-    connect_timeout = 15
-    read_timeout = 150
-    queue_timeout = None
-    if read_timeout_sec is not None:
-        # Allow connection setup and response handling within the same queue job.
-        read_timeout = read_timeout_sec
-        queue_timeout = max(resolve_llm_generate_timeout_sec(), connect_timeout + read_timeout + 15)
+    # Allow connection setup and response handling within the same queue job.
+    queue_timeout = OPENAI_CONNECT_TIMEOUT_SEC + OPENAI_READ_TIMEOUT_SEC + 15
 
     def _call() -> str:
         logger.info(
             "OpenAI text generation model=%s profile=%s operation=%s prompt_chars=%s read_timeout_sec=%s",
-            model, model_profile, operation, len(prompt), read_timeout,
+            model, model_profile, operation, len(prompt), OPENAI_READ_TIMEOUT_SEC,
         )
         with requests.post(
             "https://api.openai.com/v1/responses",
             headers={"Authorization": f"Bearer {api_key}"},
             json=payload,
             allow_redirects=False,
-            timeout=(connect_timeout, read_timeout),
+            timeout=(OPENAI_CONNECT_TIMEOUT_SEC, OPENAI_READ_TIMEOUT_SEC),
         ) as response:
             if not response.ok:
                 # Never expose upstream messages: auth errors may echo a credential.
@@ -828,12 +829,13 @@ def openai_generate_sync(
             raise RuntimeError("OpenAI returned an empty response or refusal")
         return text
 
-    kwargs = {} if rate_limit_max_attempts is None else {"max_attempts": rate_limit_max_attempts}
-    if not retry_transport:
-        kwargs["retry_transport"] = False
-    if queue_timeout is not None:
-        kwargs["queue_timeout_sec"] = queue_timeout
-    return safe_llm_call(_call, **kwargs)
+    return safe_llm_call(
+        _call,
+        max_attempts=LLM_RATE_LIMIT_MAX_ATTEMPTS if rate_limit_max_attempts is None else rate_limit_max_attempts,
+        retry_transport=retry_transport,
+        retry_unknown_result=False,
+        queue_timeout_sec=queue_timeout,
+    )
 
 
 def gemini_generate_sync(
@@ -845,7 +847,6 @@ def gemini_generate_sync(
     editorial_plain_text: bool = False,
     response_schema: dict[str, Any] | None = None,
     max_output_tokens: int | None = None,
-    read_timeout_sec: float | None = None,
     retry_transport: bool = True,
 ) -> str:
     """Compatibility entry point for all text generation, routed by TEXT_LLM_PROVIDER.
@@ -863,8 +864,6 @@ def gemini_generate_sync(
             kwargs['response_schema'] = response_schema
         if max_output_tokens is not None:
             kwargs['max_output_tokens'] = max_output_tokens
-        if read_timeout_sec is not None:
-            kwargs['read_timeout_sec'] = read_timeout_sec
         return openai_generate_sync(prompt, **kwargs)
     # Gemini keeps its existing request format; callers still validate the JSON.
     return _gemini_generate_sync(prompt, **kwargs)

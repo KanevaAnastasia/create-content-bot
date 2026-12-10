@@ -35,6 +35,7 @@ def test_image_provider_preserves_scene_references_and_format(monkeypatch, ratio
     post.assert_called_once()
     url, = post.call_args.args
     params = post.call_args.kwargs
+    assert params["timeout"] == (15, 1000)
     if with_refs:
         assert url == "https://api.openai.com/v1/images/edits"
         assert params["files"] == [("image[]", ("reference-1.jpg", refs[0], "image/jpeg")),

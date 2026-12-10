@@ -59,8 +59,7 @@ def test_recipe_scene_plan_waits_longer_without_resubmitting_read_timeout(monkey
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("TEXT_LLM_PROVIDER", "openai")
     monkeypatch.setattr(llm_utils, "selected_text_model", lambda: None)
-    monkeypatch.setattr(llm_utils, "resolve_llm_generate_timeout_sec", lambda: 300)
-    monkeypatch.setattr(llm_utils, "submit_llm", lambda fn: fn())
+    monkeypatch.setattr(llm_utils, "submit_llm", lambda fn, **kwargs: fn())
     monkeypatch.setattr(llm_utils.time, "sleep", lambda _: None)
     post = Mock(side_effect=ReadTimeout("read timeout"))
     monkeypatch.setattr(llm_utils.requests, "post", post)
@@ -69,7 +68,7 @@ def test_recipe_scene_plan_waits_longer_without_resubmitting_read_timeout(monkey
         asyncio.run(pipeline.generate_scenes_plan("Пирог", full_recipe_text="Замесить тесто и испечь."))
 
     assert post.call_count == 1
-    assert post.call_args.kwargs["timeout"] == (15, 270)
+    assert post.call_args.kwargs["timeout"] == (15, 1000)
 
 
 def test_generate_scenes_plan_long_mode_keeps_24_horizontal_veo_scenes(monkeypatch):

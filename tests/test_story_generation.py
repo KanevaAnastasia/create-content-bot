@@ -488,7 +488,6 @@ def test_storyboard_prompt_omits_repeated_clip_text_and_previous_media(monkeypat
     assert payload["previous_scenes"] == [{"visual": "Утверждённое действие"}]
     assert result["json_plan"][0]["narration_excerpt"] == voiceover
     assert kwargs["retry_transport"] is False
-    assert kwargs["read_timeout_sec"] > 150
 
 
 def test_storyboard_keeps_a_clip_excerpt_that_spans_more_than_its_own_beat(monkeypatch):

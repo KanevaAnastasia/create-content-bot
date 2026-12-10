@@ -455,7 +455,6 @@ def _generate_image_vertex_result_unlocked(
         data, usage = generate_openai_image(
             _enforce_aspect_ratio_prompt(prompt, eff_aspect_ratio), refs_list,
             model=OPENAI_IMAGE_MODEL, aspect_ratio=eff_aspect_ratio, request_id=rid,
-            timeout=resolve_image_generate_timeout_sec(),
         )
         return ImageGenerationResult(data, OPENAI_IMAGE_MODEL, rid, usage)
     explicit_model = str(model or "").strip()

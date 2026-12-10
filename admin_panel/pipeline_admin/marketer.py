@@ -19,6 +19,7 @@ from django.http import Http404, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 
+from app.constants import MARKETER_REPORT_STALE_AFTER_SEC
 from app.marketer import METRICS, MetricsUnavailable, collect_metrics, diagnose, marketing_brief, group_videos, youtube_history
 from app.publication_config import project_env
 from app.social_publishers import _youtube_access_token, _vk_access_token as _vk_marketer_token, _tiktok_access_token
@@ -64,7 +65,8 @@ def write_report(path, data):
 def reserve_report(project_id, action):
     with report_lock(project_id) as path:
         data = json.loads(path.read_text()) if path.exists() else {}
-        if data.get("state") in {"queued", "running"} and time.time() - data.get("started", 0) < 1200:
+        if (data.get("state") in {"queued", "running"}
+                and time.time() - data.get("started", 0) < MARKETER_REPORT_STALE_AFTER_SEC):
             return None
         if time.time() - data.get("finished", 0) < 60:
             return None
@@ -232,7 +234,7 @@ def build_strategy(project, task_id, query="", language="ru", refresh_market=Tru
 
 
 def run_report(project_id, task_id, action, query="", language="ru"):
-    if not update_report(project_id, task_id, state="running"):
+    if not update_report(project_id, task_id, state="running", started=time.time()):
         return
     try:
         project = Project.objects.get(pk=project_id, is_active=True)
@@ -418,7 +420,7 @@ def marketer_view(request):
         prev = row.get("previous", {}).get("metrics", {}).get("views")
         row["delta"] = current - prev if current is not None and prev is not None else None
     pending = report.get("state") in {"queued", "running"}
-    stale = pending and time.time() - report.get("started", 0) >= 1200
+    stale = pending and time.time() - report.get("started", 0) >= MARKETER_REPORT_STALE_AFTER_SEC
     overview = dashboard(report, rows)
     groups = group_videos(rows)
     video_page = Paginator(groups, 12).get_page(request.GET.get("page"))

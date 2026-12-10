@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+from app.constants import MARKETER_REPORT_HARD_TIME_LIMIT_SEC, MARKETER_REPORT_SOFT_TIME_LIMIT_SEC
 from app.scheduled_generation import process_due_scheduled_generations, process_scheduled_generation_item
 from app.social_publishers import (
     publish_due_publication_jobs,
@@ -35,7 +36,12 @@ if celery_app is not None:
             if task_id:
                 marketer_report_task.delay(str(project_id), task_id, "daily")
 
-    @celery_app.task(name="pipeline_admin.marketer_report", queue="marketer", soft_time_limit=900, time_limit=960)
+    @celery_app.task(
+        name="pipeline_admin.marketer_report",
+        queue="marketer",
+        soft_time_limit=MARKETER_REPORT_SOFT_TIME_LIMIT_SEC,
+        time_limit=MARKETER_REPORT_HARD_TIME_LIMIT_SEC,
+    )
     def marketer_report_task(project_id, task_id, action, query="", language="ru"):
         from .marketer import run_report
         return run_report(project_id, task_id, action, query, language)

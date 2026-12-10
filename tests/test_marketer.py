@@ -97,6 +97,18 @@ def test_report_reservation_isolated_and_old_worker_cannot_overwrite(page):
         page.read_report("../../env")
 
 
+def test_slow_marketer_report_cannot_be_submitted_again_during_worker_budget(page, monkeypatch):
+    from pipeline_admin.tasks import marketer_report_task
+
+    assert marketer_report_task.soft_time_limit > 1030
+    queued_at = 10_000
+    monkeypatch.setattr(page.time, "time", lambda: queued_at)
+    project_id = uuid.uuid4()
+    assert page.reserve_report(project_id, "analyze")
+    monkeypatch.setattr(page.time, "time", lambda: queued_at + marketer_report_task.time_limit - 1)
+    assert page.reserve_report(project_id, "analyze") is None
+
+
 def test_page_requires_publication_permission(page):
     from django.core.exceptions import PermissionDenied
     with pytest.raises(PermissionDenied):

@@ -46,7 +46,6 @@ from .llm_utils import TEXT_MODEL_PROFILE_SHORT
 from .llm_utils import (
     GEMINI_MODEL_PROFILE_CREATIVE,
     GEMINI_MODEL_PROFILE_EDIT,
-    SCENE_PLAN_READ_TIMEOUT_SEC,
     extract_json_array,
     extract_json_object,
     gemini_generate_sync,
@@ -2641,7 +2640,6 @@ async def generate_scenes_plan(
     try:
         raw_once = await llm_steps.gemini_text(
             prompt,
-            read_timeout_sec=SCENE_PLAN_READ_TIMEOUT_SEC,
             retry_transport=False,
         )
     except Exception as e:

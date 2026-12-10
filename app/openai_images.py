@@ -13,6 +13,7 @@ from fractions import Fraction
 import requests
 from PIL import Image
 
+from .constants import OPENAI_CONNECT_TIMEOUT_SEC, OPENAI_READ_TIMEOUT_SEC
 from .media_file_store import image_file_extension, image_mime_type
 from .openai_usage import record_usage, operation_name
 
@@ -47,7 +48,7 @@ def _reference_files(references: list[bytes]) -> list:
 
 
 def generate_openai_image(
-    prompt: str, references: list[bytes], *, model: str, aspect_ratio: str, request_id: str, timeout: float,
+    prompt: str, references: list[bytes], *, model: str, aspect_ratio: str, request_id: str,
 ) -> tuple[bytes, dict]:
     key = (os.getenv("OPENAI_API_KEY") or "").strip()
     if not key:
@@ -57,12 +58,12 @@ def generate_openai_image(
     fields = {"model": model, "prompt": prompt, "size": size, "quality": "high", "output_format": "png", "n": 1}
     endpoint = "edits" if references else "generations"
     payload = {"data": fields, "files": _reference_files(references)} if references else {"json": fields}
-    logger.info("image.openai.request request_id=%s model=%s endpoint=%s size=%s refs=%d",
-                request_id, model, endpoint, size, len(references))
+    logger.info("image.openai.request request_id=%s model=%s endpoint=%s size=%s refs=%d read_timeout_sec=%s",
+                request_id, model, endpoint, size, len(references), OPENAI_READ_TIMEOUT_SEC)
     with requests.post(
         f"https://api.openai.com/v1/images/{endpoint}",
         headers={"Authorization": f"Bearer {key}"},
-        timeout=(15, timeout),
+        timeout=(OPENAI_CONNECT_TIMEOUT_SEC, OPENAI_READ_TIMEOUT_SEC),
         allow_redirects=False,
         **payload,
     ) as response:

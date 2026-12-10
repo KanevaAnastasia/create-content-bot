@@ -35,7 +35,7 @@ from .discipline_modes import (
 from .generation_modes import kling_start_frame_cast
 from .llm_payload import scene_context
 from .llm_utils import (
-    GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT, SCENE_PLAN_READ_TIMEOUT_SEC,
+    GEMINI_MODEL_PROFILE_CREATIVE, GEMINI_MODEL_PROFILE_EDIT,
     extract_json_object, gemini_generate_sync,
 )
 from .story_visual_text import (
@@ -2167,7 +2167,6 @@ def generate_story_scene_plan(
     raw = gemini_generate_sync(
         prompt,
         model_profile=GEMINI_MODEL_PROFILE_CREATIVE,
-        read_timeout_sec=SCENE_PLAN_READ_TIMEOUT_SEC,
         retry_transport=False,
     )
     data = extract_json_object(raw)

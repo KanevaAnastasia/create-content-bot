@@ -32,20 +32,19 @@ def test_transport_retries_are_bounded(monkeypatch):
     assert submit.call_count == 2
 
 
-def test_storyboard_openai_waits_longer_without_resubmitting_read_timeout(monkeypatch):
+@pytest.mark.parametrize('error', [ReadTimeout('read timeout'), ConnectionError('response lost')])
+def test_openai_waits_up_to_1000_seconds_without_resubmitting(monkeypatch, error):
     monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
     monkeypatch.setenv('TEXT_LLM_PROVIDER', 'openai')
     monkeypatch.setenv('GEMINI_GENERATE_TIMEOUT_SEC', '300')
     submit = Mock(side_effect=lambda fn, **kwargs: fn())
     monkeypatch.setattr(llm_utils, 'submit_llm', submit)
     monkeypatch.setattr(llm_utils.time, 'sleep', Mock())
-    post = Mock(side_effect=ReadTimeout('read timeout'))
+    post = Mock(side_effect=error)
     monkeypatch.setattr(llm_utils.requests, 'post', post)
 
-    with pytest.raises(ReadTimeout):
-        llm_utils.gemini_generate_sync(
-            'storyboard', read_timeout_sec=llm_utils.SCENE_PLAN_READ_TIMEOUT_SEC, retry_transport=False,
-        )
+    with pytest.raises(type(error)):
+        llm_utils.gemini_generate_sync('production prompts', model_profile='creative')
 
     post.assert_called_once()
     assert post.call_args.kwargs['timeout'] == (15, 1000)
