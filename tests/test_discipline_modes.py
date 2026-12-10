@@ -79,6 +79,14 @@ def test_short_format_selects_its_illustration_and_script(monkeypatch, mode):
     assert expected_duration.get(mode, '18–28') in prompts[0]
     assert '45 до 110' not in prompts[0]
     assert modes.SHORT_FORMATS[mode].script in prompts[0]
+    if mode == modes.BOOK_IDEAS:
+        assert 'Перечисли основные идеи' in prompts[0]
+        assert 'поворот или цена решения' not in prompts[0]
+        assert 'без реплик персонажей' in prompts[0]
+        assert 'Самостоятельная развязка' not in prompts[0]
+        assert 'списков' not in prompts[0]
+        assert 'строго сбоку' in modes.SHORT_FORMATS[mode].frame
+        assert 'side view' in modes.SHORT_FORMATS[mode].motion
     assert modes.LABELS[mode] not in start.project_mode_labels('grandma_kitchen')
 
 
