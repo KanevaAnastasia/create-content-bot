@@ -14,6 +14,7 @@ TWO_LIVES = 'two_lives'
 ARCHIVE = 'lives_archive'
 LITERARY = 'literary_story'
 BOOK_IDEAS = 'book_ideas'
+BOOK_IDEAS_STYLE_REFERENCE = 'assets/story/light_book_2d_reference.jpg'
 STORY_CAST_MODES = {ARCHIVE, LITERARY}
 BOSS = 'inner_boss'
 DAY_STORY = 'day_story'
@@ -170,10 +171,13 @@ SHORT_FORMATS[BOOK_IDEAS] = ShortFormat(
     'Сцены с Васей показывай в профиль на простом фоне, как плоскую декорацию. '
     'Оставь свободное место сверху под крупное название идеи и снизу под обычные субтитры. '
     'Слова и титры добавляются при монтаже.',
-    'Светлая версия геометрической 2D-рисовки «Внутреннего босса». Вася по утверждённому референсу, '
-    'ракурс строго сбоку, крупные силуэты в профиль, голубые и кремовые плоскости и минимум деталей.',
-    'Light geometric 2D animation. Keep a flat side view throughout the shot. Keep Vasya on model. Give the current book idea one clear action '
-    'or visual diagram, with no additional visual distractions.',
+    'Плоская контурная 2D-иллюстрация на тёплом кремовом фоне. Вася по утверждённому образу, в горчичном свитере. '
+    'Ракурс строго сбоку, лёгкая карикатура, чистый чёрный контур, плоские цветовые заливки. '
+    'Выдели один предмет действия киноварным красным. Оставь свободные поля для заголовка и субтитров. '
+    'Книжный референс задаёт линию, палитру и степень детализации. Композицию и предметы выбери по сцене.',
+    'Flat hand-drawn 2D animation with clean black ink outlines, warm cream background and flat color fills. '
+    'Keep a flat side view and the mustard sweater on Vasya. Preserve the single vermilion accent and '
+    'animate one readable action at a time. Leave the top and bottom clear for the edit.',
 )
 SHORT_FORMATS[LEARNING] = ShortFormat(
     'Учимся учиться', '',

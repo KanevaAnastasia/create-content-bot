@@ -29,7 +29,7 @@ from .day_story_silent import SILENT_KEY
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
 from .discipline_modes import (
     ARCHIVE, BOOK_IDEAS, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LEARNING, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
-    SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
+    BOOK_IDEAS_STYLE_REFERENCE, SHORT_FORMATS, STORY_CAST_MODES, TWO_LIVES, boss_opening_has_alarm, opening_sentence,
     script_direction, visual_direction,
 )
 from .generation_modes import kling_start_frame_cast
@@ -371,9 +371,9 @@ STORY_VISUAL_STYLES[SHORT_FORMATS[LITERARY].style_key] = {
     "reference_path": "",
 }
 STORY_VISUAL_STYLES[SHORT_FORMATS[BOOK_IDEAS].style_key] = {
-    "label": "Светлая геометрическая 2D",
+    "label": "Светлая контурная 2D",
     "prompt": SHORT_FORMATS[BOOK_IDEAS].frame,
-    "reference_path": "",
+    "reference_path": BOOK_IDEAS_STYLE_REFERENCE,
 }
 
 
@@ -1385,7 +1385,7 @@ def enforce_discipline_narrative_cast(scenes, project_characters):
             scene["story_character_descriptions"] = {key: named_cast[key]["description"] for key in ids}
             scene["story_character_labels"] = {key: named_cast[key]["display_name"] for key in ids}
         return
-    if scenes and scenes[0].get(MODE_KEY) in {BOSS, DAY_STORY}:
+    if scenes and scenes[0].get(MODE_KEY) in {BOOK_IDEAS, BOSS, DAY_STORY}:
         hero = next((c for c in project_characters if _is_vasily_identity(c)), None)
         if not hero:
             raise ValueError("Для режима нужен утверждённый Василий в проекте.")
@@ -1900,18 +1900,19 @@ def generate_story_scene_plan(
     )
     legacy_grandma_cast = not fixed_project_characters and not discipline_project and narrative_format != ARCHIVE
     grandma_story = legacy_grandma_cast or grandma_project
+    book_beats = []
     if narrative_format == BOOK_IDEAS and not visual_beats:
         from .discipline_modes import book_idea_title_cues
 
         cues = book_idea_title_cues(voiceover_text, duration_sec, alignment, "ru")
         paragraphs = re.split(r"\n[ \t]*\n", str(voiceover_text).strip())
         if len(cues) > 1 and len(cues) == len(paragraphs):
-            visual_beats = [
+            book_beats = [
                 {"beat": index, "start_sec": cue["start_sec"] if index > 1 else 0.0,
                  "end_sec": cue["end_sec"], "narration_excerpt": paragraph}
                 for index, (cue, paragraph) in enumerate(zip(cues, paragraphs), 1)
             ]
-    semantic_beats = visual_beats or build_semantic_narration_beats(voiceover_text, duration_sec, alignment)
+    semantic_beats = visual_beats or book_beats or build_semantic_narration_beats(voiceover_text, duration_sec, alignment)
     windows = (_history_beat_clips(semantic_beats) if narrative_format in FLEXIBLE_SHOT_MODES else
                _expand_semantic_beats_to_clips(semantic_beats, continuous=bool(short_format)))
     if normalized_generation_mode == "visualization":
@@ -1987,8 +1988,10 @@ def generate_story_scene_plan(
         project_character_direction = visual_direction(narrative_format)
     if narrative_format == ARCHIVE:
         project_character_direction += " Показывай самих реальных людей из исходной истории, а не персонажей проекта в их ролях. Создай для каждого собственный id и полное настоящее имя в display_name. В description и reference_prompt укажи полное имя, возраст на момент событий, узнаваемые черты реального лица, волосы и одежду эпохи. Стилизуй внешность, сохраняя сходство; не делай фотореализм. В исторических событиях не используй Василия, Анастасию или Кнопку. Исключение: последний современный кадр вывода с Васей из modern_epilogue_character. Включи его в characters с точным id проекта, story_role=modern_epilogue, same_person_group равным id проекта; сохрани внешность, но перерисуй в выбранной стилистике. Последний clip_visual: time_period=present, location_transition=true, конкретная узнаваемая проблема зрителя и одно действие, связанное с выводом. Никакого выдуманного успеха за пять секунд. Каждый используемый образ сначала утверждает пользователь."
-    elif narrative_format == BOSS:
-        project_character_direction += " В основной линии используй точный id Василия, его тень описывай в действии."
+    elif narrative_format in {BOSS, BOOK_IDEAS}:
+        project_character_direction += " В основной линии используй точный id Василия."
+        if narrative_format == BOSS:
+            project_character_direction += " Его тень описывай в действии."
     elif narrative_format and narrative_format != LITERARY:
         project_character_direction += " В основной линии используй точные id Василия и Кнопки из project_characters."
     if short_format and narrative_format not in STORY_CAST_MODES:

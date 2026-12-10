@@ -165,6 +165,24 @@ def test_book_idea_drafts_preserve_headings_for_both_languages(monkeypatch):
     assert 'keep the heading as a standalone first sentence' in prompts[-1]
 
 
+def test_book_idea_scene_plan_keeps_narration_and_loads_approved_style(monkeypatch):
+    from app.day_story_silent import SILENT_KEY
+    from app.handlers.handlers_media_scene import _load_scene_reference_images
+
+    text = 'Идеи книги за минуту.\n\nПравило двух минут. Откройте книгу.'
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', lambda *args, **kwargs: '{"scenes":[]}')
+    result = story_generation.generate_story_scene_plan(
+        source_story='Книга.', voiceover_text=text, duration_sec=12, alignment={},
+        project_slug='discipline', discipline_mode=modes.BOOK_IDEAS,
+        project_characters=[{'id': 'vasily', 'display_name': 'Василий', 'description': 'герой'}],
+    )
+    assert len(result['semantic_beats']) == 2
+    scenes = result['json_plan']
+    assert all(not scene.get(SILENT_KEY) and scene['voice_provider'] == 'elevenlabs' for scene in scenes)
+    assert any('Правило двух минут' in scene['narration_excerpt'] for scene in scenes)
+    assert all(_load_scene_reference_images(scene) for scene in scenes)
+
+
 @pytest.mark.parametrize("mode", modes.SHORT_FORMATS)
 def test_short_format_reaches_both_media_prompts_with_minimal_model_response(monkeypatch, mode):
     from app.handlers.handlers_media_core import _image_scene_prompt

@@ -28,7 +28,7 @@ def test_story_visual_style_catalog_contains_primary_and_all_named_choices():
         "minimal_retro_cartoon": "Минималистичный ретро-мультфильм",
         "inner_boss_2d": "Геометрический 2D",
         "literary_illustration": "Рисованная художественная книга",
-        "light_book_2d": "Светлая геометрическая 2D",
+        "light_book_2d": "Светлая контурная 2D",
         "painted_fairytale": "Живописная сказка",
         "crafted_puppet_miniature": "Кукольная миниатюра",
         "warm_storybook_3d": "Тёплая сказочная 3D",
@@ -45,7 +45,7 @@ def test_story_visual_style_catalog_contains_primary_and_all_named_choices():
             assert config["reference_path"] == ""
         else:
             assert config["prompt"]
-            if key not in {"inner_boss_2d", "literary_illustration", "light_book_2d"}:
+            if key not in {"inner_boss_2d", "literary_illustration"}:
                 assert (Path(__file__).parents[1] / (config.get("preview_path") or config["reference_path"])).is_file()
 
 

@@ -19,7 +19,7 @@ from ..camera_direction import (
     format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, stage_end_frame_prompt, stage_start_frame_prompt,
 )
 from ..camera_moves import CAMERA_MOVE_BUTTON
-from ..discipline_modes import LEARNING, MODE_KEY
+from ..discipline_modes import BOOK_IDEAS, BOOK_IDEAS_STYLE_REFERENCE, LEARNING, MODE_KEY
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, safe_reply_photo, safe_reply_text
 from .handlers_media_core import (
     _decode_b64,
@@ -1350,7 +1350,9 @@ def _resolve_scene_references(scene: dict, *, prompt_keys: tuple[str, ...] | Non
                     continue
                 out[str(k)] = v.strip()
     style_paths = scene.get("style_reference_paths")
-    if not story_scene and isinstance(style_paths, list):
+    if story_scene and scene.get(MODE_KEY) == BOOK_IDEAS:
+        out["__story_style_1"] = BOOK_IDEAS_STYLE_REFERENCE
+    elif not story_scene and isinstance(style_paths, list):
         for index, value in enumerate(style_paths, start=1):
             path = str(value or "").strip()
             if path:
