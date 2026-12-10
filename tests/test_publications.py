@@ -425,6 +425,7 @@ def test_queue_trial_instagram_ru_uses_separate_copy_without_attribution(
                 },
                 selected_target_keys=["instagram:ru"],
                 trial_target_keys=["instagram:ru"],
+                lower_quality_targets=("instagram:ru",),
             )
 
             assert len(jobs) == 2
@@ -434,6 +435,7 @@ def test_queue_trial_instagram_ru_uses_separate_copy_without_attribution(
             assert jobs[1].description == (
                 "Пробный текст\n\nСделано с помощью @syntx_ai\n\n#рецепт"
             )
+            assert all(job.payload_json["lower_quality_1080"] is True for job in jobs)
             assert jobs[1].payload_json["instagram_trial"] is False
             assert jobs[1].payload_json["publish_after_job_id"] == str(jobs[0].id)
     finally:

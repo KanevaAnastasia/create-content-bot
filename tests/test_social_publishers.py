@@ -10,12 +10,11 @@ import pytest
 import requests
 
 from app.publication_config import project_env, project_env_name
-from app.publication_media import publication_media_token, publication_media_token_is_valid
+from app.publication_media import prepare_1080_video, publication_media_token, publication_media_token_is_valid
 from app.models import PublicationJob
 from app.social_publishers import (
     PublicationDeliveryError,
     _instagram_access_token,
-    _instagram_compatible_video,
     _publish_instagram,
     _publish_youtube,
     _publish_vk,
@@ -436,6 +435,7 @@ def test_instagram_readiness_accepts_language_token_without_legacy(monkeypatch) 
 def test_instagram_resumable_uploads_local_video_without_public_url(
     monkeypatch, tmp_path: Path
 ) -> None:
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **kw: p)
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN", "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN_RU", "token")
@@ -500,6 +500,7 @@ def test_instagram_resumable_uploads_local_video_without_public_url(
 def test_instagram_ru_trial_uses_manual_trial_params_without_share_to_feed(
     monkeypatch, tmp_path: Path
 ) -> None:
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **kw: p)
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN", "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_BUSINESS_ACCOUNT_ID_RU", "account")
@@ -547,6 +548,7 @@ def test_instagram_ru_trial_uses_manual_trial_params_without_share_to_feed(
 
 
 def test_instagram_rejects_non_meta_resumable_upload_uri(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **kw: p)
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN", "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_BUSINESS_ACCOUNT_ID_RU", "account")
@@ -586,24 +588,24 @@ def test_instagram_normalization_is_cached(monkeypatch, tmp_path: Path) -> None:
         Path(command[-1]).write_bytes(b"instagram-video")
         return Mock(returncode=0)
 
-    monkeypatch.setattr("app.social_publishers.subprocess.run", run)
+    monkeypatch.setattr("app.publication_media.subprocess.run", run)
 
-    normalized = _instagram_compatible_video(source)
+    normalized = prepare_1080_video(source)
 
-    assert normalized == tmp_path / "publish_ru.instagram.v2.mp4"
+    assert normalized == tmp_path / "publish_ru.normal1080.mp4"
     assert normalized.read_bytes() == b"instagram-video"
-    assert "scale=w='min(1080,iw)':h=-2:flags=lanczos" in commands[0]
+    assert "scale=w='if(lte(iw,ih),1080,-2)':h='if(lte(iw,ih),-2,1080)':flags=lanczos" in commands[0]
     assert "20M" in commands[0]
     assert commands[0][commands[0].index("-profile:v") + 1] == "baseline"
     assert commands[0][commands[0].index("-g") + 1] == "60"
     assert commands[0][commands[0].index("-r") + 1] == "30"
-    assert _instagram_compatible_video(source) == normalized
+    assert prepare_1080_video(source) == normalized
     assert len(commands) == 1
 
-    recovery = _instagram_compatible_video(source, recovery_profile=True)
-    assert recovery == tmp_path / "publish_ru.instagram.v3.mp4"
-    assert "scale=w='min(720,iw)':h=-2:flags=lanczos" in commands[1]
-    assert "2500k" in commands[1]
+    recovery = prepare_1080_video(source, reduced=True)
+    assert recovery == tmp_path / "publish_ru.reduced1080.mp4"
+    assert "scale=w='if(lte(iw,ih),1080,-2)':h='if(lte(iw,ih),-2,1080)':flags=lanczos" in commands[1]
+    assert "8M" in commands[1]
 
 
 def test_vk_readiness_requires_expected_user_identity(monkeypatch) -> None:
@@ -635,7 +637,7 @@ def test_vk_wall_denial_is_not_success_and_retry_reuses_video(monkeypatch, tmp_p
     )
     monkeypatch.setattr("app.social_publishers._vk_access_token", lambda _project: "token")
     monkeypatch.setattr("app.social_publishers._verify_vk_identity", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("app.social_publishers._instagram_compatible_video", lambda p, **_kwargs: p)
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **_kwargs: p)
 
     def response(payload: dict) -> Mock:
         result = Mock(ok=True, status_code=200)

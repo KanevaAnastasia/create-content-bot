@@ -13,7 +13,6 @@ import hashlib
 import json
 import math
 import mimetypes
-import os
 import secrets
 import subprocess
 import time
@@ -30,6 +29,7 @@ from sqlalchemy import or_, select
 from .db import SessionLocal
 from .models import Project, PublicationJob
 from .publication_config import project_env, project_env_name, shared_env
+from .publication_media import PublicationDeliveryError, original_or_reduced_video, prepare_1080_video
 from .publish_secret_store import set_project_secrets
 from .vk_credentials import locked_vk_credentials
 from . import instagram_sponsor_notifications, zernio_publisher
@@ -47,10 +47,6 @@ DEFAULT_REQUEST_TIMEOUT = (20, 300)
 YOUTUBE_UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024
 INSTAGRAM_TOKEN_REFRESH_WINDOW_SECONDS = 7 * 24 * 60 * 60
 SUPPORTED_DIRECT_PLATFORMS = frozenset({"youtube", "instagram", "tiktok", "vk"})
-
-
-class PublicationDeliveryError(RuntimeError):
-    """A platform rejected or could not complete a publication request."""
 
 
 class PublicationNeedsReview(PublicationDeliveryError):
@@ -675,14 +671,8 @@ def _publish_instagram(
     video_path = Path(job.video_path)
     if not video_path.is_file():
         raise PublicationDeliveryError(f"Instagram video does not exist: {video_path}")
-    # A rejected direct upload is definitive (unlike a lost response), so the
-    # next explicit retry may use an even smaller delivery profile.  This stays
-    # within Meta's official direct API and avoids downgrading every normal Reel.
-    recovery_profile = (
-        state.get("stage") in {"upload_rejected", "awaiting_url_upload"}
-        and not state.get("publish_ambiguous")
-    )
-    video_path = _instagram_compatible_video(video_path, recovery_profile=recovery_profile)
+    reduced = (job.payload_json or {}).get("lower_quality_1080") is True
+    video_path = prepare_1080_video(video_path, reduced=reduced)
     file_size = video_path.stat().st_size
     if file_size > 1_000_000_000:
         raise PublicationDeliveryError("Instagram Reels video exceeds the 1 GB API limit.")
@@ -717,26 +707,18 @@ def _publish_instagram(
         }, sort_keys=True).encode()).hexdigest()
 
     fingerprint = media_fingerprint(video_path)
-    # A definitive rupload rejection selects the stricter recovery derivative
-    # for a *new* container.  Meta can nevertheless finish the original
-    # container after returning that rejection.  In that case the saved
-    # fingerprint still names the normal derivative, and treating the newly
-    # selected recovery path as a user content change would strand a ready
-    # container.  Check the other deterministic delivery profile before
-    # blocking; captions and trial mode remain part of both fingerprints, so a
-    # real edit is still rejected.
-    saved_fingerprint = str(state.get("fingerprint") or "")
-    if state.get("creation_id") and saved_fingerprint and saved_fingerprint != fingerprint:
-        alternate_path = _instagram_compatible_video(
-            Path(job.video_path),
-            recovery_profile=not recovery_profile,
-        )
-        alternate_size = alternate_path.stat().st_size
-        alternate_fingerprint = media_fingerprint(alternate_path)
-        if alternate_fingerprint == saved_fingerprint:
-            video_path = alternate_path
-            file_size = alternate_size
-            fingerprint = alternate_fingerprint
+    saved_fingerprint = state.get("fingerprint")
+    matches_container = saved_fingerprint == fingerprint
+    if state.get("creation_id") and not matches_container:
+        # Reconcile a previously submitted container even after a profile change.
+        # Only the current profile may supply bytes for a new upload.
+        source = Path(job.video_path)
+        for profile in ("instagram.v2", "instagram.v3", "normal1080", "reduced1080"):
+            previous = source.with_name(f"{source.stem}.{profile}.mp4")
+            if (previous.is_file() and previous.stat().st_mtime_ns >= source.stat().st_mtime_ns
+                    and media_fingerprint(previous) == saved_fingerprint):
+                matches_container = True
+                break
     status = ""
     if state.get("creation_id"):
         status = container_status()
@@ -750,7 +732,7 @@ def _publish_instagram(
         # request in this state, so archive that dead container and start one
         # new direct upload.  Any other change remains blocked: it could create
         # a duplicate Reel for an upload Meta may still process.
-        if state.get("fingerprint") != fingerprint and not upload_rejected:
+        if not matches_container and not upload_rejected:
             raise PublicationNeedsReview("Instagram video or caption changed after upload; reconcile the saved container first.")
         if status in {"ERROR", "EXPIRED"} or upload_rejected:
             # An explicit non-retriable upload rejection can leave Meta reporting
@@ -767,10 +749,6 @@ def _publish_instagram(
                 url_fallback_enabled and state.get("stage") == "upload_rejected"
             ) or admin_recovery
             state = {"account_id": account_id, "previous_containers": previous[-5:]}
-            if admin_recovery:
-                video_path = _instagram_compatible_video(Path(job.video_path), recovery_profile=True)
-                file_size = video_path.stat().st_size
-                fingerprint = media_fingerprint(video_path)
             if use_url:
                 save(upload_transport="url_pull", stage="awaiting_url_upload")
 
@@ -953,143 +931,7 @@ def _instagram_hosted_video(video_path: Path, project_slug: str) -> str:
         # content hash. A changed video cannot silently reuse an old URL.
         digest = hashlib.sha256(video_path.read_bytes()).hexdigest()
         return f"{media_base}/{digest}.mp4"
-    upload_path = video_path
-    if video_path.stat().st_size > 20 * 1024 * 1024:
-        from .ai_approval_service import _resolve_ffmpeg
-
-        upload_path = video_path.with_name(f"{video_path.stem}.delivery720.mp4")
-        if not (upload_path.is_file() and upload_path.stat().st_size > 0
-                and upload_path.stat().st_mtime_ns >= video_path.stat().st_mtime_ns):
-            temp_path = upload_path.with_name(f".{upload_path.stem}.{uuid.uuid4().hex}.tmp.mp4")
-            command = [
-                _resolve_ffmpeg(), "-hide_banner", "-loglevel", "error", "-i", str(video_path),
-                "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=w='min(720,iw)':h=-2,setsar=1",
-                "-r", "30", "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p",
-                "-preset", "fast", "-b:v", "2000k", "-maxrate", "2500k", "-bufsize", "5000k",
-                "-g", "60", "-bf", "0", "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
-                "-ac", "2", "-movflags", "+faststart", str(temp_path),
-            ]
-            try:
-                subprocess.run(command, check=True, capture_output=True, timeout=900)
-                os.replace(temp_path, upload_path)
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise PublicationDeliveryError("Instagram fallback video preparation failed.") from exc
-            finally:
-                temp_path.unlink(missing_ok=True)
-    return zernio_publisher.ZernioClient(project_slug).upload(upload_path)
-
-
-def _instagram_compatible_video(video_path: Path, *, recovery_profile: bool = False) -> Path:
-    """Create and cache a conservative Instagram-compatible MP4.
-
-    Final builds are intentionally 4K for YouTube, while Instagram's publishing
-    API rejects video wider than 1920 px and video above its bitrate ceiling with
-    an opaque ``ProcessingFailedError``.  Normalizing here also covers MP4 files
-    uploaded manually through the publication page.
-    """
-
-    try:
-        from .ai_approval_service import _resolve_ffmpeg
-        from .post_production import _video_dimensions
-
-        width, height = _video_dimensions(video_path)
-        ffmpeg = _resolve_ffmpeg()
-    except Exception:
-        width = height = None
-        ffmpeg = None
-    # Invalid tiny fixtures and environments without ffmpeg retain the existing
-    # behavior; real media with known dimensions is normalized exactly once.
-    if not width or not height or not ffmpeg:
-        return video_path
-
-    # Bump the cached delivery variant when the encoding contract changes. This
-    # makes an already generated 4K final get the stricter encoder settings on a
-    # later retry rather than silently reusing an older derivative.  v3 is only
-    # for a second direct attempt after Meta explicitly rejected v2.
-    profile = "v3" if recovery_profile else "v2"
-    output_path = video_path.with_name(f"{video_path.stem}.instagram.{profile}.mp4")
-    try:
-        if (
-            output_path.is_file()
-            and output_path.stat().st_size > 0
-            and output_path.stat().st_mtime_ns >= video_path.stat().st_mtime_ns
-        ):
-            return output_path
-    except OSError:
-        pass
-
-    temp_path = output_path.with_name(
-        f".{output_path.stem}.{uuid.uuid4().hex}.tmp.mp4"
-    )
-    max_width = 720 if recovery_profile else 1080
-    max_rate = "2500k" if recovery_profile else "20M"
-    buffer_size = "5000k" if recovery_profile else "40M"
-    scale_filter = f"scale=w='min({max_width},iw)':h=-2:flags=lanczos"
-    command = [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        str(video_path),
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-vf",
-        scale_filter,
-        "-c:v",
-        "libx264",
-        "-profile:v",
-        "baseline",
-        "-pix_fmt",
-        "yuv420p",
-        "-r",
-        "30",
-        "-fps_mode",
-        "cfr",
-        "-g",
-        "60",
-        "-keyint_min",
-        "60",
-        "-sc_threshold",
-        "0",
-        "-bf",
-        "0",
-        "-preset",
-        "fast",
-        "-crf",
-        "21",
-        "-maxrate",
-        max_rate,
-        "-bufsize",
-        buffer_size,
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-movflags",
-        "+faststart",
-        str(temp_path),
-    ]
-    try:
-        subprocess.run(command, check=True, capture_output=True, text=True, timeout=900)
-        os.replace(temp_path, output_path)
-    except (OSError, subprocess.SubprocessError) as exc:
-        try:
-            temp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        detail = str(getattr(exc, "stderr", "") or exc).strip()
-        raise PublicationDeliveryError(
-            f"Instagram video normalization failed: {detail[:1000]}"
-        ) from exc
-    return output_path
+    return zernio_publisher.ZernioClient(project_slug).upload(video_path)
 
 
 def _tiktok_access_token(project_slug: str) -> str:
@@ -1195,7 +1037,7 @@ def _publish_tiktok(job: PublicationJob, project_slug: str) -> str:
     music_confirmed = job_options.get("tiktok_music_usage_confirmed")
     if music_confirmed is False:
         raise PublicationDeliveryError("TikTok music usage must be confirmed before publishing.")
-    video_path = Path(job.video_path)
+    video_path = original_or_reduced_video(job)
     total_size = video_path.stat().st_size
     chunk_size, chunk_count = _tiktok_chunk_plan(total_size)
     # TikTok deliberately defines the count as floor(video_size/chunk_size).
@@ -1457,8 +1299,8 @@ def _vk_upload_is_stale(
 def _vk_recovery_processing_timed_out(payload: dict) -> bool:
     """Stop polling a recovery upload which VK never managed to transcode.
 
-    The first stale upload may be replaced once with a conservative delivery
-    profile.  That recovery upload must never be replaced again: doing so made
+    The first stale upload may be replaced once using the selected delivery
+    quality.  That recovery upload must never be replaced again: doing so made
     invisible duplicate video objects while VK kept returning ``processing=1``.
     After two hours an explicit retry remains useful as a read-only recheck of
     the same ID, but the background queue should no longer poll every few
@@ -1504,8 +1346,8 @@ def _vk_story_files(job: PublicationJob) -> list[Path]:
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(index * 14),
                 "-i", str(source), "-t", str(min(14, duration - index * 14)),
                 "-map", "0:v:0", "-map", "0:a:0?",
-                "-vf", "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                       "pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
+                "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                       "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
                 "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
                 "-b:v", "2500k", "-maxrate", "3000k", "-bufsize", "6000k",
                 "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-movflags", "+faststart",
@@ -1743,17 +1585,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
             token = token or _vk_access_token(project_slug)
             _verify_vk_identity(project_slug, token=token, group_id=group_id, api_version=api_version)
             identity_verified = True
-            # VK repeatedly leaves the 130-150 MB final masters in processing
-            # with duration=0.  Use the deterministic 720p delivery copy from
-            # the first attempt instead of creating a doomed large video object
-            # and a second hidden recovery object later.  Small/manual inputs
-            # are returned unchanged by the helper.
-            try:
-                video_path = zernio_publisher._delivery_video(Path(job.video_path))
-            except zernio_publisher.ZernioError as exc:
-                raise PublicationDeliveryError(
-                    "VK delivery video preparation failed."
-                ) from exc
+            video_path = original_or_reduced_video(job)
             # Persist before the first remote write: an interruption must not re-upload.
             save(vk_upload_started_at=datetime.now(timezone.utc).isoformat())
             try:

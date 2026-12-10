@@ -52,6 +52,10 @@ TIKTOK_PRIVACY_LABELS = {
 class PublicationUploadForm(legacy.PublicationQueueAdminForm):
     """One form for a generated video or a completely custom upload."""
 
+    lower_quality_targets = forms.MultipleChoiceField(
+        required=False, choices=[(key, key) for key in ("vk:ru", "tiktok:ru", "instagram:ru", "instagram:en")],
+    )
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         submitted_privacy = str(self.data.get("tiktok_privacy_level") or "") if self.is_bound else ""
@@ -199,6 +203,8 @@ def _target_cards(form: PublicationUploadForm, copy_payload: dict[str, str]) -> 
     except Exception:
         pass
     cards: list[dict[str, Any]] = []
+    quality_choices = dict(form.fields["lower_quality_targets"].choices)
+    reduced_targets = form["lower_quality_targets"].value() or []
     for target in build_publication_targets(copy_payload):
         try:
             readiness = platform_readiness(project_slug, target.platform, target.language)
@@ -214,6 +220,8 @@ def _target_cards(form: PublicationUploadForm, copy_payload: dict[str, str]) -> 
                 "label": publication_target_label(target),
                 "icon": TARGET_ICONS.get(target.platform, "•"),
                 "checked": target.key in selected,
+                "supports_reduced_quality": target.key in quality_choices,
+                "reduced_quality": target.key in reduced_targets,
                 "fields": fields,
                 "trial_field": form["instagram_ru_trial"] if target.key == "instagram:ru" else None,
                 "trial_description_field": (
@@ -417,6 +425,7 @@ def _queue_form_jobs(
                 video_source_labels=source_labels,
                 cover_sources=cover_sources,
                 trial_copy=trial_copy,
+                lower_quality_targets=tuple(form.cleaned_data.get("lower_quality_targets") or ()),
                 trial_target_keys=(
                     ["instagram:ru"]
                     if form.cleaned_data.get("instagram_ru_trial")
@@ -788,6 +797,7 @@ def standalone_upload_view(self, request):
                 "video_source_ru": "upload",
                 "video_source_en": "upload",
                 "instagram_ru_trial": bool(request.POST.get("instagram_ru_trial")),
+                "lower_quality_targets": request.POST.getlist("lower_quality_targets"),
                 "instagram_ru_trial_description": trial_description,
                 **copy_payload,
             },
@@ -943,6 +953,7 @@ def generation_upload_view(self, request, object_id):
                 "video_variant": "clean",
                 "scheduled_at": request.POST.get("scheduled_at") or None,
                 "instagram_ru_trial": bool(request.POST.get("instagram_ru_trial")),
+                "lower_quality_targets": request.POST.getlist("lower_quality_targets"),
                 "instagram_ru_trial_description": trial_description,
                 **source_initials,
                 "video_source_ru": str(request.POST.get("video_source_ru") or source_initials.get("video_source_ru") or ""),

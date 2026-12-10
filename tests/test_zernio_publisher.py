@@ -202,24 +202,20 @@ def test_media_upload_never_sends_api_key_to_storage(configured, monkeypatch, tm
     assert put.call_args.kwargs["allow_redirects"] is False
 
 
-def test_large_media_is_prepared_once_before_zernio_upload(monkeypatch, tmp_path):
-    source = tmp_path / "video.mp4"
-    source.write_bytes(b"large")
-    monkeypatch.setattr(z, "DIRECT_UPLOAD_MAX_BYTES", 3)
-    monkeypatch.setattr("app.ai_approval_service._resolve_ffmpeg", lambda: "/fake/ffmpeg")
-
-    calls = []
-    def transcode(command, **_kwargs):
-        calls.append(command)
-        Path(command[-1]).write_bytes(b"small")
-    monkeypatch.setattr(z.subprocess, "run", transcode)
-
-    prepared = z._delivery_video(source)
-    assert prepared.name == "video.zernio.v1.mp4"
-    assert prepared.read_bytes() == b"small"
-    assert len(calls) == 1
-    assert z._delivery_video(source) == prepared
-    assert len(calls) == 1
+def test_large_media_upload_uses_original_file(configured, monkeypatch, tmp_path):
+    source = tmp_path / "master.mp4"
+    with source.open("wb") as stream:
+        stream.truncate(65 * 1024**2)
+    client = z.ZernioClient("grandma_kitchen")
+    presign = Mock(return_value={"uploadUrl": "https://bucket.r2.cloudflarestorage.com/file",
+                                 "publicUrl": "https://media.zernio.com/temp/master.mp4"})
+    monkeypatch.setattr(client, "request", presign)
+    def put(url, *, data, **kwargs):
+        assert Path(data.name) == source
+        return Mock(status_code=200)
+    monkeypatch.setattr(z.requests, "put", put)
+    client.upload(source)
+    assert presign.call_args.kwargs["json"]["size"] == source.stat().st_size
 
 
 @pytest.mark.parametrize("outcome, expected", [

@@ -36,6 +36,7 @@
   .cf-pill.ok { color:#166534; background:#dcfce7; }
   .cf-pill.warn { color:#92400e; background:#fef3c7; }
   .cf-target-fields { display:grid; gap:12px; padding:0 15px 16px 91px; }
+  .cf-target-fields .cf-quality-choice[hidden] { display:none; }
   .cf-target-fields label, .cf-field label, .cf-file-row label { display:block; margin-bottom:5px; font-weight:650; }
   .cf-upload-textarea, .cf-upload-control, .cf-field select, .cf-field input { width:100%; box-sizing:border-box; border-radius:9px; }
   .cf-upload-textarea { min-height:160px !important; height:auto; max-height:none !important; resize:none; overflow-y:hidden !important; padding:10px; line-height:1.45; white-space:pre-wrap; box-sizing:border-box; }
@@ -124,6 +125,9 @@
           {% if card.ready %}<span class="cf-pill ok">API готов</span>{% else %}<span class="cf-pill warn">нужна настройка</span>{% endif %}
         </label>
         <div class="cf-target-fields">
+          {% if card.supports_reduced_quality %}
+          <label class="cf-quality-choice"><input type="checkbox" name="lower_quality_targets" value="{{ card.key }}" {% if card.reduced_quality %}checked{% endif %}> Понизить качество (1080p, меньший битрейт)</label>
+          {% endif %}
           {% if card.provider_note %}<div class="cf-muted">Подключение: {{ card.provider_note }}</div>{% endif %}
           {% for field in card.fields %}<div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
           {% if card.tiktok_fields %}
@@ -202,10 +206,24 @@
       if(box.checked&&trialCopy)requestAnimationFrame(()=>grow(trialCopy));
     }
   }
+  form.querySelectorAll('.cf-quality-choice').forEach(label=>{
+    const box=label.querySelector('input');
+    const toggle=document.createElement('button');
+    toggle.type='button';
+    toggle.className='button cf-quality-toggle';
+    function showQuality(){
+      toggle.setAttribute('aria-pressed',String(box.checked));
+      toggle.textContent=box.checked?'Выбрано 1080p с меньшим битрейтом · отменить':'Понизить качество (1080p, меньший битрейт)';
+    }
+    toggle.addEventListener('click',()=>{box.checked=!box.checked;showQuality();});
+    label.hidden=true;
+    label.after(toggle);
+    showQuality();
+  });
   function syncTarget(card){
     const checked=card.querySelector('input[name="target_keys"]').checked;
     card.classList.toggle('is-off',!checked);
-    card.querySelectorAll('.cf-target-fields textarea,.cf-target-fields input,.cf-target-fields select').forEach(el=>el.disabled=!checked||el.dataset.creatorDisabled==='1');
+    card.querySelectorAll('.cf-target-fields textarea,.cf-target-fields input,.cf-target-fields select,.cf-quality-toggle').forEach(el=>el.disabled=!checked||el.dataset.creatorDisabled==='1');
     if(checked)requestAnimationFrame(()=>card.querySelectorAll('.cf-upload-textarea').forEach(grow));
   }
   document.querySelectorAll('.cf-target').forEach(card=>{const box=card.querySelector('input[name="target_keys"]');box.addEventListener('change',()=>syncTarget(card));syncTarget(card);});

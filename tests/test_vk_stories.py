@@ -179,3 +179,4 @@ def test_media_split_preserves_full_duration_with_safe_encoding(tmp_path, monkey
     assert [c[c.index('-t') + 1] for c in commands] == ['14', '14', '7']
     assert all(path.is_file() for path in paths)
     assert all('libx264' in c and 'aac' in c for c in commands)
+    assert all('scale=1080:1920:' in c[c.index('-vf') + 1] for c in commands)

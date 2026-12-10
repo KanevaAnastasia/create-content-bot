@@ -5713,6 +5713,26 @@ def _publication_bundle_history_context(request) -> dict[str, Any]:
     return {"bundles": bundles, "total": len(bundles)}
 
 
+def _can_lower_publication_quality(job: PublicationJob) -> bool:
+    if job.status not in _PUBLICATION_ERROR_STATUSES or job.external_post_id:
+        return False
+    payload = job.payload_json or {}
+    if payload.get("lower_quality_1080"):
+        return False
+    if job.platform == "instagram":
+        state = payload.get("instagram_upload") or {}
+        return not state.get("media_id") and not state.get("publish_ambiguous") and (
+            not state.get("creation_id") or instagram_recovery_available(job)
+        )
+    if job.platform == "vk":
+        return not any(payload.get(key) for key in (
+            "vk_upload_started_at", "vk_allocated_video_id", "vk_video_external_id", "vk_wall_post_id",
+        ))
+    return job.platform == "tiktok" and not any(payload.get(key) for key in (
+        "zernio_request", "zernio_create_started_at", "zernio_post_id",
+    ))
+
+
 def _publication_monitor_context(request, *, bundle_key: str = "") -> dict[str, Any] | None:
     requested = str(bundle_key or request.GET.get("bundle") or "").strip()[:128]
     root_bundle = _publication_root_bundle_key(requested)
@@ -5812,6 +5832,7 @@ def _publication_monitor_context(request, *, bundle_key: str = "") -> dict[str, 
                 "published_at": job.published_at,
                 "scheduled_at": scheduled_at,
                 "change_url": reverse("admin:pipeline_admin_publicationjob_change", args=[job.pk]),
+                "can_lower_quality": _can_lower_publication_quality(job),
                 "retry_url": (
                     reverse("admin:pipeline_admin_publicationjob_retry", args=[job.pk])
                     if status in _PUBLICATION_ERROR_STATUSES and not vk_processing
@@ -6128,6 +6149,8 @@ class PublicationJobAdmin(admin.ModelAdmin):
         job = self.get_object(request, str(job_id))
         if job is None:
             raise Http404("Publication job not found.")
+        if not self.has_change_permission(request, job):
+            raise PermissionDenied
         root_bundle = _publication_root_bundle_key(job.bundle_key)
         monitor_url = _publication_monitor_url(root_bundle)
         if request.method != "POST":
@@ -6140,8 +6163,9 @@ class PublicationJobAdmin(admin.ModelAdmin):
             )
             return HttpResponseRedirect(monitor_url)
 
-        old_status = job.status
-        old_error = job.publish_error
+        queued_at = None
+        previous = {}
+        lower_quality = request.POST.get("quality") == "lower_1080"
         try:
             with transaction.atomic():
                 locked = PublicationJob.objects.select_for_update().get(pk=job.pk)
@@ -6152,20 +6176,28 @@ class PublicationJobAdmin(admin.ModelAdmin):
                         level=messages.WARNING,
                     )
                     return HttpResponseRedirect(monitor_url)
+                if lower_quality and not _can_lower_publication_quality(locked):
+                    self.message_user(request, "Качество этой загрузки уже нельзя изменить.", messages.WARNING)
+                    return HttpResponseRedirect(monitor_url)
+                fields = ["status", "publish_error", "approved_at"]
+                if lower_quality:
+                    fields.append("payload_json")
+                previous = {field: getattr(locked, field) for field in fields}
+                if lower_quality:
+                    locked.payload_json = {**(locked.payload_json or {}), "lower_quality_1080": True}
                 locked.status = "approved"
                 locked.publish_error = None
                 locked.approved_at = timezone.now()
-                locked.updated_at = timezone.now()
-                locked.save(update_fields=("status", "publish_error", "approved_at", "updated_at"))
+                queued_at = locked.updated_at = locked.approved_at
+                locked.save(update_fields=(*fields, "updated_at"))
             from .tasks import dispatch_publication_jobs
 
             dispatch_publication_jobs([str(job.pk)])
         except Exception as exc:
-            PublicationJob.objects.filter(pk=job.pk, status="approved").update(
-                status=old_status,
-                publish_error=old_error,
-                updated_at=timezone.now(),
-            )
+            if queued_at is not None:
+                PublicationJob.objects.filter(pk=job.pk, status="approved", updated_at=queued_at).update(
+                    **previous, updated_at=timezone.now(),
+                )
             self.message_user(
                 request,
                 f"Не удалось поставить публикацию в очередь: {exc}",

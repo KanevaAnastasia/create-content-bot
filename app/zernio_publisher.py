@@ -6,10 +6,7 @@ Retries use the job UUID; accepted posts are polled, never recreated.
 from __future__ import annotations
 
 import mimetypes
-import os
 import re
-import subprocess
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -18,10 +15,10 @@ from urllib.parse import urlparse
 import requests
 
 from .publication_config import project_env
+from .publication_media import original_or_reduced_video
 
 BASE_URL = "https://zernio.com/api/v1"
 CONFIG_KEYS = ("ZERNIO_API_KEY", "ZERNIO_TIKTOK_ACCOUNT_ID", "ZERNIO_TIKTOK_USERNAME")
-DIRECT_UPLOAD_MAX_BYTES = 64 * 1024**2
 
 
 class ZernioError(RuntimeError):
@@ -34,41 +31,6 @@ class ZernioPending(ZernioError):
 
 class ZernioNeedsReview(ZernioError):
     """Cannot safely retry without reconciling the remote state."""
-
-
-def _delivery_video(path: Path) -> Path:
-    """Keep Zernio's single presigned PUT small enough for weak uplinks."""
-    if path.stat().st_size <= DIRECT_UPLOAD_MAX_BYTES:
-        return path
-    destination = path.with_name(f"{path.stem}.zernio.v1.mp4")
-    if (destination.is_file() and destination.stat().st_size > 0
-            and destination.stat().st_mtime_ns >= path.stat().st_mtime_ns):
-        return destination
-    from .ai_approval_service import _resolve_ffmpeg
-
-    ffmpeg = _resolve_ffmpeg()
-    if not ffmpeg:
-        raise ZernioError("Zernio delivery video preparation requires ffmpeg.")
-    temporary = destination.with_name(f".{destination.stem}.{uuid.uuid4().hex}.tmp.mp4")
-    try:
-        subprocess.run([
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
-            "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                   "pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
-            "-c:v", "libx264", "-profile:v", "main", "-pix_fmt", "yuv420p",
-            "-preset", "fast", "-b:v", "1800k", "-maxrate", "2200k", "-bufsize", "4400k",
-            "-g", "60", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-            "-movflags", "+faststart", str(temporary),
-        ], check=True, capture_output=True, timeout=1200)
-        if not temporary.is_file() or temporary.stat().st_size <= 0:
-            raise ZernioError("Zernio delivery video preparation produced an empty file.")
-        os.replace(temporary, destination)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ZernioError("Zernio delivery video preparation failed.") from exc
-    finally:
-        temporary.unlink(missing_ok=True)
-    return destination
 
 
 def _id(value: str) -> str:
@@ -132,8 +94,6 @@ class ZernioClient:
         return account
 
     def upload(self, path: Path) -> str:
-        if (mimetypes.guess_type(path.name)[0] or "").startswith("video/"):
-            path = _delivery_video(path)
         size = path.stat().st_size
         content_type = mimetypes.guess_type(path.name)[0]
         if content_type not in {"video/mp4", "video/quicktime", "video/webm", "image/jpeg", "image/png", "image/webp"}:
@@ -257,7 +217,7 @@ def publish(job, project_slug: str, persist: Callable[[], None]) -> str:
         raise ZernioNeedsReview("Unconfirmed Zernio request is over 23 hours old. Reconcile it in Zernio before retrying; duplicate protection expires.")
     body = options.get("zernio_request")
     if not body:
-        video_url = client.upload(Path(job.video_path))
+        video_url = client.upload(original_or_reduced_video(job))
         settings = {
             "privacyLevel": privacy,
             **{f"allow{kind.title()}": bool(options.get(f"tiktok_allow_{kind}")) and not info[f"{kind}_disabled"]

@@ -402,6 +402,7 @@ def queue_publication_bundle(
     cover_sources: dict[str, str | Path] | None = None,
     trial_copy: dict[str, str] | None = None,
     trial_target_keys: Any = None,
+    lower_quality_targets: tuple[str, ...] = (),
     scheduled_at: Any = None,
     source_run_id: str | None = None,
 ) -> list[PublicationJob]:
@@ -474,6 +475,7 @@ def queue_publication_bundle(
         # the behaviour of other communities.
         vk_stories = target.platform == "vk" and bool(account_meta.get("vk_stories", True))
         source_label = str((video_source_labels or {}).get(target.language) or "").strip()
+        lower_quality = target.key in lower_quality_targets and target.platform in {"vk", "tiktok", "instagram"}
         variants: list[tuple[str, bool, str]] = []
         if target.key in trial_targets:
             trial_description = strip_instagram_ru_attribution(
@@ -519,6 +521,7 @@ def queue_publication_bundle(
                     "video_source_label": source_label or None,
                     "cover_path": cover_paths.get(target.language),
                     "instagram_trial": is_trial,
+                    "lower_quality_1080": lower_quality,
                     "vk_stories": vk_stories,
                     "publish_after_job_id": str(predecessor.id) if predecessor is not None else None,
                     "scheduled_at": normalized_scheduled_at.isoformat() if normalized_scheduled_at else None,

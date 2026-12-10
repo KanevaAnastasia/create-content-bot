@@ -120,3 +120,22 @@ def test_plain_post_does_not_authorize_hosting(recovery_admin):
     response = model_admin.instagram_recovery_view(request(), job.pk)
     assert response.status_code == 200
     dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("data,reduced", [({}, False), ({"quality": "lower_1080"}, True)])
+def test_retry_quality_changes_only_on_explicit_button(recovery_admin, data, reduced):
+    model_admin, job, _, dispatch, request = recovery_admin
+    response = model_admin.retry_publication_job_view(request(data=data), job.pk)
+    assert response.status_code == 302
+    assert bool(job.payload_json.get("lower_quality_1080")) == reduced
+    assert job.payload_json["instagram_upload"]["stage"] == "upload_rejected"
+    dispatch.assert_called_once_with([str(job.pk)])
+
+
+def test_lower_quality_cannot_replace_submitted_tiktok(recovery_admin):
+    model_admin, job, _, dispatch, request = recovery_admin
+    job.platform = "tiktok"
+    job.payload_json = {"zernio_request": {"publishNow": True}}
+    model_admin.retry_publication_job_view(request(data={"quality": "lower_1080"}), job.pk)
+    dispatch.assert_not_called()
+    job.save.assert_not_called()

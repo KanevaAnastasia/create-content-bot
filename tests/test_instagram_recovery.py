@@ -35,7 +35,7 @@ def response(payload, ok=True):
 def upload(monkeypatch, tmp_path):
     monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_BUSINESS_ACCOUNT_ID_RU", "account")
     monkeypatch.setattr("app.social_publishers._instagram_access_token", lambda *args: "secret")
-    monkeypatch.setattr("app.social_publishers._instagram_compatible_video", lambda p, **_kwargs: p)
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **_kwargs: p)
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setattr("app.social_publishers.time.sleep", lambda seconds: None)
     path = tmp_path / "video.mp4"
@@ -156,19 +156,19 @@ def test_admin_recovery_storage_failure_retries_without_meta_duplicate(upload, m
     assert job.payload_json["instagram_upload"]["stage"] == "awaiting_url_upload"
 
 
-def test_admin_recovery_always_hosts_compact_derivative_for_dead_container(upload, monkeypatch, tmp_path):
+def test_admin_recovery_hosts_normal_quality_for_dead_container(upload, monkeypatch, tmp_path):
     job, _, _, status, persist = upload
     reject_initial_upload(upload, monkeypatch)
     compact = tmp_path / "compact.mp4"
     compact.write_bytes(b"small video")
-    monkeypatch.setattr("app.social_publishers._instagram_compatible_video",
-                        lambda path, **kw: compact if kw.get("recovery_profile") else path)
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video",
+                        lambda path, **kw: compact if kw.get("reduced") else path)
     status.update(status_code="ERROR")
     hosted = Mock(side_effect=ValueError("stop before Meta"))
     monkeypatch.setattr("app.instagram_recovery.temporary_instagram_video", hosted)
     with pytest.raises(ValueError, match="stop before Meta"):
         _publish_instagram(job, "discipline", persist)
-    assert hosted.call_args.args[0] == compact
+    assert hosted.call_args.args[0] == Path(job.video_path)
 
 
 def test_changed_admin_recovery_consent_stops_before_network(upload, monkeypatch):
@@ -394,8 +394,8 @@ def test_rejected_upload_that_later_finishes_reuses_original_profile(
     normal.write_bytes(b"normal-profile")
     recovery.write_bytes(b"recovery-profile")
     monkeypatch.setattr(
-        "app.social_publishers._instagram_compatible_video",
-        lambda _path, **kwargs: recovery if kwargs.get("recovery_profile") else normal,
+        "app.social_publishers.prepare_1080_video",
+        lambda _path, **kwargs: recovery if kwargs.get("reduced") else normal,
     )
     original = requests.post
 
@@ -414,6 +414,7 @@ def test_rejected_upload_that_later_finishes_reuses_original_profile(
         _publish_instagram(job, "discipline", persist)
     saved_fingerprint = job.payload_json["instagram_upload"]["fingerprint"]
 
+    job.payload_json["lower_quality_1080"] = True
     status.update(status_code="FINISHED", status="Ready")
     monkeypatch.setattr("app.social_publishers.requests.post", original)
     assert _publish_instagram(job, "discipline", persist) == "published-media"
@@ -437,7 +438,7 @@ def test_explicit_upload_rejection_can_retry_regenerated_video(upload, monkeypat
 
     replacement = tmp_path / "video.instagram.v2.mp4"
     replacement.write_bytes(b"stricter-video")
-    monkeypatch.setattr("app.social_publishers._instagram_compatible_video", lambda _path, **_kwargs: replacement)
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda _path, **_kwargs: replacement)
 
     def recover(url, **kwargs):
         result = original(url, **kwargs)
@@ -565,51 +566,33 @@ def test_url_fallback_is_opt_in_even_for_explicit_rejection(upload, monkeypatch)
     hosted.assert_not_called()
 
 
-def test_hosted_video_compresses_once_and_preserves_source(monkeypatch, tmp_path):
-    from pathlib import Path
+def test_hosted_video_uploads_exact_large_file_on_retry(monkeypatch, tmp_path):
     from app.social_publishers import _instagram_hosted_video
-    source = tmp_path / 'source.mp4'
-    with source.open('wb') as f:
-        f.truncate(21 * 1024 * 1024)
-    stamp = source.stat().st_mtime_ns
-    commands = []
-
-    def encode(command, **kwargs):
-        commands.append(command)
-        Path(command[-1]).write_bytes(b'compatible')
-
-    monkeypatch.setattr('app.ai_approval_service._resolve_ffmpeg', lambda: 'ffmpeg')
-    monkeypatch.setattr('app.social_publishers.subprocess.run', encode)
+    source = tmp_path / "source.mp4"
+    with source.open("wb") as stream:
+        stream.truncate(65 * 1024**2)
     client = Mock()
-    client.upload.return_value = 'https://media.zernio.com/file.mp4'
-    monkeypatch.setattr('app.social_publishers.zernio_publisher.ZernioClient', lambda slug: client)
+    monkeypatch.setattr("app.social_publishers.zernio_publisher.ZernioClient", lambda slug: client)
     for _ in range(2):
-        assert _instagram_hosted_video(source, 'test') == client.upload.return_value
-    assert len(commands) == 1
-    assert client.upload.call_args.args[0].read_bytes() == b'compatible'
-    assert source.stat().st_size == 21 * 1024 * 1024
-    assert source.stat().st_mtime_ns == stamp
+        assert _instagram_hosted_video(source, "test") == client.upload.return_value
+    assert [call.args for call in client.upload.call_args_list] == [(source,), (source,)]
+    assert list(tmp_path.iterdir()) == [source]
 
 
-def test_hosted_video_encoding_failure_never_uploads_partial_file(monkeypatch, tmp_path):
-    from pathlib import Path
+def test_encoder_failure_never_leaves_a_partial_1080_file(monkeypatch, tmp_path):
     import subprocess
-    from app.social_publishers import _instagram_hosted_video
-    source = tmp_path / 'source.mp4'
-    with source.open('wb') as f:
-        f.truncate(21 * 1024 * 1024)
+    from app.publication_media import prepare_1080_video
+    source = tmp_path / "master.mp4"
+    source.write_bytes(b"source")
 
     def fail(command, **kwargs):
-        Path(command[-1]).write_bytes(b'partial')
-        raise subprocess.CalledProcessError(1, 'ffmpeg')
+        Path(command[-1]).write_bytes(b"partial")
+        raise subprocess.CalledProcessError(1, "ffmpeg")
 
-    monkeypatch.setattr('app.ai_approval_service._resolve_ffmpeg', lambda: 'ffmpeg')
-    monkeypatch.setattr('app.social_publishers.subprocess.run', fail)
-    client = Mock()
-    monkeypatch.setattr('app.social_publishers.zernio_publisher.ZernioClient', client)
-    with pytest.raises(PublicationDeliveryError, match='preparation failed'):
-        _instagram_hosted_video(source, 'test')
-    client.assert_not_called()
+    monkeypatch.setattr("app.ai_approval_service._resolve_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr("app.publication_media.subprocess.run", fail)
+    with pytest.raises(PublicationDeliveryError, match="preparation failed"):
+        prepare_1080_video(source, reduced=True)
     assert list(tmp_path.iterdir()) == [source]
 
 
@@ -677,16 +660,16 @@ def test_expiring_media_manifest_rejects_wrong_file_and_expired_url(tmp_path, mo
         _instagram_hosted_video(source, "discipline")
 
 
-def test_pending_url_recovery_keeps_compact_delivery_profile(upload, monkeypatch):
+def test_pending_url_recovery_keeps_normal_delivery_profile(upload, monkeypatch):
     job, calls, _, status, persist = upload
     job.payload_json = {"instagram_upload": {"account_id": "account", "upload_transport": "url_pull", "stage": "awaiting_url_upload"}}
     monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_URL_FALLBACK_RU", "public_media")
     monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_MEDIA_BASE_URL", "https://media.example.com")
     from pathlib import Path
     compatible = Mock(return_value=Path(job.video_path))
-    monkeypatch.setattr("app.social_publishers._instagram_compatible_video", compatible)
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", compatible)
     monkeypatch.setattr("app.social_publishers._instagram_hosted_video", Mock(return_value="https://media.example.com/exact.mp4"))
     status.update(status_code="FINISHED")
     assert _publish_instagram(job, "discipline", persist) == "published-media"
-    compatible.assert_called_once_with(Path(job.video_path), recovery_profile=True)
+    compatible.assert_called_once_with(Path(job.video_path), reduced=False)
     assert not any("rupload.facebook.com" in url for url, _ in calls)
