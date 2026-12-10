@@ -24,7 +24,7 @@ from .camera_direction import (
 )
 from .story_visual_text import EXACT_LETTERING_LABEL, VIDEO_NO_TEXT_LABEL, apply_scene_visual_text_policy
 from .syntax_getvideo_download import fetch_mp4_bytes_from_getvideo_page
-from .syntax_image_prepare import prepare_syntax_frame_bytes
+from .syntax_image_prepare import compact_kling_upload_frame, prepare_syntax_frame_bytes
 from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, extract_json_object, gemini_generate_sync
 from .generation_modes import (
     SYNTAX_PROVIDER_COMMANDS, SYNTAX_PROVIDER_KLING, SYNTAX_PROVIDER_VEO, strip_legacy_kling_audio_request,
@@ -1265,6 +1265,7 @@ def _upload_syntax_kling_frames_sync(page: Any, frames: list[tuple[str, bytes]],
         count -= 1
         _wait_for_syntax_keyframes_count_sync(page, count, timeout=15_000, capacity=capacity)
     for expected, (role, image) in enumerate(frames, 1):
+        image = compact_kling_upload_frame(image)
         extension = _image_ext(image)
         file = {"name": f"{role}_frame.{extension}",
                 "mimeType": "image/png" if extension == "png" else "image/jpeg", "buffer": image}
@@ -1274,12 +1275,14 @@ def _upload_syntax_kling_frames_sync(page: Any, frames: list[tuple[str, bytes]],
         try:
             _wait_for_syntax_keyframes_count_sync(page, expected, timeout=30_000, capacity=capacity)
         except TimeoutError:
-            page.wait_for_load_state("networkidle", timeout=15_000)
             observed = _wait_for_syntax_keyframes_count_sync(page, None, timeout=5_000, capacity=capacity)
             if observed == expected - 1:
-                logger.warning("syntax.kling.keyframe_upload_retry role=%s confirmed=%s", role, observed)
-                field.set_input_files(file, timeout=30_000)
-                _wait_for_syntax_keyframes_count_sync(page, expected, timeout=30_000, capacity=capacity)
+                if field.is_disabled():
+                    logger.info("syntax.kling.keyframe_upload_still_busy role=%s bytes=%s", role, len(image))
+                else:
+                    logger.warning("syntax.kling.keyframe_upload_retry role=%s confirmed=%s", role, observed)
+                    field.set_input_files(file, timeout=30_000)
+                _wait_for_syntax_keyframes_count_sync(page, expected, timeout=120_000, capacity=capacity)
             elif observed != expected:
                 raise
         logger.info("syntax.kling.keyframe_upload_confirmed role=%s count=%s", role, expected)

@@ -2441,13 +2441,48 @@ def test_keyframes_only_retry_a_frame_missing_after_upload_timeout(monkeypatch, 
     from app import syntax_telethon_fallback as adapter
 
     page = MagicMock()
+    page.locator.return_value.is_disabled.return_value = False
     count = MagicMock(side_effect=[0, 1, TimeoutError(), observed, 2])
     monkeypatch.setattr(adapter, "_wait_for_syntax_keyframes_count_sync", count)
     adapter._upload_syntax_kling_keyframes_sync(page, b"start", b"end")
 
     field = page.locator.return_value
     assert [call.args[0]["name"] for call in field.set_input_files.call_args_list] == expected_uploads
-    page.wait_for_load_state.assert_called_once_with("networkidle", timeout=15_000)
+
+
+def test_kling_keeps_waiting_for_an_active_upload_without_resending(monkeypatch):
+    from unittest.mock import MagicMock
+    from app import syntax_telethon_fallback as adapter
+
+    page = MagicMock()
+    field = page.locator.return_value
+    field.is_disabled.return_value = True
+    count = MagicMock(side_effect=[0, TimeoutError(), 0, 1, 2])
+    monkeypatch.setattr(adapter, "_wait_for_syntax_keyframes_count_sync", count)
+    adapter._upload_syntax_kling_keyframes_sync(page, b"start", b"end")
+
+    assert [call.args[0]["buffer"] for call in field.set_input_files.call_args_list] == [b"start", b"end"]
+    assert count.call_args_list[3].kwargs["timeout"] > 30_000
+
+
+def test_kling_uploads_large_png_as_smaller_image_at_original_resolution(monkeypatch):
+    from io import BytesIO
+    from unittest.mock import MagicMock
+    from PIL import Image
+    from app import syntax_telethon_fallback as adapter
+
+    frame = Image.effect_noise((720, 1280), 32).convert("RGB")
+    png = BytesIO()
+    frame.save(png, "PNG")
+    page = MagicMock()
+    monkeypatch.setattr(adapter, "_wait_for_syntax_keyframes_count_sync", MagicMock(side_effect=[0, 1]))
+    adapter._upload_syntax_kling_frames_sync(page, [("start", png.getvalue())], capacity=1)
+    upload = page.locator.return_value.set_input_files.call_args.args[0]
+    assert (upload["name"], upload["mimeType"]) == ("start_frame.jpg", "image/jpeg")
+    assert len(upload["buffer"]) < len(png.getvalue())
+    with Image.open(BytesIO(upload["buffer"])) as jpeg:
+        jpeg.load()
+        assert jpeg.format == "JPEG" and jpeg.size == frame.size
 
 
 def test_kling_final_audio_check_reads_native_control_without_changing_it():

@@ -19,6 +19,19 @@ def _syntax_min_edge_px() -> int:
     return max(1, n)
 
 
+def compact_kling_upload_frame(frame: bytes) -> bytes:
+    """Keep the original pixel dimensions while reducing large PNG form uploads."""
+    if len(frame) <= 160 * 1024 or not frame.startswith(b"\x89PNG\r\n\x1a\n"):
+        return frame
+    from PIL import Image
+
+    with Image.open(io.BytesIO(frame)) as image:
+        output = io.BytesIO()
+        image.convert("RGB").save(output, "JPEG", quality=85, optimize=True, progressive=True)
+    jpeg = output.getvalue()
+    return jpeg if len(jpeg) < len(frame) else frame
+
+
 def prepare_syntax_frame_bytes(data: bytes) -> bytes:
     """
     Ensure image dimensions are at least ``SYNTAX_MIN_IMAGE_EDGE_PX`` (default 300)
