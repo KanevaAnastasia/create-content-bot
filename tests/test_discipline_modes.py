@@ -72,7 +72,10 @@ def test_short_format_selects_its_illustration_and_script(monkeypatch, mode):
     prompts = []
     def writer(prompt, **kwargs):
         prompts.append(prompt)
-        return '{"title":"Книга","voiceover_text":"Вася открыл книгу."}'
+        text = 'Вася открыл книгу.'
+        if mode == modes.BOOK_IDEAS:
+            text = 'Идеи книги за минуту.\n\nПравило двух минут. Откройте книгу.'
+        return json.dumps({'title': 'Книга', 'voiceover_text': text})
     monkeypatch.setattr(story_generation, 'gemini_generate_sync', writer)
     story_generation.generate_story_voiceover('Книга', discipline_mode=mode)
     expected_duration = {modes.BOSS: '90 секунд', modes.LITERARY: 'около минуты', modes.BOOK_IDEAS: 'около минуты'}
@@ -115,6 +118,51 @@ def test_continuous_plan_preserves_timeline_camera_cast_and_mode_on_restore(monk
     assert scene[modes.MODE_KEY] == modes.FLOW
     plan = story_generation.generate_story_scene_plan(**{**args, 'project_slug':'another'})['json_plan']
     assert all(modes.MODE_KEY not in s and s['duration_sec'] == 3 for s in plan)
+
+
+def test_book_idea_titles_follow_paragraphs_and_only_replace_matching_words():
+    from app.post_production import _title_cues_for_render, _without_large_title_words
+
+    text = 'Идеи книги за минуту.\n\nПравило двух минут. Откройте книгу.\n\nНе пропускайте дважды. Вернитесь завтра.'
+    alignment = {
+        'characters': list(text),
+        'character_start_times_seconds': [index / 10 for index in range(len(text))],
+        'character_end_times_seconds': [(index + 1) / 10 for index in range(len(text))],
+    }
+    cues = modes.book_idea_title_cues(text, 11, alignment, 'ru')
+    assert [cue['text'] for cue in cues] == [
+        'Идеи книги за минуту', 'Правило двух минут', 'Не пропускайте дважды',
+    ]
+    assert [cue['start_sec'] for cue in cues] == [0, text.index('Правило') / 10, text.index('Не пропускайте') / 10]
+    assert cues[1]['end_sec'] == cues[2]['start_sec']
+    assert cues[-1]['end_sec'] == 11
+    style = {'replace_subtitle_phrases': True, 'book_idea_titles': True,
+             'extra_title_cues_by_lang': {'ru': cues}}
+    title_cues = _title_cues_for_render([{'text': 'Лишняя заставка'}], style, 'ru', 11)
+    assert [cue['text'] for cue in title_cues] == [cue['text'] for cue in cues]
+    captions = [{'text': 'Правило', 'start_sec': cues[1]['start_sec']},
+                {'text': 'Откройте', 'start_sec': text.index('Откройте') / 10}]
+    assert _without_large_title_words(captions, title_cues, style, 'ru') == captions[1:]
+
+
+def test_book_idea_drafts_preserve_headings_for_both_languages(monkeypatch):
+    russian = 'Идеи книги за минуту.\n\nПравило двух минут. Откройте книгу.'
+    english = 'Book ideas in one minute.\n\nThe Two-Minute Rule. Open the book.'
+    replies = iter([russian, english])
+    prompts = []
+
+    def writer(prompt, **kwargs):
+        prompts.append(prompt)
+        return json.dumps({'title': 'Book', 'voiceover_text': next(replies)})
+
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', writer)
+    draft = story_generation.generate_story_voiceover('Book', discipline_mode=modes.BOOK_IDEAS)
+    assert draft['voiceover_text'] == russian
+    translation = story_generation.generate_story_english_voiceover(
+        'Book', russian, target_duration_sec=60, discipline_mode=modes.BOOK_IDEAS,
+    )
+    assert translation['voiceover_text'] == english
+    assert 'keep the heading as a standalone first sentence' in prompts[-1]
 
 
 @pytest.mark.parametrize("mode", modes.SHORT_FORMATS)

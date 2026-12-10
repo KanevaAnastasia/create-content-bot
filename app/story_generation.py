@@ -462,6 +462,11 @@ def _clean_voiceover(value: Any) -> str:
     return text.strip()
 
 
+def _clean_book_voiceover(value: Any) -> str:
+    paragraphs = re.split(r"\n[ \t]*\n", str(value or "").strip())
+    return "\n\n".join(filter(None, map(_clean_voiceover, paragraphs)))
+
+
 class StoryVoiceoverFeedbackError(ValueError):
     """The revised script still misses the requested changes."""
 
@@ -537,7 +542,9 @@ def generate_story_voiceover(
         "Целевая длительность ролика около 90 секунд. Оставь место для пауз и действий. "
         if discipline_mode == BOSS else
         "Целевая длительность около минуты, 105–135 русских слов. "
-        if discipline_mode in {LITERARY, BOOK_IDEAS} else
+        if discipline_mode == LITERARY else
+        "Целевая длительность около минуты. Сжимай пояснения и примеры, сохраняя названия и смысл идей. "
+        if discipline_mode == BOOK_IDEAS else
         "Целевая длительность 18–28 секунд спокойной речи, ориентир 38–60 русских слов. "
         if discipline_mode in SHORT_FORMATS and discipline_mode != ARCHIVE else
         "Озвучка должна занимать от 45 до 110 секунд естественной спокойной речи и точно укладываться в две минуты. "
@@ -582,9 +589,14 @@ def generate_story_voiceover(
             raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
         data = extract_json_object(raw)
         title = _clean_title(data.get("title"))
-        voiceover = _clean_voiceover(data.get("voiceover_text"))
+        clean_voiceover = _clean_book_voiceover if discipline_mode == BOOK_IDEAS else _clean_voiceover
+        voiceover = clean_voiceover(data.get("voiceover_text"))
     if not voiceover:
         raise ValueError("Gemini не вернул текст озвучки для истории.")
+    if discipline_mode == BOOK_IDEAS:
+        paragraphs = voiceover.split("\n\n")
+        if len(paragraphs) < 2 or any(paragraph == opening_sentence(paragraph) for paragraph in paragraphs[1:]):
+            raise ValueError("В книжной озвучке нужны вступление и отдельные абзацы с названием и объяснением каждой идеи.")
     if discipline_mode == REFRAME:
         title = opening_sentence(voiceover)
     if discipline_mode == BOSS:
@@ -610,15 +622,17 @@ def generate_story_english_voiceover(
     target_duration_sec: float,
     user_feedback: str | None = None,
     previous_text: str | None = None,
+    discipline_mode: str | None = None,
 ) -> dict[str, Any]:
     """Create a faithful, unabridged English translation of the approved RU narration."""
     target_duration = max(10.0, min(STORY_MAX_DURATION_SEC, float(target_duration_sec or STORY_TARGET_DURATION_SEC)))
-    source_text = _clean_voiceover(russian_voiceover)
+    clean_voiceover = _clean_book_voiceover if discipline_mode == BOOK_IDEAS else _clean_voiceover
+    source_text = clean_voiceover(russian_voiceover)
     source_sentence_count = len(re.findall(r"[^.!?…]+[.!?…]+|[^.!?…]+$", source_text))
     payload = {
         "russian_title": str(russian_title or "").strip(),
         "approved_russian_voiceover": source_text,
-        "previous_english_voiceover": _clean_voiceover(previous_text),
+        "previous_english_voiceover": clean_voiceover(previous_text),
         "user_feedback": str(user_feedback or "").strip(),
         "russian_sentence_count": source_sentence_count,
         "russian_audio_duration_seconds_for_reference_only": round(target_duration, 1),
@@ -640,6 +654,11 @@ def generate_story_english_voiceover(
         "timestamps, lists, Markdown or service notes.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
+    if discipline_mode == BOOK_IDEAS:
+        prompt += (
+            "\nPreserve the opening paragraph and exactly one paragraph per idea, in order. Separate "
+            "paragraphs by a blank line and keep the heading as a standalone first sentence in each paragraph."
+        )
     if re.match(r"(?i)(?:вася|василий|босс):", source_text):
         prompt += (
             "\nThis story is a two-voice dialogue. Override the one-narrator instruction above. "
@@ -651,9 +670,11 @@ def generate_story_english_voiceover(
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     title = _clean_title(data.get("title"))
-    voiceover = _clean_voiceover(data.get("voiceover_text"))
+    voiceover = clean_voiceover(data.get("voiceover_text"))
     if not voiceover:
         raise ValueError("Gemini не вернул английский текст озвучки для истории.")
+    if discipline_mode == BOOK_IDEAS and source_text.count("\n\n") != voiceover.count("\n\n"):
+        raise ValueError("В переводе должны сохраниться вступление и отдельный абзац для каждой идеи.")
     if re.match(r"(?i)(?:вася|василий|босс):", source_text):
         voiceover = re.sub(r"\s+(?=(?:vasya|vasily|boss):)", "\n", voiceover, flags=re.I)
     word_count = len(re.findall(r"[A-Za-z0-9'-]+", voiceover))
@@ -1879,6 +1900,17 @@ def generate_story_scene_plan(
     )
     legacy_grandma_cast = not fixed_project_characters and not discipline_project and narrative_format != ARCHIVE
     grandma_story = legacy_grandma_cast or grandma_project
+    if narrative_format == BOOK_IDEAS and not visual_beats:
+        from .discipline_modes import book_idea_title_cues
+
+        cues = book_idea_title_cues(voiceover_text, duration_sec, alignment, "ru")
+        paragraphs = re.split(r"\n[ \t]*\n", str(voiceover_text).strip())
+        if len(cues) > 1 and len(cues) == len(paragraphs):
+            visual_beats = [
+                {"beat": index, "start_sec": cue["start_sec"] if index > 1 else 0.0,
+                 "end_sec": cue["end_sec"], "narration_excerpt": paragraph}
+                for index, (cue, paragraph) in enumerate(zip(cues, paragraphs), 1)
+            ]
     semantic_beats = visual_beats or build_semantic_narration_beats(voiceover_text, duration_sec, alignment)
     windows = (_history_beat_clips(semantic_beats) if narrative_format in FLEXIBLE_SHOT_MODES else
                _expand_semantic_beats_to_clips(semantic_beats, continuous=bool(short_format)))

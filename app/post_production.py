@@ -1695,6 +1695,22 @@ def _extra_title_cues(style: dict | None, language: str, duration: float) -> lis
     return result
 
 
+def _title_cues_for_render(opening_cues, title_style, language, duration):
+    extra = _extra_title_cues(title_style, language, duration)
+    if extra and (title_style or {}).get("book_idea_titles"):
+        return extra
+    return [cue for cue in opening_cues if cue] + extra
+
+
+def _format_book_idea_heading(text: str, layout: SubtitleLayout, margin: int) -> str:
+    size = int(round(layout.height * 0.050))
+    font = ImageFont.truetype(str(_project_root() / "fonts" / "CF-Manrope.ttf"), size=size)
+    draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    # Leave space for libass's synthetic bold when wrapping the bundled regular face.
+    lines = _wrap_title_overlay_lines_by_width(draw, text, font, max_width=int((layout.width - 2 * margin) * .92))
+    return f"{{\\fs{size}\\q2}}" + _escape_ass_no_wrap_spaces("\n".join(lines))
+
+
 def _build_title_overlay_cue(
     overlay_title_by_lang: dict[str, Any] | None,
     *,
@@ -1941,10 +1957,11 @@ def _write_burned_subtitle_ass(
     layout = _subtitle_layout_for_dimensions(video_width, video_height)
     font_name = _subtitle_font_name()
     title_style = title_style if isinstance(title_style, dict) else {}
+    book_idea_titles = bool(title_style.get("book_idea_titles"))
     # Normalize before fitting so uppercase dimensions match the final glyphs.
     title_cues = [
         {**cue, "text": str(cue.get("text") or "").upper()}
-        if str(cue.get("kind") or "title") == "title"
+        if not book_idea_titles and str(cue.get("kind") or "title") == "title"
         and holiday_font("dish", str(cue.get("language") or "ru")) else cue
         for cue in title_cues or []
     ]
@@ -2008,7 +2025,7 @@ def _write_burned_subtitle_ass(
     for cue in title_cues or []:
         kind = str(cue.get("kind") or "title")
         language = str(cue.get("language") or "ru").strip().lower() or "ru"
-        if kind == "title":
+        if kind == "title" and not book_idea_titles:
             try:
                 fit = _fit_title_overlay_ass_text(
                     str(cue.get("text") or ""),
@@ -2115,6 +2132,17 @@ def _write_burned_subtitle_ass(
                         "alignment": 8,
                     }
                 )
+            elif book_idea_titles:
+                style_specs.append(
+                    {
+                        "style_name": style_name, "font": "CF Manrope", "font_size": 48,
+                        "primary_colour": "&H002C2019", "outline_colour": "&H00F5FAFF",
+                        "shadow_colour": "&H00000000", "bold": -1, "spacing": 0,
+                        "outline": max(1, round(layout.height * .0016)), "shadow": 0,
+                        "margin_v": base_title_margin_v, "margin_l": title_margin_h,
+                        "margin_r": title_margin_h, "alignment": 8,
+                    }
+                )
             else:
                 style_specs.append(
                     {
@@ -2180,7 +2208,7 @@ def _write_burned_subtitle_ass(
         hierarchy = (title_style.get(HIERARCHY_KEY) or {}).get(language)
         if editorial and str(cue.get("kind") or "title") == "series" and valid_hierarchy_parts(hierarchy):
             continue
-        if editorial and str(cue.get("kind") or "title") == "title":
+        if editorial and not book_idea_titles and str(cue.get("kind") or "title") == "title":
             lines.extend(ass_events(cue, title_style, layout.width, layout.height, SUBTITLE_STYLE_NAME))
             continue
         kind = str(cue.get("kind") or "title")
@@ -2327,6 +2355,9 @@ def _write_burned_subtitle_ass(
             if text:
                 text = f"{{\\an8\\pos({layout.width // 2},{subtitle_margin_v})}}" + text
             layer = 1
+        elif book_idea_titles:
+            text = _format_book_idea_heading(str(cue.get("text") or ""), layout, title_margin_h)
+            layer = 2
         else:
             text = _format_title_overlay_ass_text(
                 str(cue.get("text") or " "),
@@ -2350,7 +2381,7 @@ def _write_burned_subtitle_ass(
                 text=text,
             )
         )
-        if kind == "title" and holiday_font("dish", str(cue.get("language") or "ru")):
+        if not book_idea_titles and kind == "title" and holiday_font("dish", str(cue.get("language") or "ru")):
             # Same metrics, positioning and timing as the coloured base. This
             # companion font contains only the original transparent snow caps.
             lines.append(
@@ -4368,8 +4399,10 @@ def build_post_production(
                 )
             titled_subtitled_path: Path | None = None
             titled_render_preserved_source_audio: bool | None = None
-            title_cues = [cue for cue in (series_cue, title_cue, subtitle_cue) if cue]
-            title_cues.extend(_extra_title_cues(overlay_title_style, language, _media_duration(render_base_path) or 0.0))
+            title_cues = _title_cues_for_render(
+                (series_cue, title_cue, subtitle_cue), overlay_title_style, language,
+                _media_duration(render_base_path) or 0.0,
+            )
             if "titled_subtitled_music" in requested_variants and (title_cues or language in end_title_overlay_by_language):
                 if subtitled_path is None and not (overlay_title_style or {}).get("replace_subtitle_phrases"):
                     ass_path = tmp_path / f"subtitles_{language}.ass"
@@ -4935,8 +4968,9 @@ def build_titled_post_production_from_subtitled_master(
         language=lang,
         duration_sec=title_duration,
     )
-    title_cues = [cue for cue in (series_cue, title_cue, subtitle_cue) if cue]
-    title_cues.extend(_extra_title_cues(overlay_title_style, lang, source_duration))
+    title_cues = _title_cues_for_render(
+        (series_cue, title_cue, subtitle_cue), overlay_title_style, lang, source_duration,
+    )
     if not title_cues:
         raise RuntimeError("No title overlay text is available for titled final render.")
 

@@ -1027,6 +1027,8 @@ def _overlay_first_frame(session: dict) -> bytes | None:
 
 async def _maybe_ask_title_on_first_frame(update: Update, session: dict) -> bool:
     import hashlib
+    if (session.get(OVERLAY_TITLE_STYLE_SESSION_KEY) or {}).get("book_idea_titles"):
+        return False
     if int(session.get("image_scene_index", 0)) != 0 or not session.get(OVERLAY_TITLE_BY_LANG_SESSION_KEY):
         return False
     background = _overlay_first_frame(session)
@@ -2975,6 +2977,8 @@ async def _prepare_story_english_voiceover(
     session: dict,
     feedback: str = "",
 ) -> bool:
+    from ..discipline_modes import BOOK_IDEAS, active_mode
+
     russian_text = str(session.get(STORY_VOICEOVER_SESSION_KEY) or "").strip()
     russian_title = str(session.get(STORY_TITLE_SESSION_KEY) or "История").strip()
     previous = str(session.get(STORY_VOICEOVER_EN_SESSION_KEY) or "").strip()
@@ -3007,6 +3011,7 @@ async def _prepare_story_english_voiceover(
                 target_duration_sec=target_duration,
                 user_feedback=feedback or None,
                 previous_text=previous or None,
+                **({"discipline_mode": BOOK_IDEAS} if active_mode(session) == BOOK_IDEAS else {}),
             ),
         )
     except ServiceUnavailableRetriesExhaustedError as e:
@@ -3268,7 +3273,10 @@ async def _approve_story_audio_and_build_scenes(
     session: dict,
 ) -> bool:
     from ..day_story_silent import SILENT_KEY, visual_beats
-    from ..discipline_modes import FORK, LITERARY, REFRAME, TWO_LIVES, active_mode, opening_sentence, title_word_timing
+    from ..discipline_modes import (
+        BOOK_IDEAS, FORK, LITERARY, REFRAME, TWO_LIVES,
+        active_mode, book_idea_title_cues, opening_sentence, title_word_timing,
+    )
 
     narrative_mode = active_mode(session)
     audio_path = str(session.get(STORY_AUDIO_PATH_SESSION_KEY) or "").strip()
@@ -3478,7 +3486,17 @@ async def _approve_story_audio_and_build_scenes(
     }
     if narrative_mode in (TWO_LIVES, FORK):
         session[OVERLAY_TITLE_STYLE_SESSION_KEY]['speaker_panel'] = 'top'
-    if narrative_mode and narrative_mode != LITERARY:
+    if narrative_mode == BOOK_IDEAS:
+        session[OVERLAY_TITLE_STYLE_SESSION_KEY].update(
+            book_idea_titles=True,
+            replace_subtitle_phrases=True,
+            extra_title_cues_by_lang={
+                "ru": book_idea_title_cues(voiceover, duration, alignment, "ru"),
+                **({"en": book_idea_title_cues(english_voiceover, english_duration, english_alignment, "en")}
+                   if english_requested else {}),
+            },
+        )
+    elif narrative_mode and narrative_mode != LITERARY:
         session[OVERLAY_TITLE_STYLE_SESSION_KEY]["replace_subtitle_phrases"] = True
         session[OVERLAY_TITLE_STYLE_SESSION_KEY]["word_timing_by_lang"] = {
             "ru": title_word_timing(title_by_lang["ru"], voiceover, duration, alignment),
@@ -3539,7 +3557,7 @@ async def _approve_story_audio_and_build_scenes(
         session.pop(OVERLAY_TITLE_BY_LANG_SESSION_KEY, None)
         session.pop(OVERLAY_TITLE_STYLE_SESSION_KEY, None)
         SESSIONS[chat_id] = session
-    elif str(session.get(PROJECT_KEY_SESSION) or "") == "discipline":
+    elif str(session.get(PROJECT_KEY_SESSION) or "") == "discipline" and narrative_mode != BOOK_IDEAS:
         session["state"] = STATE_WAITING_OVERLAY_TITLE_STYLE_APPROVAL
         session[OVERLAY_TITLE_PENDING_NEXT_SESSION_KEY] = "editorial_scene_approval"
         return await _ask_overlay_title_style_approval(update, session, context)

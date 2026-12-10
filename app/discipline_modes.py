@@ -157,13 +157,18 @@ SHORT_FORMATS[LITERARY] = ShortFormat(
 SHORT_FORMATS[BOOK_IDEAS] = ShortFormat(
     'Главные идеи книги за минуту', 'light_book_2d',
     'Короткий разбор одной книги. За каждой ключевой идеей закреплён отдельный кадр.',
-    'Назови книгу и автора в первой фразе. Перечисли основные идеи из исходного материала по порядку. '
-    'Каждый тезис сформулируй своими словами в одном коротком предложении. Если смысл требует пояснения, '
-    'добавь один конкретный пример. Границы пунктов должны быть слышны. Если автор дал набор правил, '
-    'сохрани их состав и смысл. Закончи на последней идее. Не приписывай автору новых утверждений.',
+    'В первом отдельном абзаце произнеси «Все ключевые идеи книги [название] [автор в родительном падеже] за одну минуту», '
+    'подставив данные книги без квадратных скобок. Перечисли основные идеи из исходного материала. '
+    'Если в материале достаточно самостоятельных идей, выбери не менее десяти. Каждая идея занимает отдельный абзац. '
+    'Начни абзац с названия идеи отдельным коротким предложением и точкой. Затем скажи, что она даёт '
+    'и как её применить. Введи конкретный пример словом «Например». Для разных идей выбирай разные области жизни. '
+    'Расположи понятные и наглядные идеи первыми. По возможности используй названия автора. '
+    'Если у автора есть набор правил, сохрани их состав и смысл. Между абзацами оставь пустую строку. '
+    'Не используй нумерацию и Markdown. Не приписывай автору новых утверждений.',
     'Сохрани порядок тезисов озвучки. В момент каждого нового тезиса покажи отдельную светлую '
     '2D-иллюстрацию: одно действие утверждённого Васи с предметом или простая схема. '
     'Сцены с Васей показывай в профиль на простом фоне, как плоскую декорацию. '
+    'Оставь свободное место сверху под крупное название идеи и снизу под обычные субтитры. '
     'Слова и титры добавляются при монтаже.',
     'Светлая версия геометрической 2D-рисовки «Внутреннего босса». Вася по утверждённому референсу, '
     'ракурс строго сбоку, крупные силуэты в профиль, голубые и кремовые плоскости и минимум деталей.',
@@ -389,6 +394,40 @@ def visual_direction(mode):
 
 def opening_sentence(text):
     return re.split(r'(?<=[.!?…])\s+', str(text).strip(), maxsplit=1)[0]
+
+
+def book_idea_title_cues(text, duration, alignment, language):
+    """Keep each heading on screen for its full paragraph."""
+    from .story_generation import _word_timing_rows
+
+    paragraphs = re.split(r'\n[ \t]*\n', str(text).strip())
+    if len(paragraphs) < 2:
+        return []
+    rows = _word_timing_rows(text, duration, alignment)
+
+    def normalize(word):
+        return re.sub(r'[^\w]+', '', word).casefold().replace('ё', 'е')
+
+    words = [normalize(row[0]) for row in rows]
+    cues = []
+    cursor = 0
+    for paragraph in paragraphs:
+        heading = opening_sentence(paragraph.strip()).rstrip('.')
+        tokens = [normalize(word) for word in heading.split()]
+        if not tokens:
+            continue
+        index = next((i for i in range(cursor, len(words) - len(tokens) + 1)
+                      if words[i:i + len(tokens)] == tokens), None)
+        if index is None or rows[index][1] >= duration:
+            continue
+        cursor = index + len(tokens)
+        start = rows[index][1]
+        if cues:
+            cues[-1]['end_sec'] = start
+        cues.append({'text': heading, 'language': language, 'start_sec': start, 'end_sec': duration,
+                     'word_timing': [{'text': word, 'start': begin, 'end': end}
+                                     for word, begin, end in rows[index:cursor]]})
+    return cues
 
 
 def title_word_timing(title, text, duration, alignment):
