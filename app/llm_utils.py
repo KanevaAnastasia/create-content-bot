@@ -232,7 +232,7 @@ LLM_TRANSPORT_BACKOFF_INITIAL_SEC = 2.0
 LLM_TRANSPORT_BACKOFF_MAX_SEC = 20.0
 _MAX_USER_VISIBLE_LLM_ERROR_LEN = 1200
 GEMINI_MODEL_PROFILE_CREATIVE = "creative"
-SCENE_PLAN_READ_TIMEOUT_SEC = 270
+SCENE_PLAN_READ_TIMEOUT_SEC = 1000
 GEMINI_MODEL_PROFILE_EDIT = "edit"
 TEXT_MODEL_PROFILE_SHORT = "short"
 _DEFAULT_CREATIVE_MODEL_FALLBACKS = ("gemini-2.5-pro", "gemini-2.5-flash-lite")
@@ -299,6 +299,7 @@ def safe_llm_call(
     backoff_initial_sec: float = LLM_BACKOFF_INITIAL_SEC,
     backoff_max_sec: float = LLM_BACKOFF_MAX_SEC,
     retry_transport: bool = True,
+    queue_timeout_sec: float | None = None,
 ) -> T:
     """
     Выполняет ``fn`` через ``submit_llm``.
@@ -314,9 +315,10 @@ def safe_llm_call(
     """
     last_err: BaseException | None = None
     transport_attempt = 0
+    submit_kwargs = {} if queue_timeout_sec is None else {"timeout_sec": queue_timeout_sec}
     for attempt in range(max_attempts):
         try:
-            return submit_llm(fn)
+            return submit_llm(fn, **submit_kwargs)
         except Exception as e:
             last_err = e
             if _is_quota_exhausted_no_retry(e):
@@ -779,13 +781,18 @@ def openai_generate_sync(
     payload = text_request(prompt, model=model, profile=model_profile, images=content,
                            response_schema=response_schema, max_output_tokens=max_output_tokens)
     connect_timeout = 15
-    # Leave room for connection setup before the shared worker's deadline.
-    read_timeout = 150 if read_timeout_sec is None else min(
-        read_timeout_sec, resolve_llm_generate_timeout_sec() - connect_timeout - 1,
-    )
+    read_timeout = 150
+    queue_timeout = None
+    if read_timeout_sec is not None:
+        # Allow connection setup and response handling within the same queue job.
+        read_timeout = read_timeout_sec
+        queue_timeout = max(resolve_llm_generate_timeout_sec(), connect_timeout + read_timeout + 15)
 
     def _call() -> str:
-        logger.info("OpenAI text generation model=%s profile=%s", model, model_profile)
+        logger.info(
+            "OpenAI text generation model=%s profile=%s operation=%s prompt_chars=%s read_timeout_sec=%s",
+            model, model_profile, operation, len(prompt), read_timeout,
+        )
         with requests.post(
             "https://api.openai.com/v1/responses",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -824,6 +831,8 @@ def openai_generate_sync(
     kwargs = {} if rate_limit_max_attempts is None else {"max_attempts": rate_limit_max_attempts}
     if not retry_transport:
         kwargs["retry_transport"] = False
+    if queue_timeout is not None:
+        kwargs["queue_timeout_sec"] = queue_timeout
     return safe_llm_call(_call, **kwargs)
 
 

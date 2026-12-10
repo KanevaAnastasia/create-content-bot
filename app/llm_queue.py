@@ -26,8 +26,8 @@ logger = logging.getLogger("bot")
 
 T = TypeVar("T")
 
-# Очередь задач: (callable, Future для результата). Имя по ТЗ — «глобальная очередь».
-llm_queue: queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future[Any]]] = queue.Queue()
+# Очередь задач: (callable, Future для результата, дедлайн запроса).
+llm_queue: queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future[Any], float | None]] = queue.Queue()
 
 # Интервал между завершением одного запроса и стартом следующего (секунды, случайный в диапазоне).
 LLM_THROTTLE_MIN_SEC = 5.0
@@ -102,8 +102,8 @@ def _run_llm_call_with_deadline(fn: Callable[[], T], timeout_sec: float) -> T:
 
 def _worker_loop() -> None:
     while True:
-        fn, fut = llm_queue.get()
-        deadline = resolve_llm_generate_timeout_sec()
+        fn, fut, timeout_sec = llm_queue.get()
+        deadline = timeout_sec if timeout_sec is not None else resolve_llm_generate_timeout_sec()
         try:
             try:
                 out = _run_llm_call_with_deadline(fn, deadline)
@@ -136,12 +136,12 @@ def _ensure_worker() -> None:
         )
 
 
-def submit_llm(fn: Callable[[], T]) -> T:
+def submit_llm(fn: Callable[[], T], *, timeout_sec: float | None = None) -> T:
     """
     Ставит ``fn`` в глобальную очередь и блокируется до результата.
     Выполняется строго по одному запросу с паузой после каждого.
     """
     _ensure_worker()
     fut: concurrent.futures.Future[T] = concurrent.futures.Future()
-    llm_queue.put((fn, fut))
+    llm_queue.put((fn, fut, timeout_sec))
     return fut.result()

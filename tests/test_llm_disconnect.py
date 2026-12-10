@@ -35,17 +35,22 @@ def test_transport_retries_are_bounded(monkeypatch):
 def test_storyboard_openai_waits_longer_without_resubmitting_read_timeout(monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
     monkeypatch.setenv('TEXT_LLM_PROVIDER', 'openai')
-    monkeypatch.setattr(llm_utils, 'resolve_llm_generate_timeout_sec', lambda: 300)
-    monkeypatch.setattr(llm_utils, 'submit_llm', lambda fn: fn())
+    monkeypatch.setenv('GEMINI_GENERATE_TIMEOUT_SEC', '300')
+    submit = Mock(side_effect=lambda fn, **kwargs: fn())
+    monkeypatch.setattr(llm_utils, 'submit_llm', submit)
     monkeypatch.setattr(llm_utils.time, 'sleep', Mock())
     post = Mock(side_effect=ReadTimeout('read timeout'))
     monkeypatch.setattr(llm_utils.requests, 'post', post)
 
     with pytest.raises(ReadTimeout):
-        llm_utils.gemini_generate_sync('storyboard', read_timeout_sec=270, retry_transport=False)
+        llm_utils.gemini_generate_sync(
+            'storyboard', read_timeout_sec=llm_utils.SCENE_PLAN_READ_TIMEOUT_SEC, retry_transport=False,
+        )
 
     post.assert_called_once()
-    assert post.call_args.kwargs['timeout'] == (15, 270)
+    assert post.call_args.kwargs['timeout'] == (15, 1000)
+    submit.assert_called_once()
+    assert submit.call_args.kwargs['timeout_sec'] == 1030
     llm_utils.time.sleep.assert_not_called()
 
 
