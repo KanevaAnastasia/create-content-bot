@@ -306,7 +306,7 @@ def test_append_veo3_video_framing_constraints_idempotent_for_veo3():
     scene = {"model": "veo3_fast"}
     once = append_veo3_video_framing_constraints("kitchen close-up", scene)
     assert "veo3_framing:" in once.lower()
-    assert "close-up shot only" in once.lower()
+    assert "preserve the approved framing" in once.lower()
     assert "medium-close shot" not in once.lower()
     assert "veo3_cartoon_character_rule:" not in once.lower()
     assert "kitchen_physics_rule:" not in once.lower()
@@ -333,7 +333,8 @@ def test_veo_framing_respects_fixed_camera_even_in_saved_prompts():
     for seed in (prompt, f"{prompt} {legacy}"):
         result = append_veo3_video_framing_constraints(seed, scene)
         assert result.startswith(prompt)
-        assert "close-up shot only" in result
+        assert "close-up shot only" not in result
+        assert "preserve the approved framing" in result
         assert "evolve during the clip" not in result
         assert append_veo3_video_framing_constraints(result, scene) == result
 
@@ -344,7 +345,7 @@ def test_append_veo3_video_framing_constraints_replaces_old_medium_framing():
     out = append_veo3_video_framing_constraints(old, scene)
 
     assert out.lower().count("veo3_framing:") == 1
-    assert "close-up shot only" in out.lower()
+    assert "preserve the approved framing" in out.lower()
     assert "close-up to medium-close" not in out.lower()
     assert "CHARACTERS SPEAKS: привет" in out
 
@@ -387,7 +388,7 @@ def test_finalize_scene_video_prompt_adds_voice_lock_and_veo_framing():
     assert "voice_lock_full:" in out
     assert "voice_lock_full_grandma:" in out
     assert "veo3_framing:" in out.lower()
-    assert "close-up shot only" in out.lower()
+    assert "preserve the approved framing" in out.lower()
     assert "medium-close shot" not in out.lower()
     assert "exactly one orange cat identity in frame" in out.lower()
     assert "cartoon cat" in out
@@ -440,7 +441,7 @@ def test_pipeline_llm_steps_initial_plan_keeps_full_scene_rules():
     assert p["dialogue_feedback_hint"] == {}
     assert p["previous_scenes"] == []
     assert "ingredient_source_of_truth_rule" in p["requirements"]
-    assert "tight food-first waist-up composition" in p["requirements"]["frame_framing_rule"]
+    assert "when useful for cooking or a two-shot" in p["requirements"]["frame_framing_rule"]
     prompt = pipeline_llm_steps.build_scenes_plan_prompt(p)
     assert "INGREDIENT SOURCE OF TRUTH" in prompt
     assert "Не добавляй продукты" in prompt
@@ -790,9 +791,9 @@ def test_silence_scene_feedback_pins_hook_beats_asmr_and_loop(monkeypatch):
     assert "Нож смачивается одной каплей воды" in plan[4]["action"]
     assert "Следуют несколько ритмичных разрезов" in plan[4]["action"]
     assert "Круглые кусочки ролла катятся" in plan[-1]["action"]
-    assert all("Экстремально крупный food-first план" in scene["action"] for scene in plan)
+    assert all("Экстремально крупный food-first план" not in scene["action"] for scene in plan)
     assert all("Мультяшный non-realistic/Pixar-like стиль" in scene["action"] for scene in plan)
-    assert all("Бабушкины руки" in scene["action"] for scene in plan)
+    assert all("бабушкиных рук" in scene["action"] for scene in plan)
     assert all("Pixar-like non-realistic cartoon style" in scene["silence_base_rules"] for scene in plan)
     assert all("no dialogue" in scene["silence_base_rules"] for scene in plan)
     assert all("Шорох нори" in scene["sound_design"] for scene in plan)
@@ -1168,7 +1169,7 @@ def test_generate_scenes_plan_caps_steps_to_six(monkeypatch):
     assert "обязательным названием блюда в `text`" in captured_prompt["text"]
     assert "MANDATORY RECIPE COVERAGE" in captured_prompt["text"]
     assert "preparation_offscreen" in captured_prompt["text"]
-    assert "single continuous shot with a locked camera" in captured_prompt["text"]
+    assert "Use only the planned camera move" in captured_prompt["text"]
 
 
 def test_normalize_production_prompts_accepts_string_items():
@@ -1219,10 +1220,10 @@ def test_ensure_image_prompt_framing_requirements_adds_closeup_only():
     assert "подробное описание видимых ингредиентов" not in out
 
 
-def test_ensure_image_prompt_framing_requirements_forces_closeup_outside_exceptions():
+def test_ensure_image_prompt_framing_requirements_preserves_authored_scale():
     src = "Общий план кухни, бабушка у плиты."
     out = pipeline._ensure_image_prompt_framing_requirements(src, "kitchen")
-    assert "Крупный план" in out
+    assert out == src
     assert "угол ракурса" not in out.lower()
     assert START_FRAME_RECIPE_VISUAL_DETAIL_RULE not in out
 
@@ -1240,9 +1241,42 @@ def test_ensure_image_prompt_framing_requirements_adds_full_visibility_for_veo3(
         "kitchen",
         model="veo3_fast",
     )
-    assert "Бабушка должна быть видна полностью в кадре, лицо и голова бабушки полностью внутри кадра." in out
-    assert "лицо и голова бабушки полностью внутри кадра" in out
+    assert "Лицо и голова бабушки целиком внутри кадра" in out
+    assert "должна быть видна полностью" not in out
     assert "Ровно один рыжий cartoon cat обязательно есть в кадре" in out
+
+
+def test_fallbacks_keep_approved_start_state_and_fixed_camera():
+    scene = {
+        "shot_type": "medium", "duration_sec": 6,
+        "start_frame_state": "Кот смотрит на бабушкину руку, его лапа ещё на стуле.",
+        "action": "Кот поднимает лапу.", "camera_design": {"planned_move": "static"},
+    }
+    start = pipeline._fallback_start_frame_prompt_from_scene(scene)
+    video = pipeline._fallback_video_prompt_from_scene(scene)
+    assert scene["start_frame_state"] in start
+    assert scene["action"] not in start
+    assert "Крупный план" not in start
+    assert "Approved camera movement:" in video
+    assert "gentle camera evolution" not in video
+    assert scene["action"] in video
+
+
+def test_end_delta_does_not_inherit_opening_defaults():
+    delta = "Рука отпустила ручку. Книга осталась открытой."
+    assert pipeline._ensure_image_prompt_framing_requirements(
+        delta, model="veo3_fast", end_frame=True,
+    ) == delta
+
+
+def test_veo_uses_scene_project_and_canonicalizes_legacy_rule_without_losing_speech():
+    scene = {"project_slug": "discipline", "model": "veo3_fast"}
+    prompt = "Medium shot, camera locked. veo3_framing: close-up shot only CHARACTERS SPEAKS: Stay here."
+    result = append_veo3_video_framing_constraints(prompt, scene)
+    assert "Medium shot, camera locked." in result
+    assert "CHARACTERS SPEAKS: Stay here." in result
+    assert "close-up shot only" not in result
+    assert "grandmother" not in result.casefold()
 
 
 def test_ensure_image_prompt_framing_allows_fruit_only_first_moment_exception():
@@ -1343,8 +1377,8 @@ def test_normalize_frame_prompts_adds_scene_metadata_and_framing():
     assert out[0]["romantic_drama_beat"] == "Белая кошка машет рыжему коту за окном"
     assert "Крупный план" in out[0]["start_frame_prompt_ru"]
     assert "Коты в начале сцены: По эпизоду «Белая кошка машет рыжему коту за окном»" in out[0]["start_frame_prompt_ru"]
-    assert "Бабушка должна быть видна полностью в кадре, лицо и голова бабушки полностью внутри кадра." in out[0]["start_frame_prompt_ru"]
-    assert "лицо и голова бабушки полностью внутри кадра" in out[0]["start_frame_prompt_ru"]
+    assert "Лицо и голова бабушки целиком внутри кадра." in out[0]["start_frame_prompt_ru"]
+    assert "Лицо и голова бабушки целиком внутри кадра" in out[0]["start_frame_prompt_ru"]
     assert "Ровно один рыжий cartoon cat обязательно есть в кадре" in out[0]["start_frame_prompt_ru"]
     assert "верхние примерно 30% кадра должны оставаться свободными" in out[0]["start_frame_prompt_ru"]
     assert START_FRAME_RECIPE_VISUAL_DETAIL_RULE not in out[0]["start_frame_prompt_ru"]
@@ -1733,7 +1767,7 @@ def test_generate_full_production_without_approved_frames_falls_back_on_invalid_
     scene = out["json_plan"][0]
     assert "Бабушка показывает готовые сырники" in scene["start_frame_prompt"]
     assert scene["end_frame_prompt"] == "пусто"
-    assert "6-second cozy cartoon cooking clip" in scene["video_prompt"]
+    assert "6-second clip from the approved frame" in scene["video_prompt"]
     assert "CHARACTERS SPEAKS: смотрите какие сырники" in scene["video_prompt"]
 
 
@@ -1868,7 +1902,7 @@ def test_generate_full_production_with_approved_frames_falls_back_on_invalid_pro
     scene = out["json_plan"][0]
     assert "Бабушка у миски" in scene["start_frame_prompt"]
     assert scene["end_frame_prompt"] == "пусто"
-    assert "4-second cozy cartoon cooking clip" in scene["video_prompt"]
+    assert "4-second clip from the approved frame" in scene["video_prompt"]
     assert "CHARACTERS SPEAKS: теперь аккуратно мешаем" in scene["video_prompt"]
 
 

@@ -227,7 +227,7 @@ def test_advertising_keeps_planned_move_and_shared_light_in_production(monkeypat
     assert "white balance" in opening["video_prompt"]
 
 
-def test_new_advertising_plan_has_motion_when_the_model_defaults_to_static(monkeypatch):
+def test_new_advertising_plan_adds_default_motion_only_where_camera_is_unspecified(monkeypatch):
     monkeypatch.setattr(advertising_generation, "gemini_generate_sync", lambda *args, **kwargs: json.dumps({
         "scenes": [
             {"action": "Бабушка открывает ящик.",
@@ -241,7 +241,8 @@ def test_new_advertising_plan_has_motion_when_the_model_defaults_to_static(monke
         source_text="Флакон", product_brief=PRODUCT,
     )["json_plan"]
     assert scenes[0]["camera_design"]["planned_move"] == "static"
-    assert scenes[1]["camera_design"]["planned_move"] not in {"static", "stationary_handheld"}
+    assert scenes[1]["camera_design"]["planned_move"] == "static"
+    assert scenes[2]["camera_design"]["planned_move"] == "slow_zoom_in"
 
 
 def test_new_advertising_plan_reviews_the_whole_spoken_script_before_approval(monkeypatch):

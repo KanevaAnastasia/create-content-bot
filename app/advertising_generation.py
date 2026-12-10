@@ -562,7 +562,7 @@ def generate_advertising_scene_plan(
     if not has_motion:
         for scene in normalized:
             design = scene["camera_design"]
-            if design.get("selected_move") or design.get("static_reason") or design.get("planned_move") == "stationary_handheld":
+            if any(design.get(key) for key in ("selected_move", "planned_move", "camera_motion", "static_reason")):
                 continue
             # With only one image, an optical move can keep the existing set intact.
             design.update(

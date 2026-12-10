@@ -393,19 +393,14 @@ def scenes_plan_requirements() -> dict[str, Any]:
         "forbidden_shot_type": "never use low-angle / from-below camera",
         "scene_transition_rule": (
             "each next scene should progress recipe action and vary shot_type or continuity focus, "
-            "but every scene must still obey frame_framing_rule (no distant wide shots)"
+            "while keeping each planned subject and gesture readable"
         ),
         "frame_framing_rule": (
-            "EVERY scene, for start/end frame generation: composition is always tight food-first waist-up composition, on grandma, "
-            "cat, and the hands-on food action (faces, paws, ingredients, utensils readable). "
+            "Choose framing for the planned action. Use a waist-up shot when useful for cooking or a two-shot "
+            "with grandma and the cat for a shared reaction. A close-up can feature a face, paws, ingredients or hands. "
             f"Exception: {FRUIT_ONLY_FIRST_MOMENT_RULE} "
-            "Frame grandmother waist-up, with face and head fully inside the frame "
-            "and hands and food large in the foreground; "
-            "Other characters must be recognizable; their lower bodies may be outside the frame. No need to show floor, legs or furniture legs. "
-            "No wide/establishing shots where characters are small. "
-            "Even if shot_type suggests top/overhead, the frame must still show grandma+cat+action large "
-            "(e.g. hands and food dominant, characters not tiny). "
-            "Between scenes vary shot type, camera angle or continuity focus while keeping recurring props consistent. "
+            "Keep the planned cast recognizable and use the approved scale and viewpoint. "
+            "For an ending still, show only the approved ending composition and the visible changes. "
             "For veo3_fast use a single continuous shot, no cuts or time jumps, with one simple main action. "
             "Use only the planned camera move and keep the food, hands and faces readable."
         ),

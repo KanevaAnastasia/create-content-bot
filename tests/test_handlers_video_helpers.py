@@ -10871,7 +10871,7 @@ def test_enforce_video_prompt_voice_requirements_removes_russian_lipsync_in_en_p
     assert "spoken Russian speech" not in out
     assert "neutral Russian accent" not in out
     assert "English line" in out
-    assert "spoken English speech" in out
+    assert "accurate lip sync is required with the english line" in out.casefold()
     assert "neutral English accent" in out
     assert "CHARACTERS SPEAKS: So let's start with the fish." in out
 
@@ -10917,12 +10917,9 @@ def test_build_video_prompt_rewrite_llm_prompt_includes_rejection_and_phrases():
     assert "filtered: policy X" in out
     assert "бабушка: здравствуйте" in out
     assert "ФРАЗЫ И РЕПЛИКИ" in out
-    assert "мультяшные" in out
-    assert "субтитры" in out.lower()
-    assert "музыку" in out.lower()
-    assert "только про движение" in out
-    assert "состав блюда" in out
-    assert "это берётся из start/end frame" in out
+    assert "ракурс, движение камеры" in out
+    assert "требования к звуку, надписям и языку" in out
+    assert "voice_lock_full" not in out
 
 
 def test_regenerate_video_prompt_from_text_logs_stripped_prompt_and_sends_context(
@@ -10949,7 +10946,7 @@ def test_regenerate_video_prompt_from_text_logs_stripped_prompt_and_sends_contex
     assert "RAI blocked" in captured[0]
     assert "keep this line" in captured[0]
     assert "prompt body" in captured[0]
-    assert "voice_lock_full:" in out.lower()
+    assert out == "rewritten body"
     assert any(
         "[video prompt rewrite]" in r.getMessage() and "prompt body" in r.getMessage()
         for r in caplog.records

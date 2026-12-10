@@ -45,15 +45,16 @@ VIDEO_LIGHTING_CONTINUITY = (
 )
 
 CAMERA_PROMPT_RULES = (
-    "Show the approved action and the visible reason for it. START is one frozen composition before the first change: "
+    "Follow the approved direction for this scene. Apply a default only to an unspecified detail. "
+    "Show the action and its visible cause. START is one frozen composition before the first change: "
     "viewpoint, scale, gaze, hand position, visible props and light. For a doorway or shoulder reveal, put the actual "
     "edge near the lens and keep the approved action on the same axis. "
     "MOTION begins from that exact composition: give the trigger, gesture and result in order. Separate subject motion from "
     "camera motion. For a locked camera, only the approved elements move. With a camera preset, give timing and target "
     "only: selected_move takes priority and the renderer supplies the command. "
     "END, when requested, gives the final viewpoint and only the visible changes from START. For a reveal identify what "
-    "becomes newly visible. Keep approved identities, prop state, reference roles and lighting consistent. Follow exact "
-    "user directions and reserve overlays for editing.\n"
+    "becomes newly visible. Use each reference for its approved role: identity, style, blocking or matching a cut. "
+    "Keep identities, prop state and lighting consistent. Reserve overlays for editing.\n"
 )
 
 SCENE_REVIEW_PLANNING = (

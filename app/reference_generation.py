@@ -166,8 +166,8 @@ def generate_reference_video_prompt(
 ) -> str:
     cast = reference_character_summary(characters) if characters else "only the cast visible in the approved frame"
     camera_default = (
-        "Use a single movement motivated by the action. If framing should stay steady, use stationary_handheld. "
-        "Use static only when an exact still composition is essential. For an expressive change in perspective, "
+        "Use static when the action reads from the supplied framing. Use a single movement when it reveals "
+        "an important detail or follows the main action. For an expressive change in perspective, "
         "dolly_zoom keeps the hero the same size while the background moves closer. "
         "Start the action immediately. When the shot substantially changes the scale or reveals a new view, add a final line "
         "starting with 'Camera endpoint:' describing the exact final framing, subject and setting for a separate ending image. "

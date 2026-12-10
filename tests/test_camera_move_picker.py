@@ -99,7 +99,7 @@ def test_production_carries_planned_camera_to_saved_video_prompt(monkeypatch):
     assert CAMERA_MOVES["dolly_in"].command not in result["start_frame_prompt"]
     framing = pipeline.append_veo3_video_framing_constraints(result["video_prompt"], result)
     assert "only the approved camera movement" in framing
-    assert "hands, utensils and food never obscure her face" in framing
+    assert "keep grandma's face readable whenever the approved framing includes it" in framing
 
 
 @pytest.mark.parametrize(("mode", "chosen", "expected"), [

@@ -31,7 +31,8 @@ from .cache import (
     set_viral_concept_brief,
 )
 from .camera_direction import (
-    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, append_approved_motion,
+    apply_camera_design, apply_production_camera_moves,
 )
 from .assets import ASSETS
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, disabled_romantic_subplot, sanitize_character_names_and_keys
@@ -72,7 +73,7 @@ from .scene_utils import (
 from .viral_retention import enrich_scenes_with_retention, normalize_viral_concept_brief, review_first_phrase
 from .visual_props import append_visual_prop_descriptions
 from .grandma_scene_contract import (
-    SINGLE_TAKE_MOTION_RULE, SINGLE_TAKE_RULE, append_episode_prop_locks, lock_episode_props, single_take_rule,
+    append_episode_prop_locks, lock_episode_props, single_take_rule,
 )
 from .scene_plan_revision import exclusive_scene_number, preserve_other_scenes
 from .grandma_video_prompt import build_compact_grandma_video_prompt
@@ -118,12 +119,10 @@ _VIDEO_ASPECT_RULES = {
     "9:16": "render this video in vertical portrait 9:16 aspect ratio; never horizontal landscape framing",
 }
 
-_VEO3_TIGHT_FRAMING_RULE = (
-    "veo3_framing: close-up shot only, meaning tight food-first waist-up composition; waist-up grandmother with hands and dish large in the foreground "
-    "with face and head fully inside the frame; other characters remain recognizable, their bodies may be cropped; "
-    "no need to show legs, floor or furniture legs; accurate lip sync with the spoken Russian speech"
+VEO3_FAST_VIDEO_FRAMING_RULE = (
+    "veo3_framing: preserve the approved framing and camera movement; keep the planned action readable; "
+    "match lip sync to the approved speech."
 )
-VEO3_FAST_VIDEO_FRAMING_RULE = _VEO3_TIGHT_FRAMING_RULE + "."
 _LEGACY_VEO3_CAMERA_MOTION = (
     "; camera angle and framing "
     "evolve during the clip (subtle reframing, angle shifts, or gentle camera movement) — avoid one locked "
@@ -131,7 +130,7 @@ _LEGACY_VEO3_CAMERA_MOTION = (
 )
 VEO3_COOKING_CAST_RULE = (
     "veo3_cast_rule: for Grandma Kitchen project, grandmother and exactly one orange cartoon cat are mandatory and recognizable in every ordinary shot; lower bodies may be outside the frame. "
-    "Grandmother's face and head must stay fully inside the frame. The orange cat must be listed in scene.characters and must remain recognizable; full-body framing is not required. "
+    "Keep Grandma's face readable when the framing includes it. The orange cat must be listed in scene.characters and must remain recognizable; full-body framing is not required. "
     "If the white cat or black-and-white cat are listed in scene.characters or mentioned in the prompt, their faces must remain recognizable, not necessarily their full bodies."
 )
 VEO3_CARTOON_CHARACTER_RULE = (
@@ -162,24 +161,17 @@ _IMAGE_PLAN_TOKENS = (
     "общий план",
     "дальний план",
     "close-up",
+    "close up",
     "medium close",
     "medium shot",
     "wide shot",
-)
-_IMAGE_CLOSEUP_TOKENS = ("крупный план", "крупно", "close-up", "close up")
-_IMAGE_NON_CLOSEUP_TOKENS = (
-    "средний план",
-    "средне-крупный",
-    "общий план",
-    "дальний план",
-    "medium shot",
-    "wide shot",
     "establishing shot",
+    "план:",
 )
 _FRAME_PLAN_EXCEPTION_LOCATIONS = {"fridge", "холодильник", "kamin", "камин", "fireplace"}
 SILENCE_BASE_SCENE_RULES = (
     "Pixar-like non-realistic cartoon style; nostalgic rustic grandma kitchen; "
-    "extreme close-up food-first framing; grandmother and exactly one orange cartoon cat recognizable, with lower bodies allowed outside the frame; "
+    "approved framing; grandmother and exactly one orange cartoon cat recognizable; "
     "no dialogue, no voiceover, no subtitles, no on-screen text, no background music."
 )
 LONG_MIN_VEO_SCENES = 24
@@ -536,38 +528,23 @@ def _ensure_image_prompt_framing_requirements(
     *,
     model: str | None = None,
     title_safe_top: bool = False,
+    end_frame: bool = False,
 ) -> str:
-    """
-    Добавляет обязательные маркеры для image prompt:
-    - по умолчанию `Крупный план`;
-    - исключение по плану (`Средний план` / `Общий план`) только для сцен у `fridge` / `kamin`;
-    - ракурс не дописывается локально: его формирует нейросеть.
-    """
+    """Supply opening defaults only when the prompt has no framing."""
     p = (prompt or "").strip()
     if p.lower() == "пусто":
         return "пусто"
-    low = p.lower()
     loc = (location or "").strip().lower()
-    exception_by_location = loc in _FRAME_PLAN_EXCEPTION_LOCATIONS
     parts: list[str] = [p] if p else []
-    has_plan = any(t in low for t in _IMAGE_PLAN_TOKENS)
-    has_closeup = any(t in low for t in _IMAGE_CLOSEUP_TOKENS)
-    has_non_closeup = any(t in low for t in _IMAGE_NON_CLOSEUP_TOKENS)
-    if exception_by_location:
-        if not has_non_closeup:
-            parts.append("Средний план.")
-    else:
-        # По умолчанию фиксируем крупный план, даже если модель предложила средний/общий.
-        if not has_closeup:
-            parts.append("Крупный план.")
+    if not end_frame and not any(token in p.lower() for token in _IMAGE_PLAN_TOKENS):
+        parts.append("Средний план." if loc in _FRAME_PLAN_EXCEPTION_LOCATIONS else "Крупный план.")
     model_name = (model or "").strip().lower()
-    if model_name.startswith("veo3") and not _fruit_only_closeup_prompt(p):
+    if not end_frame and model_name.startswith("veo3") and not _fruit_only_closeup_prompt(p):
         cast_rule = (
-            "Бабушка должна быть видна полностью в кадре, лицо и голова бабушки полностью внутри кадра. "
-            "Ровно один рыжий cartoon cat обязательно есть в кадре и виден полностью."
+            "Лицо и голова бабушки целиком внутри кадра. "
+            "Ровно один рыжий cartoon cat обязательно есть в кадре, его морда или жест читаются."
         )
-        joined = " ".join(parts).lower()
-        if "бабушка должна быть видна полностью" not in joined:
+        if cast_rule not in p:
             parts.append(cast_rule)
     if title_safe_top:
         joined = " ".join(parts).lower()
@@ -597,7 +574,7 @@ def append_veo3_video_framing_constraints(
     """
     Для моделей ``veo3*`` добавляет в конец промпта правила кадра/ракурса (см. ``VEO3_FAST_VIDEO_FRAMING_RULE``).
 
-    Идемпотентно для актуального правила; устаревший ``veo3_framing:`` заменяет на строгий close-up.
+    Заменяет прежнее служебное правило кадрирования актуальным.
     """
     vp = (video_prompt or "").strip()
     if scene and uses_project_cast_for_reference(scene):
@@ -608,24 +585,28 @@ def append_veo3_video_framing_constraints(
     if not model.startswith("veo3"):
         return vp
     out = vp.replace(_LEGACY_VEO3_CAMERA_MOTION, ".")
-    single_take = bool(scene and scene.get("single_take"))
-    if single_take:
-        framing_rule = single_take_rule(scene)
-        if framing_rule not in out:
-            out = out.replace(SINGLE_TAKE_RULE, "").replace(SINGLE_TAKE_MOTION_RULE, "")
-            out = re.sub(r"\s*veo3_framing:.*?(?=\. |\.$|$)", "", out, flags=re.IGNORECASE | re.DOTALL).strip()
-            out = f"{out} {framing_rule}".strip()
+    out = out.replace(
+        "cozy cartoon cooking clip, tight food-first waist-up framing, grandmother framed waist-up "
+        "and cartoon cat recognizable, gentle camera evolution, accurate lip sync, ",
+        "clip from the approved frame. Keep the approved scale and cast. ",
+    )
+    framing_rule = single_take_rule(scene) if scene and scene.get("single_take") else VEO3_FAST_VIDEO_FRAMING_RULE
+    if framing_rule not in out:
+        out = re.sub(
+            r"[ \t]*veo3_framing:[^\n]*?(?=\.\s|\.$|\s+CHARACTERS?\s+SPEAKS?:|$)\.?",
+            "", out, count=1, flags=re.IGNORECASE | re.MULTILINE,
+        ).strip()
+        out = f"{out} {framing_rule}".strip()
     low = out.lower()
-    if not single_take and "veo3_framing:" in low and "close-up shot only" not in low:
-        out = re.sub(r"\s*veo3_framing:\s*[^.]*\.?", "", out, count=1, flags=re.IGNORECASE).strip()
-        low = out.lower()
-    if "veo3_framing:" not in low:
-        out = f"{out} {VEO3_FAST_VIDEO_FRAMING_RULE}".strip()
-        low = out.lower()
-    if _is_grandma_cat_cooking_project_scope() and "veo3_cast_rule:" not in low:
+    project = (scene or {}).get("project_slug")
+    grandma_scope = (
+        project in {GRANDMA_KITCHEN_PROJECT_SLUG, "grandma_cat_cooking"}
+        if project else _is_grandma_cat_cooking_project_scope()
+    )
+    if grandma_scope and "veo3_cast_rule:" not in low:
         out = f"{out} {VEO3_COOKING_CAST_RULE}".strip()
         low = out.lower()
-    if _is_grandma_cat_cooking_project_scope() and "veo3_cat_count_rule:" not in low:
+    if grandma_scope and "veo3_cat_count_rule:" not in low:
         cat_count_rule = _build_veo3_cat_count_rule(scene)
         if cat_count_rule:
             out = f"{out} {cat_count_rule}".strip()
@@ -2156,12 +2137,10 @@ def _with_silence_cast_context(action: str) -> str:
         return text
     low = text.casefold()
     additions: list[str] = []
-    if not any(marker in low for marker in ("экстрем", "крупн", "close-up", "close up", "food-first")):
-        additions.append("Экстремально крупный food-first план: блюдо и действие занимают почти весь кадр.")
     if not any(marker in low for marker in ("мульт", "cartoon", "pixar", "non-realistic", "нереалист")):
         additions.append("Мультяшный non-realistic/Pixar-like стиль.")
     if "бабуш" not in low and "grandma" not in low:
-        additions.append("Бабушкины руки выполняют действие крупно в кадре.")
+        additions.append("Покажи движение бабушкиных рук в заданном ракурсе.")
     return " ".join([text.rstrip("."), *additions]).strip()
 
 
@@ -2274,7 +2253,8 @@ def _build_silence_scenes_plan_prompt(
         "In most shots, motivate one short camera move with a visible cooking action. Keep hands, food and the planned cast readable. "
         "Respect explicitly fixed framing and use the opening composition for the still.\n"
         "characters must always include 'grandma' and 'cat'. No other cats, no other animals, no other people.\n"
-        "Use nostalgic rustic grandma kitchen atmosphere, Pixar-like non-realistic cartoon style, extreme close-up food-first framing.\n"
+        "Use nostalgic rustic grandma kitchen atmosphere and Pixar-like non-realistic cartoon style. "
+        "Choose the scale that makes the cooking step or the cat's reaction readable.\n"
         "Grandma's hands may dominate the frame while the orange cat's action remains readable.\n"
         "Include dynamic visible actions and rich natural cooking sounds in sound_design: pouring sauce, bubbling, sizzling, spoon on ceramic, cloth movement, plus cat purrs or tiny paw taps only when the cat is visible.\n"
         "Never include background music.\n\n"
@@ -2815,6 +2795,7 @@ def _normalize_frame_prompts(
                         )
                     ),
                     model=str(scene.get("model", "")),
+                    end_frame=True,
                 ),
             }
         )
@@ -2918,8 +2899,9 @@ def _extract_production_prompts(raw: str) -> Any:
 def _fallback_start_frame_prompt_from_scene(scene: dict[str, Any]) -> str:
     """Builds a minimal deterministic start-frame prompt when production JSON is invalid."""
     shot = str(scene.get("shot_type") or "close-up").strip()
-    action = sanitize_character_names_and_keys(
-        str(scene.get("action") or scene.get("recipe_step") or scene.get("text") or "бабушка готовит блюдо").strip()
+    initial_state = sanitize_character_names_and_keys(
+        str(scene.get("start_frame_state") or scene.get("visual_description") or scene.get("action")
+            or scene.get("recipe_step") or "бабушка готовит блюдо").strip()
     )
     anchors = scene.get("continuity_anchors") if isinstance(scene.get("continuity_anchors"), list) else []
     anchors_text = ", ".join(
@@ -2928,16 +2910,13 @@ def _fallback_start_frame_prompt_from_scene(scene: dict[str, Any]) -> str:
         if str(item).strip()
     )
     continuity_state = sanitize_character_names_and_keys(str(scene.get("continuity_state") or "").strip())
-    parts = [
-        f"Крупный план, не средний и не средне-крупный, ракурс {shot}.",
-        "Бабушка полностью видна в кадре. Если кот указан в персонажах сцены, он тоже полностью виден в кадре.",
-        action.rstrip(".") + ".",
-    ]
+    parts = [f"Стартовый кадр до движения. План: {shot}.", initial_state.rstrip(".") + "."]
     if anchors_text:
         parts.append(f"Сохранить опоры консистентности: {anchors_text}.")
     if continuity_state:
         parts.append(f"Текущее состояние сцены: {continuity_state}.")
-    return " ".join(parts).strip()
+    start, _ = apply_camera_design(scene, " ".join(parts), None)
+    return start
 
 
 def _fallback_video_prompt_from_scene(scene: dict[str, Any]) -> str:
@@ -2954,15 +2933,14 @@ def _fallback_video_prompt_from_scene(scene: dict[str, Any]) -> str:
     )
     continuity_state = sanitize_character_names_and_keys(str(scene.get("continuity_state") or "").strip())
     prompt = (
-        f"{duration}-second cozy cartoon cooking clip, tight food-first waist-up framing, "
-        f"grandmother framed waist-up and cartoon cat recognizable, {single_take_rule(scene) if scene.get('single_take') else 'gentle camera evolution'}, accurate lip sync, "
-        f"no on-screen text, no subtitles, no background music. Main action: {action}."
+        f"{duration}-second clip from the approved frame. Keep the approved scale and cast. "
+        f"No on-screen text, subtitles or background music. Main action: {action.rstrip('.')}."
     )
     if anchors_text:
         prompt += f" Keep continuity with: {anchors_text}."
     if continuity_state:
         prompt += f" Food and props state: {continuity_state}."
-    return prompt.strip()
+    return append_approved_motion(scene, prompt)
 
 
 def _fallback_production_prompts(
@@ -3006,8 +2984,6 @@ def _ensure_silence_video_prompt_requirements(video_prompt: str, scene: dict[str
         additions.append("No audio.")
     if "no background music" not in low:
         additions.append("No background music.")
-    if "extreme close" not in low and "экстрем" not in low:
-        additions.append("Extreme close-up, food-first framing; dish and grandma's hands close to camera.")
     if "nostalgic" not in low and "ностальг" not in low:
         additions.append("Nostalgic rustic grandma kitchen atmosphere.")
     if "pixar" not in low.lower():
@@ -3134,7 +3110,7 @@ async def _generate_silence_full_production(
         "Only characters allowed in any prompt: grandmother plus exactly one orange cartoon cat, both always visible. "
         "No white cat, no black-and-white cat, no extra cats, no other animals, no other people.\n"
         "START FRAME: Russian, static pre-action frame, nostalgic rustic grandma kitchen, Pixar-like non-realistic cartoon style, "
-        "extreme close-up food-first composition, dish very large, grandma hands close to camera; include the orange cat in every ordinary scene.\n"
+        "use the approved framing and keep the main action and the orange cat readable.\n"
         "VIDEO PROMPT: English, 3-4 second dynamic action description for Kling image-to-video. "
         "Describe visible cooking actions such as sauce pouring, bubbling cream, and spoon movement. "
         "Use 'No audio' in video prompts. Leave sound cues in the scene's separate sound_design field for editing. "
@@ -3432,15 +3408,20 @@ async def generate_full_production(
             "when a camera preset is selected in the plan. Follow the supplied frames for the cartoon cast and set, keep the "
             "cooking operation physically grounded, and leave the dialogue and voice instructions to the renderer.\n"
         )
-    production_framing_rule = (
-        SINGLE_TAKE_MOTION_RULE
-        if any(single_take_rule(scene) == SINGLE_TAKE_MOTION_RULE for scene in single_take_scenes)
-        else SINGLE_TAKE_RULE if single_take_scenes else VEO3_FAST_VIDEO_FRAMING_RULE
-    )
+    production_framing_rule = VEO3_FAST_VIDEO_FRAMING_RULE
+    if single_take_scenes:
+        single_take_rules = {single_take_rule(scene) for scene in single_take_scenes}
+        if len(single_take_rules) == 1 and len(single_take_scenes) == len(scenes):
+            production_framing_rule = next(iter(single_take_rules))
+        else:
+            production_framing_rule = (
+                "Use the approved framing and camera movement for each scene. A scene marked single_take "
+                "uses one continuous shot with its own camera plan, including a fixed composition when planned."
+            )
     recipe_coverage_rule = (
         "Show each recipe ingredient in the correct prepared state. preparation_offscreen describes "
-        "steps completed BETWEEN scenes, not actions to animate. In this shot animate only the one "
-        "approved main action; no montage or time jumps to repeat preparation."
+        "steps completed BETWEEN scenes. In a single_take scene animate only the approved main action "
+        "without montage or time jumps."
         if single_take_scenes else MANDATORY_RECIPE_COVERAGE_RULE
     )
     if mode == GENERATION_MODE_ADVICE:
@@ -3450,8 +3431,8 @@ async def generate_full_production(
     if mode == GENERATION_MODE_SILENCE:
         silence_prompt_rule = (
             "SILENCE MODE FOR KLING 3.0: no dialogue, no voiceover, no subtitles, no text overlays. "
-            "Every scene is a 3-4 second image-to-video shot. Use extreme close-up food-first framing, "
-            "nostalgic rustic grandma kitchen atmosphere, Pixar-like non-realistic cartoon style. "
+            "Every scene is a 3-4 second image-to-video shot. Follow the framing of each scene in the approved plan. "
+            "Use the nostalgic rustic grandma kitchen atmosphere and Pixar-like non-realistic cartoon style. "
             "Video prompt must explicitly include: "
             "No audio. Keep sound cues in sound_design for editing only. "
             "No other cats, animals, or people except grandmother and exactly one orange cat."
@@ -3502,6 +3483,7 @@ async def generate_full_production(
                     )
                 ),
                 model=str(scene.get("model", "")),
+                end_frame=True,
             )
             scene["end_frame_requested"] = _end_frame_prompt_requests_generation(end_frame_prompt)
 
@@ -3520,8 +3502,7 @@ async def generate_full_production(
                     "include the exact phrase cartoon cat; "
                     "obey kitchen physics: cookware and appliances must be functional and physically plausible; "
                     "do not invent extra characters, extra animals, extra hands, or unrelated parallel actions; "
-                    "food-first close-up with grandma waist-up and listed characters recognizable, lip sync, camera follows the supplied veo3_framing_rule "
-                    "(follow the supplied camera rule throughout the clip)"
+                    "keep the approved framing and cast. Match lip sync to the approved speech."
                 ),
                 "visual_source_action_only_rule": VIDEO_PROMPT_VISUAL_SOURCE_GENERATION_RULE,
                 "do_not_copy_internal_rules_to_video_prompt": (
@@ -3769,7 +3750,7 @@ async def generate_full_production(
                 "include the exact phrase cartoon cat; "
                 "obey kitchen physics: cookware and appliances must be functional and physically plausible; "
                 "do not invent extra characters, extra animals, extra hands, or unrelated parallel actions; "
-                "food-first close-up with grandma waist-up and listed characters recognizable, lip sync, camera follows the supplied veo3_framing_rule; "
+                "keep the approved framing and cast. Match lip sync to the approved speech; "
                 "spoken delivery should feel natural but efficient, and the final phrase should finish slightly before the clip ends "
                 "(follow the supplied camera rule throughout the clip)"
             ),
@@ -3939,6 +3920,7 @@ async def generate_full_production(
                 )
             ),
             model=str(scene_out.get("model", "")),
+            end_frame=True,
         )
         scene_out["end_frame_requested"] = _end_frame_prompt_requests_generation(end_frame_prompt)
         dialogue_by_lang = await _build_scene_dialogue_by_lang(scene_out, target_languages)

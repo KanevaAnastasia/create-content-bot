@@ -3,9 +3,9 @@ from .camera_direction import effective_camera_move
 from .grandma_kitchen import canonical_kitchen_prop
 
 _SINGLE_TAKE_COMPOSITION = (
-    "frame grandma waist-up with her face intact, hands and food large in the foreground; "
-    "grandma's entire face and head remain visible in EVERY frame, including silent moments; "
-    "hands, utensils and food never obscure her face; no face-free inserts or rear views; "
+    "use the approved framing, including a waist-up composition when it is planned; "
+    "keep the main action and planned reactions visible at the approved scale; "
+    "keep grandma's face readable whenever the approved framing includes it, including silent moments; "
     "keep other listed characters recognizable; lower bodies may be outside the frame; "
     "no need to show floor, legs, furniture legs or the whole room; accurate lip sync; "
     "strongly stylized rounded cartoon grandma and cartoon cat, never photorealistic; "

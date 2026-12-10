@@ -129,7 +129,8 @@ def test_close_framing_reaches_plan_image_and_video_without_full_body_conflict()
     for single_take in (True, False):
         video = append_veo3_video_framing_constraints("Cooking", {
             "model": "veo3_fast", "single_take": single_take, "characters": ["grandma", "cat"]})
-        for prompt in (plan, image, video):
+        assert "preserve the approved framing" in video or "use the approved framing" in video
+        for prompt in (plan, image):
             assert "waist-up" in prompt
             assert "full figure" not in prompt
             assert "fully visible" not in prompt
@@ -157,8 +158,9 @@ def test_explicit_family_plan_overrides_sweet_dish_classification():
 def test_single_take_veo_keeps_face_visible_even_during_silent_action():
     from app.pipeline import append_veo3_video_framing_constraints
     out = append_veo3_video_framing_constraints('Grandma lifts a lid.', {'model':'veo3_fast', 'single_take':True, 'characters':['grandma','cat']})
-    assert 'EVERY frame, including silent moments' in out
-    assert 'no face-free inserts or rear views' in out
+    assert 'face readable whenever the approved framing includes it, including silent moments' in out
+
+
 def test_cat_framing_keeps_approved_performance_readable():
     from app.grandma_editorial import GRANDMA_CAT_PRODUCTION_RULES, GRANDMA_CAT_STORY_RULES
     from app.handlers.handlers_media_scene import _append_scene_identity_to_image_prompt

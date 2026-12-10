@@ -111,7 +111,7 @@ def build_copy_mode_seedance_prompt(
     lines.append("")
     lines.append(
         "Orange cat must be visible in every shot. "
-        "Preserve ingredient order, cookware, warm wooden kitchen, autumn decor, smooth camera movement, and cozy cartoon style. "
+        "Preserve ingredient order, cookware, approved room and season, the camera work in each timing range, and cozy cartoon style. "
         "Remove all readable text, captions, usernames, watermarks, logos, social media end screens, and black logo screens."
     )
     return "\n".join(line.rstrip() for line in lines).strip()

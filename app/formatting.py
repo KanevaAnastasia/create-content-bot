@@ -170,7 +170,7 @@ def _build_detailed_scene_plan(scenes: list[dict[str, Any]]) -> str:
         recipe_step = _display_text(scene.get("recipe_step")) or "—"
         sound_design = _display_text(scene.get("sound_design")) or "—"
         silence_base_rules = _display_text(scene.get("silence_base_rules")) or (
-            "Pixar-like non-realistic cartoon style; extreme close-up food-first framing; "
+            "Pixar-like non-realistic cartoon style; approved framing; "
             "only grandmother and exactly one orange cartoon cat; no dialogue/subtitles/music."
         )
         chars = scene.get("characters") if isinstance(scene.get("characters"), list) else ["grandma", "cat"]
