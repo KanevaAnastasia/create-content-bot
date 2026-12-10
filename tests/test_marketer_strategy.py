@@ -37,6 +37,39 @@ def test_early_control_measures_each_post_once_and_keeps_age_language_and_trial(
     assert "4" not in result and "5" not in result
 
 
+def test_non_public_video_does_not_count_as_peer_or_editorial_evidence():
+    rows = [row(i, views) for i, views in enumerate([20, 100, 200, 300])]
+    rows.append(row(4, 0, privacy_status="private"))
+    snapshot = {"timestamp": (NOW - timedelta(days=2)).timestamp(), "videos": rows}
+
+    assert strategy.early_controls(rows, [snapshot])["0"]["median"] == 200
+    diagnosed = metrics.diagnose(rows, NOW)
+    assert diagnosed[0]["baseline"] == 200 and diagnosed[0]["cohort_count"] == 3
+    assert diagnosed[-1]["relative"] is None
+    data = strategy.evidence_set({"fetched_at": NOW.timestamp()}, rows, [], "")
+    assert all(r["url"] != rows[-1]["url"] for r in data["own_videos"])
+
+
+def test_source_quotes_do_not_use_author_or_addressed_replies_as_audience_evidence():
+    sample = {"items": [
+        {"text": "Сколько кубиков надо?"},
+        {"text": "Добавляю пару в жаркое", "is_author": True},
+        {"text": "Марина Петрова, приготовьте заранее"},
+    ]}
+    evidence = strategy.evidence_set({}, [row(1, 100, comments_sample=sample)], [], "")["own_videos"][0]
+    assert strategy.source_card(evidence)["quotes"] == ["Сколько кубиков надо?"]
+
+
+def test_view_decision_threshold_uses_the_matching_platform_and_a_usable_median():
+    card = {"metric": "views", "platform": "vk", "language": "ru", "sources": [
+        {"platform": "youtube", "language": "ru", "control": {"metric": "views", "median": 900, "n": 10}},
+        {"platform": "vk", "language": "ru", "control": {"metric": "views", "median": 35.5, "n": 10}},
+    ]}
+    assert strategy.view_decision_threshold(card) == {"high": 54, "low": 23}
+    card["sources"][1]["control"]["median"] = 3
+    assert strategy.view_decision_threshold(card) is None
+
+
 @pytest.mark.parametrize("bad", ["http://localhost/private", "https://www.youtube.com.evil.invalid/shorts/12345678901",
                                  "https://x@youtube.com/shorts/12345678901", "https://youtube.com:444/watch?v=12345678901",
                                  "https://instagram.com/some_account/", "javascript:alert(1)"])
@@ -108,6 +141,8 @@ def test_unknown_source_or_uncited_favorite_cannot_become_verified_plan():
     plan["actions"][0]["source_ids"] = ["O1", "F1"]
     valid = strategy.parse_plan(json.dumps(plan), sources)
     assert valid["actions"][0]["sources"][1]["url"] == row(2, 0)["url"]
+    with pytest.raises(metrics.MetricsUnavailable):
+        strategy.parse_plan(json.dumps(plan), sources, previous_ideas=[{"title": "тема 0?"}])
     plan["actions"][1]["platform"] = "vk"
     assert strategy.parse_plan(json.dumps(plan), sources)["actions"][1]["platform"] == "vk"
     plan["actions"][1]["pain"] = plan["actions"][0]["pain"]

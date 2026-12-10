@@ -70,7 +70,9 @@ def video_comments(slug, video_id, token, count):
     owner, ident = video_id.split("_")
     try:
         data = read_vk(slug, "video.getComments", token, owner_id=owner, video_id=ident, count=30, sort="desc")
-        items = [{"text": r.get("text"), "timestamp": datetime.fromtimestamp(r["date"], timezone.utc).isoformat() if r.get("date") else ""}
+        items = [{"text": r.get("text"), "timestamp": datetime.fromtimestamp(r["date"], timezone.utc).isoformat() if r.get("date") else "",
+                  "is_author": str(r.get("from_id")) == owner,
+                  "is_reply": bool(r.get("reply_to_comment") or r.get("reply_to_user"))}
                  for r in data.get("items", []) if r.get("text")]
         return summarize_comments(items, (data.get("count") or 0) > len(items))
     except MetricsUnavailable as exc:

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from .marketer import MetricsUnavailable, age_hours, discover_niche, number, youtube_comments, youtube_videos
+from .marketer import MetricsUnavailable, age_hours, audience_comparable, discover_niche, number, youtube_comments, youtube_videos
 from .publication_config import project_env
 
 # Search both the subject and a distinctive way of telling the story.
@@ -121,7 +121,11 @@ def _favourites(refs, rows, token_for, slug, old, now):
         if row:
             item.update(title=row.get("title"), caption=row.get("caption"), own=True,
                         language=row.get("language"), posted_at=row.get("posted_at"),
-                        views=(row.get("metrics") or {}).get("views"), observed_at=row.get("fetched_at"))
+                        observed_at=row.get("fetched_at"))
+            if audience_comparable(row):
+                item["views"] = (row.get("metrics") or {}).get("views")
+            else:
+                item["warning"] = "Публичный доступ не подтверждён. Сохранены ссылка и заметка."
         else:
             try:
                 if platform == "youtube":
@@ -274,7 +278,7 @@ def collect_market(profile, rows, refs, previous, token_for, *, query="", langua
             lang = item.get("search_language") or language
             token = token_for(item["platform"], lang)
             if item["platform"] == "youtube":
-                sample = youtube_comments(item["video_id"], token, item.get("comments"))
+                sample = youtube_comments(item["video_id"], token, item.get("comments"), channel_id=item.get("channel_id"))
             else:
                 from .marketer_vk import video_comments
                 sample = video_comments(slug, item["video_id"], token, item.get("comments"))

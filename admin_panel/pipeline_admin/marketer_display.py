@@ -4,6 +4,8 @@ import re
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
 
+from app.marketer_strategy import matching_view_control
+
 
 def readable_plan(plan):
     """Translate internal evidence fields in saved and newly generated editorial copy."""
@@ -25,9 +27,8 @@ def readable_plan(plan):
                          for card in plan.get("actions", []) if isinstance(card, dict)]
     for card in result["actions"]:
         if card.get("metric") == "views":
-            card["benchmark"] = next((s["control"] for s in card.get("sources", [])
-                                      if s.get("control") and s.get("platform") == card.get("platform")
-                                      and s.get("language") == card.get("language")), None)
+            card["benchmark"] = matching_view_control(card)
+            card["show_decision_threshold"] = "decision_threshold" in card
     return result
 
 

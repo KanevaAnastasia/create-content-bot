@@ -5,9 +5,10 @@ import json
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
+from math import ceil, floor
 from statistics import median
 
-from .marketer import METRICS, MetricsUnavailable, age_hours, diagnose, format_band, number
+from .marketer import METRICS, MetricsUnavailable, age_hours, audience_comparable, diagnose, format_band, number
 from .marketer_market import reference_url
 
 
@@ -31,13 +32,14 @@ def cohort(row):
 
 def early_controls(rows, snapshots):
     """One reading per other post closest to 48 hours inside the 36–60 hour window."""
+    rows = [r for r in rows if audience_comparable(r)]
     observations = {}
     by_id = {r["id"]: r for r in rows}
     for snapshot in snapshots:
         at = datetime.fromtimestamp(snapshot["timestamp"], timezone.utc)
         for item in snapshot.get("videos", []):
             row = by_id.get(item.get("id"))
-            if not row or item.get("external_post_id") != row.get("external_post_id"):
+            if not row or not audience_comparable(item) or item.get("external_post_id") != row.get("external_post_id"):
                 continue
             age = age_hours(row.get("posted_at"), at)
             views = number((item.get("metrics") or {}).get("views"))
@@ -59,7 +61,7 @@ def early_controls(rows, snapshots):
 
 
 def select_own(rows, as_of=None, limit=30):
-    rows = unique_videos(rows)
+    rows = [r for r in unique_videos(rows) if audience_comparable(r)]
     groups = defaultdict(list)
     for row in rows:
         groups[cohort(row)].append(row)
@@ -111,12 +113,15 @@ def _compact_comment(sample):
     distinct = {}
     for comment in priority + comments:
         raw = str(comment.get("text") or "")
+        addressed = re.match(r"^\s*(?:\[(?:id|club|public)\d+\||@|[A-ZА-ЯЁ][a-zа-яё-]+ [A-ZА-ЯЁ][a-zа-яё-]+,)", raw)
+        if comment.get("is_author") or comment.get("is_reply") or addressed:
+            continue
         text = anonymous_text(raw)[:600]
         if text and text not in distinct:
-            addressed = bool(re.match(r"^\s*(?:\[(?:id|club)\d+\||@|[A-ZА-ЯЁ][a-zа-яё-]+ [A-ZА-ЯЁ][a-zа-яё-]+,)", raw))
-            distinct[text] = {"text": text, "reply_to_viewer": addressed}
+            distinct[text] = {"text": text}
     items = list(distinct.values())[:10]
-    return {"count": sample.get("count"), "more": sample.get("more"), "warning": sample.get("warning"),
+    return {"count": len(distinct) if sample.get("count") is not None else None,
+            "more": sample.get("more"), "warning": sample.get("warning"),
             "items": items}
 
 
@@ -174,7 +179,7 @@ def evidence_set(project, rows, niche, query):
             e["video_study"] = {k: study.get(k) for k in ("opening", "development", "ending", "at", "method")}
     archive = [{"title": r.get("title"), "caption": anonymous_text(r.get("caption"))[:350],
                 "platform": r.get("platform"), "language": r.get("language"), "url": _source_url(r)}
-               for r in unique_videos(rows)]
+               for r in unique_videos(rows) if audience_comparable(r)]
     return {"project": {k: project.get(k) for k in ("title", "description", "series", "modes", "previous_decision", "previous_ideas", "comparison_day")},
             "favorites": refs, "own_videos": own, "niche_candidates": market, "niche_query": query,
             "published_topics": archive,
@@ -196,7 +201,9 @@ STRATEGY_PROMPT = """Ты выпускающий редактор и SMM-рук�
 Это направления поиска, а не утверждения о доказанном спросе. Не называй боль массовой или трендовой без данных.
 Проверь published_topics (весь доступный архив) и previous_ideas (уже предложенные идеи).
 Не предлагай заново старое блюдо или ситуацию с другой репликой, посудой, числом, ингредиентом либо героем.
+Сравни ситуацию зрителя, решающее действие и итог. Совпадение этих трёх элементов означает повтор даже при другом названии.
 Для каждой идеи явно назови новое затруднение, решение и отличие от ближайшей собственной публикации.
+Если есть близкий сохранённый план, назови его и покажи разницу в действии или результате. Проверь так и темы серии.
 Если архив содержит похожую тему, требуется другой полезный результат и другой сценарий применения.
 Пересчёт анализа должен искать новые варианты, а не сохранять прежнюю рекомендацию по инерции.
 Прочти сначала favorites (порядок владелицы), затем свои публикации, затем всю выдачу рынка. Ориентир без данных
@@ -209,6 +216,7 @@ STRATEGY_PROMPT = """Ты выпускающий редактор и SMM-рук�
 Выбирай вопрос для отдельного ролика только если за ним стоит понятная более широкая проблема и новое полезное решение.
 Вопрос про число бульонных кубиков не должен становиться главным выпуском только потому, что он есть в комментариях.
 Цитируй только точный текст из выборки. Любые количества берутся из источника или замера на съёмке.
+Покажи, чем закончилась исходная проблема. При переходе к следующему месяцу, дню или попытке обозначь его в самом сюжете.
 Вопрос «где ингредиент?» сам по себе не устанавливает ошибку в рецепте. Сверь подпись, не приписывай автору ошибку без наблюдения.
 Упоминай предыдущий план как идею, пока нет опубликованного результата. Пропусти пустую подборку в тексте.
 Сильный пример с другой темой может дать форму, но нельзя приписывать ему успех предлагаемой темы.
@@ -236,7 +244,7 @@ views_per_day — среднее с публикации. YouTube behaviour им
 Выбирай только переданные ID. Два самостоятельных выпуска не являются A/B-тестом. Не предлагай вторым днём
 тот же ролик с другим началом. Платформу, язык и метрику выбирай отдельно для каждой идеи по доступным данным.
 Проверку одной переменной можно предложить дополнительно внутри карточки серии, указав две версии одного сценария.
-Комментарий-ответ с обращением к другому зрителю проверь по соседним репликам. Не сочиняй новые URL.
+Не сочиняй новые URL.
 Каждой карточке дай источники при наличии данных. Когда доступны и свои, и внешние источники, используй оба вида
 в плане. Объясни, что именно берёшь из доступной подборки владелицы. При отсутствии наблюдений предложи пилот.
 Используй метрику, доступную на выбранной площадке, также во всех условиях принятия решения.
@@ -245,11 +253,29 @@ views_per_day — среднее с публикации. YouTube behaviour им
 ориентируйся на control_48h, если он есть и выбран показатель просмотров. Это медиана других сопоставимых
 публикаций в возрасте 36–60 часов. Называй её «ориентир на вторые сутки». Любое название поля замени
 понятными русскими словами, в том числе сведения о просмотре кадров и звука. При слабых данных назначь повтор.
+Для просмотров опиши решение при сильном, слабом и пограничном результате. Числовые пороги интерфейс рассчитает сам.
+Для других показателей назови измеримый ориентир только при наличии сопоставимой базы. Иначе предложи первый замер и повтор.
 Начинай с решения. Максимум 600 слов. ДАННЫЕ JSON:
 """
 
 
-def parse_plan(output, sources=None):
+def matching_view_control(card):
+    if card.get("metric") != "views":
+        return None
+    return next((s["control"] for s in card.get("sources", [])
+                 if s.get("control") and s.get("platform") == card.get("platform")
+                 and s.get("language") == card.get("language")), None)
+
+
+def view_decision_threshold(card):
+    control = matching_view_control(card) or {}
+    baseline, peers = number(control.get("median")), number(control.get("n"))
+    if baseline is not None and baseline >= 10 and peers is not None and peers >= 3:
+        return {"high": ceil(baseline * 1.5), "low": floor(baseline * 0.67)}
+    return None
+
+
+def parse_plan(output, sources=None, *, previous_ideas=()):
     try:
         raw = output.strip()
         if raw.startswith("\x60\x60\x60"):
@@ -261,12 +287,16 @@ def parse_plan(output, sources=None):
         if not result["summary"].strip():
             raise ValueError
         result["actions"] = []
+        earlier_titles = {re.sub(r"\W+", " ", str(card.get("title") or "").casefold()).strip()
+                          for card in previous_ideas}
         for index, item in enumerate(plan["actions"]):
             if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip()
                         for k in ("title", "action", "evidence", "check")):
                 raise ValueError
             card = {k: item[k].strip()[:1600] for k in ("title", "action", "evidence", "check")}
             card["priority"] = ("now", "test", "check")[index]
+            if index < 2 and re.sub(r"\W+", " ", card["title"].casefold()).strip() in earlier_titles:
+                raise ValueError
             if sources is not None:
                 for field in ("pain", "novelty"):
                     if not isinstance(item.get(field), str) or not item[field].strip():
@@ -289,6 +319,8 @@ def parse_plan(output, sources=None):
                 if sources and not ids:
                     raise ValueError
                 card["sources"] = [source_card(sources[k]) for k in dict.fromkeys(ids)][:5]
+                if metric == "views":
+                    card["decision_threshold"] = view_decision_threshold(card)
                 def source_name(match):
                     key = match.group()
                     if key not in sources:
@@ -358,7 +390,7 @@ def generate_plan(project, rows, niche, query):
     sources = {e["id"]: e for group in ("favorites", "own_videos", "niche_candidates") for e in data[group]}
     provider = project.get("provider") if isinstance(project, dict) else None
     output = editor_text(STRATEGY_PROMPT + json.dumps(data, ensure_ascii=False), provider)
-    return parse_plan(output, sources)
+    return parse_plan(output, sources, previous_ideas=data["project"].get("previous_ideas") or ())
 
 
 def field_notes(project, rows, market):
@@ -370,8 +402,6 @@ def field_notes(project, rows, market):
     for e in own:
         sample = e["comments_sample"]
         for item in sample["items"]:
-            if item.get("reply_to_viewer"):
-                continue
             text = item["text"]
             if "?" in text or any(w in text.casefold() for w in ("покаж", "снимите", "не понял", "не купишь", "дорого", "please", "how do", "too expensive")):
                 questions.append({"text": text, "source": source_card(e), "count": sample["count"], "more": sample["more"]})

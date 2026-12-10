@@ -20,7 +20,7 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 
 from app.constants import MARKETER_REPORT_STALE_AFTER_SEC
-from app.marketer import METRICS, MetricsUnavailable, collect_metrics, diagnose, marketing_brief, group_videos, youtube_history
+from app.marketer import METRICS, MetricsUnavailable, audience_comparable, collect_metrics, diagnose, marketing_brief, group_videos, youtube_history
 from app.publication_config import project_env
 from app.social_publishers import _youtube_access_token, _vk_access_token as _vk_marketer_token, _tiktok_access_token
 from .models import ContentSeries, GenerationRun, Project, PublicationJob
@@ -195,8 +195,10 @@ def build_strategy(project, task_id, query="", language="ru", refresh_market=Tru
         row["control_48h"] = controls.get(row["id"])
     if report.get("brief") and isinstance(report["brief"], dict):
         profile["previous_decision"] = report["brief"].get("summary", "")
-    profile["previous_ideas"] = [{"title": card.get("title"), "action": card.get("action")}
-                                 for edition in report.get("plan_history", [])[-5:]
+    profile["previous_ideas"] = [{"day": edition.get("day"), **{key: str(card.get(key) or "")[:900]
+                                  for key in ("title", "pain", "action", "novelty")}}
+                                 for edition in report.get("plan_history", [])
+                                 if not edition.get("plan", {}).get("pilot")
                                  for card in edition.get("plan", {}).get("actions", [])]
     revision = report.get("reference_revision", 0)
     market = report.get("market") or {}
@@ -209,7 +211,7 @@ def build_strategy(project, task_id, query="", language="ru", refresh_market=Tru
     studied_market = {**market, "items": recommendations}
     if not update_report(project.id, task_id, market_reviews=screening, market=market):
         return
-    studies = review_sources(studied_market, rows, report.get("video_studies", {}))
+    studies = review_sources(studied_market, [row for row in rows if audience_comparable(row)], report.get("video_studies", {}))
     profile.update(favorites=market["favorites"], studies=studies)
     notes = field_notes(profile, rows, studied_market)
     backup = pilot_plan(profile, notes)
@@ -303,7 +305,9 @@ def run_report(project_id, task_id, action, query="", language="ru"):
                     result.update(collect_metrics(row, token))
                 except MetricsUnavailable as exc:
                     result.update(metrics=dict.fromkeys(METRICS), warnings=[str(exc)])
-                if row["platform"] == "youtube" and action != "refresh":
+                    if row["platform"] == "youtube":
+                        result["privacy_status"] = previous_rows.get(row["id"], {}).get("privacy_status", "unknown")
+                if row["platform"] == "youtube" and action != "refresh" and audience_comparable(result):
                     try:
                         result["behaviour"] = collect_behaviour(row, tokens[("youtube", row["language"])])
                     except Exception:

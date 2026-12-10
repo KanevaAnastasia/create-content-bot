@@ -4,7 +4,7 @@
 {% if brief_stale and not brief_plan.pilot %}<p class="warning">Этот план составлен до последнего изменения источников. Обновите анализ, чтобы учесть свежие данные.</p>{% endif %}
 {% if legacy_plan %}<details><summary>Предыдущие советы · {{ plan_time|date:"d.m.Y" }}</summary>{% endif %}
 {% if brief_plan %}
-{% if plan_time and not brief_plan.pilot %}<small>План от {{ plan_time|date:"d.m.Y H:i" }} МСК{% if report.brief_provider == "openai" %} · редактор OpenAI{% endif %}</small>{% endif %}
+{% if plan_time and not brief_plan.pilot %}<small>План от {{ plan_time|date:"d.m.Y H:i" }} МСК{% if brief_plan.editorial_revision %} · исправлено после ревью{% elif report.brief_provider == "openai" %} · редактор OpenAI{% endif %}</small>{% endif %}
 <p class="plan-summary">{{ brief_plan.summary }}</p>
 {% if review_note %}<p class="source"><b>После проверки ревьюером</b><br>{{ review_note }}</p>{% endif %}
 <div class="mk-grid">{% for card in brief_plan.actions %}<article class="mk-card plan-card plan-{{ card.priority }}">
@@ -12,6 +12,7 @@
 <h3>{{ card.title }}</h3>{% if card.pain %}<p><b>Проблема зрителя</b><br>{{ card.pain }}</p>{% endif %}<p>{{ card.action }}</p>{% if card.novelty %}<p><b>Что нового</b><br>{{ card.novelty }}</p>{% endif %}<h4>Почему стоит проверить</h4><p>{{ card.evidence }}</p>
 <h4>Как принять решение</h4>{% if card.measure %}<p><b>Первый замер через 48 часов</b> · {{ card.measure }}. {% if card.metric == "watch_percentage" %}Если Analytics ещё обрабатывает данные, отложите вывод до появления показателя.{% endif %}</p>{% endif %}<p>{{ card.check }}</p>
 {% if card.benchmark %}<p><b>Ориентир на вторые сутки</b> · {{ card.benchmark.median|floatformat:"-1g" }} просмотров, медиана {{ card.benchmark.n }} сопоставимых публикаций в возрасте 36–60 часов.</p>{% endif %}
+{% if card.show_decision_threshold %}{% if card.decision_threshold %}<p><b>Границы решения</b>. Сильный результат от {{ card.decision_threshold.high|floatformat:"0g" }} просмотров, слабый до {{ card.decision_threshold.low|floatformat:"0g" }} включительно. Между границами повторите проверку.</p>{% else %}<p>Для числового порога нужны хотя бы три сопоставимых ролика с медианой от 10 просмотров. Замерьте результат и повторите проверку.</p>{% endif %}{% endif %}
 {% if card.sources %}<details><summary>Ролики и цифры · {{ card.sources|length }}</summary>{% for source in card.sources %}{% include "admin/pipeline_admin/marketer_source.html" %}{% endfor %}</details>{% endif %}</article>{% endfor %}</div>
 {% if brief_plan.limitations %}<p class="muted">{{ brief_plan.limitations }}</p>{% endif %}
 {% elif brief_html %}{{ brief_html }}{% else %}<p>Запустите анализ проекта. Он подберёт примеры и предложит два выпуска и эксперимент для серии.</p>{% endif %}

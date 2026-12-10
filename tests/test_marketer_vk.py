@@ -19,6 +19,18 @@ def test_vk_wrong_project_is_rejected_before_request(monkeypatch):
         vk.video_metrics({"project_slug": "test", "external_post_id": "-999_45"}, "token")
 
 
+def test_vk_comment_sample_preserves_reply_author_without_sending_their_id(monkeypatch):
+    monkeypatch.setattr(vk, "read_vk", lambda *a, **kw: {"items": [
+        {"text": "Сколько кубиков?", "from_id": 9},
+        {"text": "Примерно два", "from_id": -123, "reply_to_comment": 17},
+    ]})
+    comments = vk.video_comments("test", "-123_45", "token", 2)
+    assert comments["items"][1] == {
+        "text": "Примерно два", "timestamp": "", "is_author": True, "is_reply": True,
+    }
+    assert comments["groups"][0]["examples"] == [comments["items"][0]]
+
+
 def test_vk_followers_identity_and_zero(monkeypatch):
     monkeypatch.setattr(vk, "project_env", lambda *a: "123")
     monkeypatch.setattr(vk, "read_vk", lambda *a, **kw: {"groups": [{"id": 123, "members_count": 0}]})

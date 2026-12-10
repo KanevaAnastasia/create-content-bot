@@ -72,6 +72,19 @@ def test_youtube_channel_mismatch(monkeypatch):
         m.collect_metrics({"project_slug": "discipline", "platform": "youtube", "language": "ru", "external_post_id": "abc"}, "s")
 
 
+def test_youtube_collects_visibility_without_sampling_comments_on_closed_videos(monkeypatch):
+    monkeypatch.setattr(m, "project_env", lambda *a: "channel")
+    monkeypatch.setattr(m, "youtube_comments", lambda *a, **k: pytest.fail("Closed video comments are not evidence"))
+    def get(_url, _token, params):
+        assert "status" in params["part"].split(",")
+        return {"items": [{"snippet": {"channelId": "channel"}, "status": {"privacyStatus": "private"},
+                           "statistics": {"viewCount": "0", "commentCount": "5"}}]}
+    monkeypatch.setattr(m, "api_get", get)
+    result = m.collect_metrics({"platform": "youtube", "project_slug": "test", "language": "ru", "external_post_id": "abc"}, "s")
+    assert result["privacy_status"] == "private" and result["metrics"]["views"] == 0
+    assert not m.audience_comparable(result)
+
+
 @pytest.fixture
 def page(tmp_path, monkeypatch):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "admin_panel"))
@@ -286,9 +299,15 @@ def test_quick_refresh_preserves_behaviour_and_full_analysis_updates_it(page, mo
         return {"subscribers_gained": 1}
     monkeypatch.setattr(page, "collect_behaviour", behaviour)
     seen = []
-    page.update_report(pid, task, brief={"summary": "old"}, rows=[{"id": "new", "behaviour": {"subscribers_gained": 3, "period": "previous period"}}])
+    history = [{"day": f"2026-11-{day:02d}", "plan": {"actions": [
+        {"title": f"Тема {day}", "pain": "Затруднение", "action": "Решение", "novelty": "Результат"},
+    ]}} for day in range(1, 8)]
+    page.update_report(pid, task, brief={"summary": "old"}, plan_history=history,
+                       rows=[{"id": "new", "behaviour": {"subscribers_gained": 3, "period": "previous period"}}])
     def brief(title, rows, niche, query):
         assert niche == [hit]
+        assert title["previous_ideas"][0] == {"day": "2026-11-01", "title": "Тема 1", "pain": "Затруднение",
+                                                "action": "Решение", "novelty": "Результат"}
         seen.append(rows)
         if fail_ai:
             raise RuntimeError("AI unavailable")

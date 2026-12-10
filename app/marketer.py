@@ -195,7 +195,7 @@ def collect_metrics(job, token):
         raise MetricsUnavailable("Нет корректного ID публикации.")
     if job["platform"] == "youtube":
         data = api_get("https://www.googleapis.com/youtube/v3/videos", token,
-                       {"part": "statistics,snippet,contentDetails", "id": post_id}).get("items", [])
+                       {"part": "statistics,snippet,contentDetails,status", "id": post_id}).get("items", [])
         if not data:
             raise MetricsUnavailable("Видео недоступно или удалено.")
         item = data[0]
@@ -207,8 +207,10 @@ def collect_metrics(job, token):
             values[key] = number(stats.get(remote))
         extra["duration_seconds"] = duration_seconds(item.get("contentDetails", {}).get("duration"))
         extra["channel_id"] = item.get("snippet", {}).get("channelId")
+        extra["privacy_status"] = item.get("status", {}).get("privacyStatus") or "unknown"
         extra["caption"] = str(item.get("snippet", {}).get("description") or "")[:700]
-        comments_sample = youtube_comments(post_id, token, values["comments"])
+        if audience_comparable(extra):
+            comments_sample = youtube_comments(post_id, token, values["comments"], channel_id=extra["channel_id"])
     elif job["platform"] == "instagram":
         base = f"https://graph.facebook.com/{shared_env('META_GRAPH_API_VERSION', 'v27.0')}"
         basic = api_get(f"{base}/{post_id}", token, {"fields": "id,like_count,comments_count"})
@@ -272,10 +274,16 @@ def format_band(row):
     return ("long" if duration > 180 else "short") if duration else "unknown"
 
 
+def audience_comparable(row):
+    # Older snapshots lack the field. Use the current row's status as well when matching them.
+    return row.get("privacy_status", "public") == "public"
+
+
 def diagnose(rows, now=None):
     """Transparent hypotheses, not causal claims from view counts."""
     now = now or datetime.now(timezone.utc)
     result = []
+    public_rows = [row for row in rows if audience_comparable(row)]
     for source in rows:
         row = dict(source)
         metrics = row.get("metrics") or {}
@@ -283,7 +291,11 @@ def diagnose(rows, now=None):
         age = age_hours(row.get("posted_at"), now)
         band = age_band(age)
         row.update(age_band=band or "возраст неизвестен", advice=[], baseline=None, relative=None)
-        cohort = [number((r.get("metrics") or {}).get("views")) for r in rows
+        if not audience_comparable(row):
+            row.update(cohort_count=0, advice=["Публичный доступ не подтверждён. Просмотры исключены из сравнения с публичными роликами."])
+            result.append(row)
+            continue
+        cohort = [number((r.get("metrics") or {}).get("views")) for r in public_rows
                   if r.get("id") != row.get("id") and r.get("project_id") == row.get("project_id")
                   and (r.get("platform"), r.get("language"), r.get("account_key")) ==
                   (row.get("platform"), row.get("language"), row.get("account_key"))
@@ -334,7 +346,7 @@ def duration_seconds(value):
         return sum(float(v or 0) * factor for v, factor in zip(match.groups(), (3600, 60, 1)))
 
 
-def youtube_comments(video_id, token, count=None):
+def youtube_comments(video_id, token, count=None, *, channel_id=None):
     from .marketer_comments import summarize_comments
     if count == 0:
         return summarize_comments([])
@@ -344,7 +356,8 @@ def youtube_comments(video_id, token, count=None):
         })
         comments = [thread.get("snippet", {}).get("topLevelComment", {}).get("snippet", {})
                     for thread in data.get("items", [])]
-        return summarize_comments([{"text": c.get("textDisplay"), "timestamp": c.get("publishedAt")}
+        return summarize_comments([{"text": c.get("textDisplay"), "timestamp": c.get("publishedAt"),
+                                    "is_author": bool(channel_id and (c.get("authorChannelId") or {}).get("value") == channel_id)}
                                    for c in comments if c.get("textDisplay")], bool(data.get("nextPageToken")))
     except MetricsUnavailable as exc:
         return {"warning": str(exc)}

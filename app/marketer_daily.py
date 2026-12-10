@@ -48,6 +48,7 @@ def snapshot_history(history, accounts, rows, timestamp):
              "accounts": deepcopy(accounts),
              "videos": [{"id": r["id"], "platform": r["platform"], "language": r["language"],
                          "external_post_id": r.get("external_post_id"),
+                         **{key: r[key] for key in ("privacy_status",) if key in r},
                          "metrics": deepcopy(r.get("metrics", {}))} for r in rows]}
     return sorted([p for p in history if p["day"] != day] + [point], key=lambda p: p["day"])
 
