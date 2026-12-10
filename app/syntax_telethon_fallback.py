@@ -1198,6 +1198,10 @@ def _upload_syntax_kling_start_frame_sync(page: Any, start_image: bytes, *, time
 _KEYFRAME_FILES_SELECTOR = 'input[type="file"][x-ref="fileInput"][multiple]'
 
 
+class SyntaxKlingFrameUploadTimeout(TimeoutError):
+    """The form could not confirm a frame before any generation was submitted."""
+
+
 def _wait_for_syntax_keyframes_count_sync(
     page: Any, expected: int | None, *, timeout: int, capacity: int | None = 2,
 ) -> int:
@@ -1282,7 +1286,10 @@ def _upload_syntax_kling_frames_sync(page: Any, frames: list[tuple[str, bytes]],
                 else:
                     logger.warning("syntax.kling.keyframe_upload_retry role=%s confirmed=%s", role, observed)
                     field.set_input_files(file, timeout=30_000)
-                _wait_for_syntax_keyframes_count_sync(page, expected, timeout=120_000, capacity=capacity)
+                try:
+                    _wait_for_syntax_keyframes_count_sync(page, expected, timeout=120_000, capacity=capacity)
+                except TimeoutError as exc:
+                    raise SyntaxKlingFrameUploadTimeout(f"Kling {role} frame upload timed out: {exc}") from exc
             elif observed != expected:
                 raise
         logger.info("syntax.kling.keyframe_upload_confirmed role=%s count=%s", role, expected)
@@ -1373,6 +1380,8 @@ def _fill_syntax_kling_webapp_sync(
                     else:
                         _upload_syntax_kling_start_frame_sync(page, start_image)
                     _fill_and_commit_syntax_kling_prompt_sync(page, strip_legacy_kling_audio_request(prompt))
+                except SyntaxKlingFrameUploadTimeout:
+                    raise
                 except Exception as exc:
                     controls = _syntax_visible_controls_snapshot_sync(page)
                     suffix = f" Visible controls: {controls}" if controls else ""
@@ -1410,13 +1419,11 @@ def _fill_syntax_kling_webapp_sync(
             except Exception as exc:
                 last_error = exc
                 disconnected = "ERR_SOCKET_NOT_CONNECTED" in str(exc)
-                # A missing Playwright browser executable is another expected
-                # reason to use the installed Chrome. Once a browser was
-                # actually opened, only retry its disconnected DevTools-socket
-                # failure; configuration errors must surface unchanged.
+                # A stalled upload precedes Generate. The fresh form clears its
+                # slots and verifies the entire frame sequence before submission.
                 can_fallback_to_system_chrome = (
                     browser_name == "playwright-chromium"
-                    and (browser is None or disconnected)
+                    and (browser is None or disconnected or isinstance(exc, SyntaxKlingFrameUploadTimeout))
                 )
                 if not can_fallback_to_system_chrome:
                     raise

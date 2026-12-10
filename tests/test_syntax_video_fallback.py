@@ -1120,12 +1120,12 @@ def test_set_syntax_aspect_ratio_reports_visible_controls(monkeypatch):
         raise AssertionError("RuntimeError was not raised")
 
 
-@pytest.mark.parametrize("mode", ["legacy", "Image to video", "Keyframes", "mode reset"])
+@pytest.mark.parametrize("mode", ["legacy", "Image to video", "Keyframes", "stalled upload", "mode reset"])
 def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch, mode):
     import app.syntax_telethon_fallback as telethon_fallback
 
     calls: list[tuple[str, str]] = []
-    keyframes = mode == "Keyframes"
+    keyframes = mode in {"Keyframes", "stalled upload"}
 
     class _Fillable:
         value = "stale prompt"
@@ -1214,10 +1214,13 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
     monkeypatch.setattr(telethon_fallback, "_wait_for_syntax_kling_keyframes_sync", lambda *_args: calls.append(("verify", "frames")))
     monkeypatch.setattr(telethon_fallback, "_upload_syntax_kling_frames_sync", lambda *_args, **_kwargs: calls.append(("upload", "modern")))
     monkeypatch.setattr(telethon_fallback, "_wait_for_syntax_keyframes_count_sync", lambda _page, count, **_: calls.append(("verify", str(count))))
-    monkeypatch.setattr(
-        telethon_fallback, "_upload_syntax_kling_keyframes_sync",
-        lambda _page, start, end: calls.append(("pair", f"{len(start)}, {len(end)}")),
-    )
+    def upload_pair(_page, start, end):
+        if mode == "stalled upload" and ("upload", "stalled") not in calls:
+            calls.append(("upload", "stalled"))
+            raise telethon_fallback.SyntaxKlingFrameUploadTimeout("start frame upload stalled at 0/2")
+        calls.append(("pair", f"{len(start)}, {len(end)}"))
+
+    monkeypatch.setattr(telethon_fallback, "_upload_syntax_kling_keyframes_sync", upload_pair)
     def generate(_page, *, verify_before_click):
         assert calls[-1] == ("audio", "off")
         verify_before_click()
@@ -1251,6 +1254,10 @@ def test_fill_syntax_kling_webapp_selects_the_mode_before_submitting(monkeypatch
         return
     telethon_fallback._fill_syntax_kling_webapp_sync(**fill_args)
 
+    if mode == "stalled upload":
+        assert calls.count(("goto", fill_args["url"])) == 2
+        assert calls.count(("generate", "")) == 1
+        calls = calls[calls.index(("close", "")) + 1:]
     if keyframes:
         expected = [("Модель", "Kling 3.0"), ("Режим", "Keyframes"), ("verify", "Keyframes"), ("pair", "13, 12")]
         assert calls[calls.index(expected[0]):][:len(expected)] == expected
@@ -2450,18 +2457,23 @@ def test_keyframes_only_retry_a_frame_missing_after_upload_timeout(monkeypatch, 
     assert [call.args[0]["name"] for call in field.set_input_files.call_args_list] == expected_uploads
 
 
-def test_kling_keeps_waiting_for_an_active_upload_without_resending(monkeypatch):
+@pytest.mark.parametrize("stalled", [False, True])
+def test_kling_keeps_waiting_for_an_active_upload_without_resending(monkeypatch, stalled):
     from unittest.mock import MagicMock
     from app import syntax_telethon_fallback as adapter
 
     page = MagicMock()
     field = page.locator.return_value
     field.is_disabled.return_value = True
-    count = MagicMock(side_effect=[0, TimeoutError(), 0, 1, 2])
+    count = MagicMock(side_effect=[0, TimeoutError(), 0, TimeoutError() if stalled else 1, 2])
     monkeypatch.setattr(adapter, "_wait_for_syntax_keyframes_count_sync", count)
-    adapter._upload_syntax_kling_keyframes_sync(page, b"start", b"end")
-
-    assert [call.args[0]["buffer"] for call in field.set_input_files.call_args_list] == [b"start", b"end"]
+    if stalled:
+        with pytest.raises(adapter.SyntaxKlingFrameUploadTimeout, match="start frame upload"):
+            adapter._upload_syntax_kling_keyframes_sync(page, b"start", b"end")
+    else:
+        adapter._upload_syntax_kling_keyframes_sync(page, b"start", b"end")
+    expected = [b"start"] if stalled else [b"start", b"end"]
+    assert [call.args[0]["buffer"] for call in field.set_input_files.call_args_list] == expected
     assert count.call_args_list[3].kwargs["timeout"] > 30_000
 
 
