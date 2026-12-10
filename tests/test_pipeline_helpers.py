@@ -311,6 +311,23 @@ def test_append_veo3_video_framing_constraints_skips_non_veo_model():
     assert "veo3_framing" not in out.lower()
 
 
+def test_veo_framing_respects_fixed_camera_even_in_saved_prompts():
+    scene = {"model": "veo3_fast"}
+    prompt = "Locked camera on the hands and bowl."
+    legacy = (
+        "veo3_framing: close-up shot only, meaning tight food-first waist-up composition; "
+        "accurate lip sync with the spoken Russian speech; camera angle and framing evolve during the clip "
+        "(subtle reframing, angle shifts, or gentle camera movement) "
+        "— avoid one locked static tripod angle for the entire take."
+    )
+    for seed in (prompt, f"{prompt} {legacy}"):
+        result = append_veo3_video_framing_constraints(seed, scene)
+        assert result.startswith(prompt)
+        assert "close-up shot only" in result
+        assert "evolve during the clip" not in result
+        assert append_veo3_video_framing_constraints(result, scene) == result
+
+
 def test_append_veo3_video_framing_constraints_replaces_old_medium_framing():
     scene = {"model": "veo3_fast"}
     old = "camera moves. veo3_framing: close-up to medium-close shot; camera evolves. CHARACTERS SPEAKS: привет"

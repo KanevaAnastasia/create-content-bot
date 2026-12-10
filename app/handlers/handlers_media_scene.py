@@ -38,6 +38,8 @@ from ..vertex_images import generate_image_vertex, generate_image_vertex_result,
 from ..visual_props import append_visual_prop_descriptions
 from ..grandma_scene_contract import append_episode_prop_locks
 from ..generation_modes import is_story_generation, uses_project_cast_for_reference
+from ..image_atmosphere import SOVIET_IMAGE_ATMOSPHERE
+from ..grandma_kitchen import KITCHEN_LAYOUT_RULES
 
 logger = logging.getLogger("bot")
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -573,11 +575,11 @@ def _wants_restart_end_frame(text: str) -> bool:
     }
 
 
-def _end_frame_approval_text(scene: dict, scene_index: int, total: int) -> str:
-    raw = _raw_end_frame_text(scene)
+def _end_frame_approval_text(scene: dict, scene_index: int, total: int, *, request=None) -> str:
+    raw = request.prompt if request is not None else _raw_end_frame_text(scene)
     if not raw or raw.lower() == "пусто":
         raw = "—"
-    else:
+    elif request is None:
         raw = stage_end_frame_prompt(scene, raw)
         raw = apply_scene_visual_text_policy(raw, scene, "end")
     shot = scene.get("shot_type", "medium")
@@ -587,7 +589,8 @@ def _end_frame_approval_text(scene: dict, scene_index: int, total: int) -> str:
         f"Сцена {scene_index}/{total} — конечный кадр (дельта к старту; старт уже сгенерирован как референс).\n"
         f"Ракурс: {shot}\n"
         f"Опоры консистентности: {anchors_text}\n\n"
-        "Текст дельты для конечного изображения:\n"
+        + (f"Референсов в запросе: {len(request.references)}.\n\n" if request is not None else "")
+        + "Промпт конечного кадра:\n"
         f"{raw}\n\n"
         "Варианты:\n"
         '• «ОК» — сгенерировать конечный кадр.\n'
@@ -660,11 +663,21 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
     if sub == SCENE_MEDIA_SUBSTEP_START:
         from ..scene_media_candidates import continuation_source_for_scene
         from ..discipline_modes import FLOW, MODE_KEY
+        from .handlers_state_media import _build_scene_start_request
+
         has_added_cast = bool(scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY))
         can_continue = not has_added_cast and continuation_source_for_scene(session, scenes, idx) is not None
+        try:
+            request = await _build_scene_start_request(session, scene, idx)
+        except (RuntimeError, ValueError, OSError) as exc:
+            await _reply_text_with_optional_markup(
+                update, f"Ошибка подготовки стартового кадра: {exc}",
+                reply_markup=scene_image_approval_markup(session=session),
+            )
+            return
         step_text = _image_approval_text(
             scene, idx + 1, total, include_continue_previous=can_continue,
-            project_slug=session.get("selected_project_key"),
+            project_slug=session.get("selected_project_key"), request=request,
         )
         if idx > 0 and scene.get(MODE_KEY) == FLOW and not has_added_cast:
             step_text = "Плавная 2D-история. «ОК» возьмёт последний кадр утверждённого предыдущего клипа.\n\n" + step_text
@@ -679,9 +692,19 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
         )
         return
     if sub == SCENE_MEDIA_SUBSTEP_END:
+        from .handlers_state_media import _build_scene_end_request
+
+        try:
+            request = _build_scene_end_request(session, scene)
+        except (RuntimeError, ValueError, OSError) as exc:
+            await _reply_text_with_optional_markup(
+                update, f"Ошибка подготовки конечного кадра: {exc}",
+                reply_markup=scene_end_approval_markup(session=session),
+            )
+            return
         await _send_scene_generation_approval(
             update,
-            _end_frame_approval_text(scene, idx + 1, total),
+            _end_frame_approval_text(scene, idx + 1, total, request=request),
             brief,
             reply_markup=scene_end_approval_markup(session=session),
         )
@@ -1035,9 +1058,10 @@ def _append_scene_identity_to_image_prompt(
         if not story_style_uses_character_references_only(scene["story_visual_style_key"]):
             selected_style = story_visual_style_config(scene["story_visual_style_key"])
             text = re.sub(re.escape(PIXAR_REFERENCE_STYLE_PHRASE), "", text, flags=re.IGNORECASE).strip()
-            text += ("\nOnly the user-selected visual style applies to every character, prop and background: "
-                     + selected_style["prompt"]
-                     + " Do not blend in the project's default style. Identity photos supply likeness only, not rendering style.")
+            if selected_style["prompt"] not in text:
+                text += ("\nOnly the user-selected visual style applies to every character, prop and background: "
+                         + selected_style["prompt"])
+            text += " Do not blend in the project's default style. Identity photos supply likeness only, not rendering style."
     if silence_scene:
         allow_grandma_face_crop_rule = False
         text = re.sub(
@@ -1194,8 +1218,34 @@ def _append_scene_identity_to_image_prompt(
     # Story scenes (including Discipline) carry their own setting and props;
     # injecting the kitchen table/window locks would pull every scene back
     # into the same room and can contradict outdoor or public locations.
-    prompt = append_episode_prop_locks(append_visual_prop_descriptions(combined), scene) if grandma_defaults else combined
-    return apply_scene_visual_text_policy(prompt, scene, visual_stage)
+    if grandma_defaults:
+        # A layout note mentions furniture outside the shot. Use the authored
+        # scene, not the layout, to decide which prop defaults belong in frame.
+        visible_props = text.replace(SOVIET_IMAGE_ATMOSPHERE, "").replace(KITCHEN_LAYOUT_RULES, "")
+        combined = append_episode_prop_locks(combined, scene)
+        combined = append_visual_prop_descriptions(combined, match_prompt=visible_props)
+    return apply_scene_visual_text_policy(combined, scene, visual_stage)
+
+
+def compact_generated_frame_prompt(prompt: str) -> str:
+    """Keep the first occurrence of exact repeated instructions outside literal copy."""
+    seen: set[str] = set()
+    lines = []
+    for line in prompt.splitlines():
+        if re.search(r'["«»“”]', line):
+            lines.append(line)
+            continue
+        sentences = re.split(r"(?<=[.!?])\s+(?=[A-ZА-ЯЁ])", line)
+        retained = []
+        for sentence in sentences:
+            key = " ".join(sentence.casefold().split()).rstrip(".")
+            if len(key) >= 35 and key in seen:
+                continue
+            seen.add(key)
+            retained.append(sentence)
+        if retained:
+            lines.append(" ".join(retained))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 _IMAGE_PROMPT_REFERENCE_KEYS = ("start_frame_prompt", "start_frame_prompt_ru", "end_frame_prompt", "end_frame_prompt_ru", "video_prompt")
@@ -1467,15 +1517,17 @@ def _user_reference_images_count(scene: dict, target: str) -> int:
     return len([item for item in items if str(item or "").strip()]) if isinstance(items, list) else 0
 
 
-def _loaded_reference_paths(scene: dict, *, include_location: bool = False) -> list[str]:
+def _loaded_reference_paths(
+    scene: dict, *, include_location: bool = False, prompt_keys: tuple[str, ...] | None = None,
+) -> list[str]:
     """
     Возвращает список путей референсов, которые реально удалось прочитать с диска.
     Порядок совпадает с отправкой в модель.
     """
-    refs = _resolve_scene_references(scene)
+    refs = _resolve_scene_references(scene, prompt_keys=prompt_keys)
     if not refs:
         return []
-    keys_order = _reference_keys_for_scene(scene, refs, include_location=include_location)
+    keys_order = _reference_keys_for_scene(scene, refs, include_location=include_location, prompt_keys=prompt_keys)
     out: list[str] = []
     seen_paths: set[str] = set()
     for key in keys_order:
@@ -1498,16 +1550,18 @@ def _loaded_reference_paths(scene: dict, *, include_location: bool = False) -> l
     return out
 
 
-def _planned_reference_summary(scene: dict, *, include_location: bool = False) -> tuple[str, str, list[str]]:
+def _planned_reference_summary(
+    scene: dict, *, include_location: bool = False, prompt_keys: tuple[str, ...] | None = None,
+) -> tuple[str, str, list[str]]:
     """
     Возвращает планируемые референсы перед генерацией:
     - персонажи, которые будут отправлены;
     - пути всех файлов, которые будут отправлены (в порядке отправки).
     """
-    refs = _resolve_scene_references(scene)
+    refs = _resolve_scene_references(scene, prompt_keys=prompt_keys)
     if not refs:
         return "—", "—", []
-    keys_order = _reference_keys_for_scene(scene, refs, include_location=include_location)
+    keys_order = _reference_keys_for_scene(scene, refs, include_location=include_location, prompt_keys=prompt_keys)
     sent_chars: list[str] = []
     sent_paths: list[str] = []
     seen_paths: set[str] = set()
@@ -1520,7 +1574,7 @@ def _planned_reference_summary(scene: dict, *, include_location: bool = False) -
             continue
         seen_paths.add(candidate)
         sent_paths.append(candidate)
-        if key not in sent_chars:
+        if key not in sent_chars and not key.startswith("__story_style_") and key not in (scene.get("story_prop_ids") or []):
             sent_chars.append(key)
     chars_text = format_character_short_descriptions(sent_chars) if sent_chars else "—"
     return chars_text, "—", sent_paths
@@ -1569,24 +1623,35 @@ def _image_approval_text(
     *,
     include_continue_previous: bool = False,
     project_slug: str | None = None,
+    request=None,
 ) -> str:
     shot = scene.get("shot_type", "medium")
     anchors = scene.get("continuity_anchors") or []
     anchors_text = ", ".join(str(x) for x in anchors if str(x).strip()) or "—"
     base_prompt = _image_scene_prompt(scene)
-    ref_files = _load_scene_reference_images(scene, include_location=False)
-    raw_mode = bool(scene.get("start_frame_prompt_raw_mode"))
-    if raw_mode:
-        prompt = str(base_prompt or "").strip()
+    prompt = base_prompt
+    if request is not None:
+        ref_files = request.references
+        raw_mode = request.raw
+        prompt_with_cast = append_selected_start_characters(base_prompt, request.scene)
+        preview_prompt = request.prompt
+        reference_scene = request.scene
+        reference_prompt_keys = ("start_frame_prompt", "start_frame_prompt_ru")
     else:
-        prompt = _scene_frame_style_prompt(base_prompt, scene, bool(ref_files), project_slug=project_slug)
-        prompt = _append_scene_identity_to_image_prompt(prompt, scene, include_location=False)
-        prompt = stage_start_frame_prompt(scene, prompt)
-    prompt_with_cast = append_selected_start_characters(prompt, scene)
-    preview_prompt = apply_scene_visual_text_policy(prompt_with_cast, scene, "start")
+        # Direct callers without a session can show a scene-only preview.
+        ref_files = _load_scene_reference_images(scene, include_location=False)
+        raw_mode = bool(scene.get("start_frame_prompt_raw_mode"))
+        if not raw_mode:
+            prompt = _scene_frame_style_prompt(prompt, scene, bool(ref_files), project_slug=project_slug)
+            prompt = _append_scene_identity_to_image_prompt(prompt, scene, include_location=False)
+            prompt = stage_start_frame_prompt(scene, prompt)
+        prompt_with_cast = append_selected_start_characters(prompt, scene)
+        preview_prompt = apply_scene_visual_text_policy(prompt_with_cast, scene, "start")
+        reference_scene = scene
+        reference_prompt_keys = None
     raw_note = ""
     if raw_mode and preview_prompt != prompt_with_cast:
-        raw_note = "Точное написание надписи закреплено в промпте ниже.\n\n"
+        raw_note = "Ваш ручной промпт и уточнения к кадру включены в запрос ниже.\n\n"
     elif raw_mode:
         raw_note = (
             "К вашему промпту добавлено указание о выбранных персонажах. Референсы приложены файлами.\n\n"
@@ -1602,8 +1667,12 @@ def _image_approval_text(
             f"добавленные изображения: {_user_reference_images_count(scene, 'start')} файл(ов)."
         )
     )
-    planned_chars, _planned_location, planned_paths = _planned_reference_summary(scene, include_location=False)
-    loaded_paths = _loaded_reference_paths(scene, include_location=False)
+    if request is not None:
+        ref_note = f"В запросе {len(ref_files)} изображений-референсов."
+    planned_chars, _planned_location, planned_paths = _planned_reference_summary(
+        reference_scene, include_location=False, prompt_keys=reference_prompt_keys,
+    )
+    loaded_paths = _loaded_reference_paths(reference_scene, include_location=False, prompt_keys=reference_prompt_keys)
     paths_block = (
         "\n".join(f"  - {p}" for p in planned_paths)
         if planned_paths

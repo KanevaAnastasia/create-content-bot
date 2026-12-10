@@ -18,6 +18,7 @@ from ..camera_direction import (
     strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
 )
 from .camera_move_picker import camera_menu_action, camera_menu_markup, show_camera_menu
+from .handlers_media_scene import compact_generated_frame_prompt
 from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, SILENT_KEY, end_title_scene, prepare_end_caption_audio,
@@ -130,7 +131,6 @@ from .handlers_state_deps import (
     _call_with_503_retries,
     _decode_b64,
     _encode_b64,
-    _end_frame_delta_instruction,
     _extract_format_or_feedback,
     _extract_prompt_override,
     enforce_video_prompt_voice_requirements,
@@ -7003,31 +7003,33 @@ async def _approve_planned_scene_start(
     return await _scene_media_start_ok(update, session=session, scene=scene, idx=idx, **context_args)
 
 
-async def _scene_media_start_ok(
-    update: Update,
-    *,
-    context: ContextTypes.DEFAULT_TYPE | None = None,
-    chat_id: int | None = None,
-    session: dict,
-    scene: dict,
-    idx: int,
-) -> bool:
-    # A normal generation is always prompt-driven.  The current image may be
-    # sent back to the model only by the explicit «ИЗМЕНИТЬ» image-edit flow.
-    scene.pop(SCENE_IMAGE_REGEN_REFERENCE_KEY, None)
-    auto_approve = _is_scene_media_auto_approve_enabled(session) or _is_scheduled_unattended_ai_mode(session)
-    try:
-        base_prompt = _image_scene_prompt(scene)
-    except Exception as e:
-        await _safe_reply_text(update.message, f"Ошибка подготовки промпта: {e}")
-        return True
-    opening_scene = scene
+@dataclass(frozen=True)
+class SceneFrameRequest:
+    prompt: str
+    references: list[bytes]
+    reference_counts: dict[str, int]
+    scene: dict
+    raw: bool
+
+
+def _scene_with_frame_context(session: dict, scene: dict) -> dict:
+    fallback = {
+        "project_slug": session.get("selected_project_key"),
+        "generation_mode": session.get("generation_mode"),
+    }
+    missing = {key: value for key, value in fallback.items() if value and not scene.get(key)}
+    return {**scene, **missing} if missing else scene
+
+
+async def _build_scene_start_request(session: dict, scene: dict, idx: int) -> SceneFrameRequest:
+    opening_scene = _scene_with_frame_context(session, scene)
+    base_prompt = _image_scene_prompt(opening_scene)
     start_cast = kling_start_frame_cast(scene)
     if syntax_provider_for_scene_generation(scene, session) == SYNTAX_PROVIDER_KLING and start_cast is not None:
         arriving = set(scene["characters"]) - set(start_cast)
         if arriving:
             opening_scene = {
-                **scene,
+                **opening_scene,
                 "characters": start_cast,
                 "story_required_reference_ids": [
                     key for key in scene.get("story_required_reference_ids") or [] if key not in arriving
@@ -7063,7 +7065,7 @@ async def _scene_media_start_ok(
         prompt = str(base_prompt or "").strip()
     else:
         styled_base_prompt = _scene_frame_style_prompt(
-            base_prompt, scene, bool(scene_refs), project_slug=session.get("selected_project_key"),
+            base_prompt, opening_scene, bool(scene_refs), project_slug=opening_scene.get("project_slug"),
         )
         prompt = _append_scene_identity_to_image_prompt(
             styled_base_prompt,
@@ -7079,12 +7081,42 @@ async def _scene_media_start_ok(
             "состав кадра и любые новые детали бери из описания текущего старта."
         )
     if not raw_mode:
-        prompt = stage_start_frame_prompt(scene, f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
+        prompt = stage_start_frame_prompt(opening_scene, f"{prompt}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
     prompt = append_selected_start_characters(prompt, opening_scene)
-    prompt = append_dish_visual_brief_to_prompt(
-        prompt, _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True),
+    if not (is_advertising_generation(session) or is_advertising_generation(opening_scene)):
+        prompt = append_dish_visual_brief_to_prompt(
+            prompt, _dish_visual_brief_for_scene(session, scene, idx, for_image_prompt=True),
+        )
+    if not raw_mode:
+        prompt = compact_generated_frame_prompt(prompt)
+    prompt = apply_scene_visual_text_policy(prompt, opening_scene, "start")
+    return SceneFrameRequest(
+        prompt, scene_refs,
+        {"scene": len(scene_reference_images), "user": len(user_reference_images),
+         "advertising_product": len(advertising_reference_images), "match": int(bool(match_reference))},
+        opening_scene, raw_mode,
     )
-    prompt = apply_scene_visual_text_policy(prompt, scene, "start")
+
+
+async def _scene_media_start_ok(
+    update: Update,
+    *,
+    context: ContextTypes.DEFAULT_TYPE | None = None,
+    chat_id: int | None = None,
+    session: dict,
+    scene: dict,
+    idx: int,
+) -> bool:
+    # A normal generation is always prompt-driven. The previous image is sent
+    # back only by the explicit image-edit flow.
+    scene.pop(SCENE_IMAGE_REGEN_REFERENCE_KEY, None)
+    auto_approve = _is_scene_media_auto_approve_enabled(session) or _is_scheduled_unattended_ai_mode(session)
+    try:
+        request = await _build_scene_start_request(session, scene, idx)
+    except (RuntimeError, ValueError, OSError) as exc:
+        await _safe_reply_text(update.message, f"Ошибка подготовки промпта: {exc}")
+        return True
+    prompt, scene_refs = request.prompt, request.references
     scene["start_frame_prompt_effective"] = prompt
     scene["start_frame_ref_count"] = len(scene_refs)
     logger.info("scene=%s start_image_generation prompt_len=%s refs=%s", idx + 1, len(prompt), len(scene_refs))
@@ -7166,11 +7198,7 @@ async def _scene_media_start_ok(
         update,
         f"Сцена {idx + 1} start image",
         scene_refs,
-        source_counts={
-            "scene": len(scene_reference_images),
-            "user": len(user_reference_images),
-            "advertising_product": len(advertising_reference_images),
-        },
+        source_counts=request.reference_counts,
     )
     image_model = _scene_image_model_for_generation(scene, "start") or primary_image_generation_model()
     try:
@@ -7515,47 +7543,23 @@ def _feedback_requests_upright_portrait(feedback: str) -> bool:
     )
 
 
-async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx: int) -> bool:
-    # Discard any stale previous-version reference.  End-frame generation may
-    # still use the approved start frame for scene continuity, but never the
-    # previous end-frame candidate unless the user chose «ИЗМЕНИТЬ».
-    scene.pop(SCENE_IMAGE_REGEN_REFERENCE_KEY, None)
-    auto_approve = _is_scene_media_auto_approve_enabled(session) or _is_scheduled_unattended_ai_mode(session)
+def _build_scene_end_request(session: dict, scene: dict) -> SceneFrameRequest | None:
+    scene = _scene_with_frame_context(session, scene)
     raw_end_mode = bool(scene.get(END_PROMPT_RAW_MODE_KEY))
     end_prompt = str(scene.get("end_frame_prompt") or scene.get("end_frame_prompt_ru") or "").strip() if raw_end_mode else _image_end_scene_prompt(scene)
-    if not end_prompt:
-        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
-        await _send_next_scene_media_step(update, session)
-        return True
+    if not end_prompt or end_prompt.casefold() == "пусто":
+        return None
     start_bytes = selected_image_bytes_for_video(scene, kind="start")
-    if not start_bytes:
-        await update.message.reply_text("Нет стартового изображения. Сначала согласуй стартовый кадр.")
-        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_START
-        await _send_next_scene_media_step(update, session)
-        return True
-    production = session.get("production") if isinstance(session, dict) else None
-    scenes = production.get("json_plan") if isinstance(production, dict) else None
-    first_scene = scenes[0] if isinstance(scenes, list) and scenes and isinstance(scenes[0], dict) else None
-    first_scene_refs = (
-        _load_scene_reference_images(
-            first_scene,
-            include_location=False,
-            prompt_keys=("end_frame_prompt", "end_frame_prompt_ru", "video_prompt"),
-        )
-        if isinstance(first_scene, dict) and not is_story_generation(scene)
-        else []
-    )
     current_scene_refs = _load_scene_reference_images(
         scene,
         include_location=False,
-        prompt_keys=("end_frame_prompt", "end_frame_prompt_ru", "video_prompt"),
+        prompt_keys=("end_frame_prompt", "end_frame_prompt_ru"),
     )
     user_end_refs = _scene_user_reference_images(scene, "end")
     advertising_end_refs = advertising_product_reference_bytes(session)
     end_references = _dedupe_image_reference_bytes(
         [
             start_bytes,
-            *first_scene_refs,
             *current_scene_refs,
             *user_end_refs,
             *advertising_end_refs,
@@ -7570,8 +7574,38 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
         visual_stage="end",
     )
     if not raw_end_mode:
-        end_full = f"{end_full}\n\n{_end_frame_delta_instruction(scene)}\n\n{_SCENE_FRAME_OVERLAY_RULE}"
+        # _image_end_scene_prompt already describes the role of the start image.
+        end_full = compact_generated_frame_prompt(f"{end_full}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
     end_full = apply_scene_visual_text_policy(end_full, scene, "end")
+    return SceneFrameRequest(
+        end_full, end_references,
+        {"start_frame": int(bool(start_bytes)), "scene": len(current_scene_refs),
+         "user": len(user_end_refs), "advertising_product": len(advertising_end_refs)},
+        scene, raw_end_mode,
+    )
+
+
+async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx: int) -> bool:
+    # Only an explicit image edit uses the previous end-frame candidate.
+    scene.pop(SCENE_IMAGE_REGEN_REFERENCE_KEY, None)
+    auto_approve = _is_scene_media_auto_approve_enabled(session) or _is_scheduled_unattended_ai_mode(session)
+    try:
+        request = _build_scene_end_request(session, scene)
+    except (RuntimeError, ValueError, OSError) as exc:
+        await _safe_reply_text(update.message, f"Ошибка подготовки конечного кадра: {exc}")
+        return True
+    if request is None:
+        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_VIDEO
+        await _send_next_scene_media_step(update, session)
+        return True
+    if not request.reference_counts["start_frame"]:
+        await update.message.reply_text("Нет стартового изображения. Сначала согласуй стартовый кадр.")
+        session["scene_media_substep"] = SCENE_MEDIA_SUBSTEP_START
+        await _send_next_scene_media_step(update, session)
+        return True
+    end_full, end_references = request.prompt, request.references
+    start_bytes = end_references[0]
+    scene["end_frame_prompt_effective"] = end_full
     await _safe_reply_text(
         update.message,
         _scene_generation_phrase_notice_text(scene, idx=idx, target="end"),
@@ -7586,13 +7620,7 @@ async def _scene_media_end_ok(update: Update, *, session: dict, scene: dict, idx
         update,
         f"Сцена {idx + 1} end image",
         end_references,
-        source_counts={
-            "start_frame": 1,
-            "first_scene": len(first_scene_refs),
-            "scene": len(current_scene_refs),
-            "user": len(user_end_refs),
-            "advertising_product": len(advertising_end_refs),
-        },
+        source_counts=request.reference_counts,
     )
     image_model = _scene_image_model_for_generation(scene, "end") or primary_image_generation_model()
     try:

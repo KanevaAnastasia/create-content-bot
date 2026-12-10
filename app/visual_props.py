@@ -252,12 +252,13 @@ def matched_visual_props(prompt: str, *, limit: int = 6) -> list[VisualPropSpec]
     return matches
 
 
-def append_visual_prop_descriptions(prompt: str) -> str:
+def append_visual_prop_descriptions(prompt: str, *, match_prompt: str | None = None) -> str:
     """Appends fixed descriptions for mentioned visual props to the prompt."""
     base = (prompt or "").strip()
     if not base or "Визуальные константы предметов:" in base:
         return base
-    props = matched_visual_props(base)
+    props = [prop for prop in matched_visual_props(base if match_prompt is None else match_prompt)
+             if prop.description_ru not in base]
     if not props:
         return base
     lines = [

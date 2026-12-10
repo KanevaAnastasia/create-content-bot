@@ -55,7 +55,14 @@ def append_episode_prop_locks(prompt: str, scene: dict) -> str:
     props = scene.get("prop_descriptions")
     if not isinstance(props, dict) or not props or "ПРЕДМЕТЫ ЭТОГО РОЛИКА:" in prompt:
         return prompt
-    lines = [f"{key}: {canonical_kitchen_prop(str(key), value)}" for key, value in props.items() if isinstance(value, str)]
+    lines = []
+    for key, value in props.items():
+        if isinstance(value, str) and value.strip():
+            description = canonical_kitchen_prop(str(key), value)
+            if description not in prompt:
+                lines.append(f"{key}: {description}")
+    if not lines:
+        return prompt
     return prompt + "\n\nПРЕДМЕТЫ ЭТОГО РОЛИКА:\n" + "\n".join(lines) + (
         "\nЭти описания фиксируют внешность перечисленных предметов, но не отменяют "
         "постоянный советский интерьер, скатерть и оформление комнаты. "

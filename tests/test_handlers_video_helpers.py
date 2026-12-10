@@ -2549,7 +2549,7 @@ def test_story_start_frame_fallback_uses_action_and_never_forces_grandma_or_cat(
     assert "Что связывает бабушкину" not in prompt
     assert "Старый неверный видеопромпт" not in prompt
     assert "людей и животных нет" in prompt
-    assert "Не добавлять бабушку, кота" in prompt
+    assert "кот" not in prompt
     assert "Локация: исторический городской двор" in prompt
     assert "Свет: мягкий утренний свет" in prompt
     assert "Цветовая гамма: пыльно-синий, охра и оливковый" in prompt

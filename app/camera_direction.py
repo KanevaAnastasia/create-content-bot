@@ -19,7 +19,8 @@ CAMERA_STAGING_RULES = (
     "Для раскрытия из-за плеча или косяка начни с этого реального края близко к объективу. "
     "На конкретном действии плавно сдвинь камеру мимо края: он уходит за границу кадра и открывает нужное действие "
     "в той же комнате, по ту же сторону оси. Заранее укажи, что именно становится видно. "
-    "В большинстве клипов запланируй одно движение камеры, привязанное к поступку, взгляду или развязке. "
+    "Если поступок, взгляд и результат читаются в одном ракурсе, оставь камеру неподвижной. "
+    "Для движения укажи, какое изменение в кадре помогает понять действие. "
     "Опиши по-русски, откуда, куда и когда движется камера и на чём останавливается. "
     "Выбирай по смыслу панораму, наезд, отъезд, боковое или обратное сопровождение, короткую дугу. "
     "Резкую панораму используй, когда она подхватывает быстрый поворот взгляда или бросок. "
@@ -44,18 +45,15 @@ VIDEO_LIGHTING_CONTINUITY = (
 )
 
 CAMERA_PROMPT_RULES = (
-    "Carry the approved camera design into the actual prompts. In the still frame, describe the static viewpoint, "
-    "near-lens edge or shoulder if planned, focal action plane and visible background. Describe only their positions at 0:00. "
-    "In the video execute the approved camera motion from the exact starting framing, with its trigger, path, "
-    "speed and stop. Keep the action and intended sightline readable throughout. Treat foreground motion separately: "
-    "specify the approved timing and path of wind-driven cloth or foreground particles when applicable. "
-    "For a planned shoulder or doorway reveal, start with the actual shoulder or jamb near the lens. During the move "
-    "the edge clears naturally through parallax, revealing the planned action on the same axis. "
-    "Match the light sources, direction, color and exposure of the approved scene in both stills and the motion. "
-    "Maintain the sightline and keep the subject readable. For a locked camera, keep the frame fixed while those elements move. "
-    "When camera_design has planned_move or selected_move, the renderer inserts its camera command. "
-    "Describe only scene-specific timing and target, with no second camera command. Respect selected_move over planned_move. "
-    "Respect approved framing, reference actions, exact user directions and mode constraints.\n"
+    "Show the approved action and the visible reason for it. START is one frozen composition before the first change: "
+    "viewpoint, scale, gaze, hand position, visible props and light. For a doorway or shoulder reveal, put the actual "
+    "edge near the lens and keep the approved action on the same axis. "
+    "MOTION begins from that exact composition: give the trigger, gesture and result in order. Separate subject motion from "
+    "camera motion. For a locked camera, only the approved elements move. With a camera preset, give timing and target "
+    "only: selected_move takes priority and the renderer supplies the command. "
+    "END, when requested, gives the final viewpoint and only the visible changes from START. For a reveal identify what "
+    "becomes newly visible. Keep approved identities, prop state, reference roles and lighting consistent. Follow exact "
+    "user directions and reserve overlays for editing.\n"
 )
 
 SCENE_REVIEW_PLANNING = (
@@ -110,7 +108,7 @@ _CAMERA_LABELS = {
 
 SHOT_REVIEW_CHECKS = {
     "start": ("Проверить старт", "Ракурс, читаемость главного предмета и позу до первого движения."),
-    "end": ("Проверить конец", "Положение героя и предметов после действия, тот же ракурс и опорные детали."),
+    "end": ("Проверить конец", "Положение героя и предметов после действия, конечный ракурс и опорные детали."),
     "video": ("Проверить в клипе", "Порядок действий, реакцию героя и последнюю позу перед склейкой."),
 }
 
@@ -161,9 +159,12 @@ def effective_camera_move(scene: dict) -> CameraMove | None:
 
 
 def story_camera_endpoint(scene: dict) -> str:
-    if scene.get("project_slug") != "discipline" or not is_story_generation(scene):
+    if not is_story_generation(scene):
         return ""
     design = scene_camera_design(scene)
+    if (scene.get("project_slug") != "discipline"
+            and not (design.get("selected_move") or "requires_end_frame" in design)):
+        return ""
     if (design.get("selected_move") or design.get("planned_move")) in {"static", "stationary_handheld"}:
         return ""
     return " ".join(design.get("end_framing", "").split())
@@ -442,17 +443,23 @@ def _review_composition(scene: dict) -> str:
     return scene_camera_design(scene).get("framing", "")
 
 
+_START_FRAME_STAGE_HEADER = "Стартовый кадр на 0:00, остановленный момент перед первым новым действием клипа."
+
+
 def stage_start_frame_prompt(scene: dict, prompt: str) -> str:
     if not prompt or scene.get("start_frame_prompt_raw_mode"):
         return prompt
+    heading, separator, body = prompt.partition("\n\n")
+    if separator and heading.startswith(_START_FRAME_STAGE_HEADER):
+        prompt = body
     state = _scene_note(scene, "start_frame_state", width=600)
-    opening = f" Исходная поза и состояние предметов имеют приоритет. {state}" if state else ""
+    opening = f" Исходная поза и состояние предметов имеют приоритет. {state}" if state and state.casefold() not in prompt.casefold() else ""
     light = _scene_note(scene, "lighting", width=500) if is_story_generation(scene) else ""
     if light and light.casefold() not in prompt.casefold():
         opening += f" Освещение стартового кадра. {light}"
     return (
-        "Стартовый кадр на 0:00, остановленный момент перед первым новым действием клипа."
-        f"{opening} Покажи положение рук и предметов до первого контакта или изменения. "
+        _START_FRAME_STAGE_HEADER
+        + f"{opening} Покажи положение рук и предметов до первого контакта или изменения. "
         "Движение, следующая реакция и результат появятся уже в видео.\n\n"
         f"{prompt}"
     )

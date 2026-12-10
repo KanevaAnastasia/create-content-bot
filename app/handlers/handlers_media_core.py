@@ -14,7 +14,7 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 from ..assets import ASSETS
-from ..character_catalog import sanitize_character_names_and_keys
+from ..character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from ..constants import ELEVENLABS_VOICE_ID_ENV_NAME, STATE_READY_FOR_PRODUCTION
 from ..generation_modes import SYNTAX_PROVIDER_VEO, is_reference_generation, uses_project_cast_for_reference
 from ..llm_utils import (
@@ -627,30 +627,33 @@ def _video_context_as_start_frame_prompt(scene: dict, video_prompt: str) -> str:
     if len(text) > 1200:
         text = text[:1200].rsplit(" ", 1)[0].strip()
 
-    story_scene = str(scene.get("generation_mode") or "").strip().lower() == "story"
+    mode = str(scene.get("generation_mode") or "").strip().lower()
+    story_scene = mode == "story"
+    project = str(scene.get("project_slug") or "").strip()
+    culinary = project in {"", GRANDMA_KITCHEN_PROJECT_SLUG, "grandma_cat_cooking"} and mode in {
+        "", "normal", "advice", "silence", "long",
+    }
+    initial_state = str(scene.get("start_frame_state") or "").strip()
     scene_text = sanitize_character_names_and_keys(
-        str(scene.get("action") or scene.get("recipe_step") or scene.get("text") or "").strip()
+        str(scene.get("action") or (None if story_scene else scene.get("recipe_step") or scene.get("text")) or "").strip()
     )
     aspect = str(scene.get("aspect_ratio") or "").strip()
-    frame_rule = (
-        "Горизонтальный 16:9, landscape frame, крупный план, не medium shot."
-        if aspect == "16:9"
-        else "Вертикальный 9:16, крупный план, не medium shot."
-    )
+    frame_rule = "Горизонтальный кадр 16:9." if aspect == "16:9" else "Вертикальный кадр 9:16."
     prompt_parts = [f"Стартовый кадр, статичное изображение до начала движения. {frame_rule}"]
+    shot_type = str(scene.get("shot_type") or "").strip()
+    if shot_type:
+        prompt_parts.append(f"План: {shot_type}.")
+    elif culinary:
+        prompt_parts.append("Крупный план действия у рабочей поверхности.")
+    characters = [str(item).strip() for item in scene.get("characters") or [] if str(item).strip()]
+    if characters:
+        prompt_parts.append("Утверждённые персонажи в кадре: " + ", ".join(characters) + ".")
+    elif story_scene and scene.get("characters") == []:
+        prompt_parts.append("Предметный план: людей и животных нет.")
     if story_scene:
-        characters = [str(item).strip() for item in scene.get("characters") or [] if str(item).strip()]
-        prompt_parts.append(
-            "В кадре только явно перечисленные персонажи: "
-            + (", ".join(characters) if characters else "людей и животных нет")
-            + ". Не добавлять бабушку, кота или других героев из текста озвучки."
-        )
         era_style = str(scene.get("era_style") or "").strip()
         if era_style:
             prompt_parts.append(f"Эпоха и техника изображения: {era_style}.")
-        shot_type = str(scene.get("shot_type") or "").strip()
-        if shot_type:
-            prompt_parts.append(f"План: {shot_type}.")
         location = str(scene.get("location") or "").strip()
         if location:
             prompt_parts.append(f"Локация: {location}.")
@@ -660,13 +663,15 @@ def _video_context_as_start_frame_prompt(scene: dict, video_prompt: str) -> str:
         color_palette = str(scene.get("color_palette") or "").strip()
         if color_palette:
             prompt_parts.append(f"Цветовая гамма: {color_palette}.")
-    else:
+    elif culinary and not characters:
         prompt_parts.append(
             "Бабушка, рыжий кот и все дополнительно упомянутые персонажи полностью видны в кадре; без дублей персонажей."
         )
-    if scene_text:
+    if initial_state:
+        prompt_parts.append(f"Поза и предметы на старте: {initial_state.rstrip('. ')}.")
+    elif scene_text:
         prompt_parts.append(f"Сюжет сцены: {scene_text.rstrip('. ')}.")
-    if text:
+    if text and not initial_state:
         prompt_parts.append(f"Визуальная композиция: {sanitize_character_names_and_keys(text)}")
     prompt_parts.append("Без озвучки, без синхронизации губ, без таймингов, без текста на экране, без субтитров, без водяных знаков.")
     return " ".join(part.strip() for part in prompt_parts if part.strip())

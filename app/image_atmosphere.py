@@ -21,10 +21,15 @@ SOVIET_IMAGE_ATMOSPHERE = (
     "floral porcelain cups and saucers, enamel pots with dark rims, faceted glasses and simple ceramic "
     "dishes, keeping their cooking function unchanged. Use a warm, cared-for domestic atmosphere and the "
     "project's existing cartoon style. Do not add interior furniture outdoors, obscure the food, or add "
-    "text or logos. Frame grandma waist-up with her face intact, hands and food large in the foreground. "
+    "text or logos. For a waist-up shot, keep grandma's face, hands and food clearly visible. "
     "The cat remains recognizable; lower bodies may be outside the frame. Recognizable room anchors "
     "may be partial details at the frame edges. Never widen the composition to show floor, legs, "
     "furniture legs or entire background objects. Holiday decorations supplement this home."
+)
+
+_STOVE_IN_FRAME = re.compile(
+    r"(?<!\w)(?:плит(?:а|е|у|ой|ы|ою)|конфор\w*|духовк\w*|stove|hob|burner|oven|cooktop)(?!\w)",
+    re.IGNORECASE,
 )
 
 _EMPTY_TITLE_WALL_PATTERNS = (
@@ -58,8 +63,18 @@ def _replace_empty_title_wall(prompt: str) -> str:
 
 def add_image_atmosphere(prompt: str) -> str:
     text = _replace_empty_title_wall(str(prompt or "").strip())
+    # Older saved prompts can already contain the former framing defaults.
+    text = text.replace(
+        "Frame grandma waist-up with her face intact, hands and food large in the foreground. ",
+        "For a waist-up shot, keep grandma's face, hands and food clearly visible. ",
+    )
+    text = text.replace("Камера сбоку от бабушки, видит её лицо в три четверти, руки и варочную поверхность. ", "")
+    authored = text.replace(SOVIET_IMAGE_ATMOSPHERE, "").replace(KITCHEN_LAYOUT_RULES, "").strip()
+    stove_in_frame = bool(_STOVE_IN_FRAME.search(authored))
+    if not stove_in_frame:
+        text = text.replace(KITCHEN_LAYOUT_RULES, "").strip()
     if SOVIET_IMAGE_ATMOSPHERE not in text:
         text = f"{text}\n\n{SOVIET_IMAGE_ATMOSPHERE}".strip()
-    if KITCHEN_LAYOUT_RULES not in text:
+    if stove_in_frame and KITCHEN_LAYOUT_RULES not in text:
         text = f"{text}\n\n{KITCHEN_LAYOUT_RULES}"
     return text

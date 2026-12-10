@@ -32,7 +32,6 @@ from .cache import (
 )
 from .camera_direction import (
     CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, apply_camera_design, apply_production_camera_moves,
-    effective_camera_move,
 )
 from .assets import ASSETS
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
@@ -124,8 +123,9 @@ _VEO3_TIGHT_FRAMING_RULE = (
     "with face and head fully inside the frame; other characters remain recognizable, their bodies may be cropped; "
     "no need to show legs, floor or furniture legs; accurate lip sync with the spoken Russian speech"
 )
-VEO3_FAST_VIDEO_FRAMING_RULE = (
-    _VEO3_TIGHT_FRAMING_RULE + "; camera angle and framing "
+VEO3_FAST_VIDEO_FRAMING_RULE = _VEO3_TIGHT_FRAMING_RULE + "."
+_LEGACY_VEO3_CAMERA_MOTION = (
+    "; camera angle and framing "
     "evolve during the clip (subtle reframing, angle shifts, or gentle camera movement) — avoid one locked "
     "static tripod angle for the entire take."
 )
@@ -601,7 +601,7 @@ def append_veo3_video_framing_constraints(
         model = str(scene.get("model", model_fallback) or model_fallback).lower().strip()
     if not model.startswith("veo3"):
         return vp
-    out = vp
+    out = vp.replace(_LEGACY_VEO3_CAMERA_MOTION, ".")
     single_take = bool(scene and scene.get("single_take"))
     if single_take:
         framing_rule = single_take_rule(scene)
@@ -609,16 +609,12 @@ def append_veo3_video_framing_constraints(
             out = out.replace(SINGLE_TAKE_RULE, "").replace(SINGLE_TAKE_MOTION_RULE, "")
             out = re.sub(r"\s*veo3_framing:.*?(?=\. |\.$|$)", "", out, flags=re.IGNORECASE | re.DOTALL).strip()
             out = f"{out} {framing_rule}".strip()
-    has_camera_preset = bool(scene and effective_camera_move(scene))
-    if has_camera_preset:
-        out = out.replace(VEO3_FAST_VIDEO_FRAMING_RULE, _VEO3_TIGHT_FRAMING_RULE + ".")
     low = out.lower()
     if not single_take and "veo3_framing:" in low and "close-up shot only" not in low:
         out = re.sub(r"\s*veo3_framing:\s*[^.]*\.?", "", out, count=1, flags=re.IGNORECASE).strip()
         low = out.lower()
     if "veo3_framing:" not in low:
-        framing_rule = _VEO3_TIGHT_FRAMING_RULE + "." if has_camera_preset else VEO3_FAST_VIDEO_FRAMING_RULE
-        out = f"{out} {framing_rule}".strip()
+        out = f"{out} {VEO3_FAST_VIDEO_FRAMING_RULE}".strip()
         low = out.lower()
     if _is_grandma_cat_cooking_project_scope() and "veo3_cast_rule:" not in low:
         out = f"{out} {VEO3_COOKING_CAST_RULE}".strip()

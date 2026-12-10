@@ -9,6 +9,113 @@ from app.handlers import handlers_media_scene as media, handlers_state_scene as 
 from app.handlers import handlers_state_media as runtime_media
 
 
+def test_staging_start_prompt_is_idempotent():
+    scene = {'generation_mode': 'story', 'start_frame_state': 'Книга уже раскрыта рядом с чашкой.'}
+    staged = stage_start_frame_prompt(scene, 'Средний план сбоку.')
+    assert stage_start_frame_prompt(scene, staged) == staged
+
+
+def test_generated_frame_compression_keeps_literal_copy():
+    from app.handlers.handlers_media_scene import compact_generated_frame_prompt
+
+    stove = 'Плита стоит на полу у стены и видна только у края кадра.'
+    lettering = 'На карточке дословно «Very good. Very good.»'
+    prompt = f'Стартовый кадр. {stove}\n\nРеквизит. {stove}\n\n{lettering}'
+    compact = compact_generated_frame_prompt(prompt)
+    assert compact.count(stove) == 1
+    assert lettering in compact
+
+
+def test_overlay_review_does_not_describe_generic_static_end_frame_when_camera_moves():
+    scene = {'generation_mode': 'story', 'project_slug': 'grandma_kitchen',
+             'camera_design': {'planned_move': 'slider_right', 'requires_end_frame': True,
+                               'end_framing': 'Чайник справа от стойки, косяк вне кадра.'}}
+    review = format_scene_review([scene], 0, stage='end')
+    assert 'Чайник справа от стойки' in review
+    assert 'тот же ракурс' not in review
+
+
+def test_fallback_still_uses_approved_framing_and_opening_state():
+    from app.handlers.handlers_media_core import _image_scene_prompt
+
+    scene = {
+        'project_slug': 'discipline', 'generation_mode': 'story', 'characters': ['vasily'],
+        'shot_type': 'medium shot', 'action': 'Вася читает выбранную страницу.',
+        'start_frame_state': 'Книга лежит открытой у чашки, Вася смотрит на чашку.',
+        'narration_excerpt': 'Сделайте привычку заметной.',
+    }
+    prompt = _image_scene_prompt(scene)
+    assert 'medium shot' in prompt
+    assert 'не medium shot' not in prompt
+    assert scene['start_frame_state'] in prompt
+    assert scene['action'] not in prompt
+    assert scene['narration_excerpt'] not in prompt
+
+
+def test_non_culinary_fallback_does_not_invent_cooking_cast():
+    from app.handlers.handlers_media_core import _image_scene_prompt
+
+    scene = {'project_slug': 'discipline', 'generation_mode': 'advertising', 'characters': ['vasily'],
+             'shot_type': 'wide', 'aspect_ratio': '16:9', 'action': 'Вася несёт коробку.'}
+    prompt = _image_scene_prompt(scene)
+    assert '16:9' in prompt and 'wide' in prompt and 'vasily' in prompt
+    assert 'бабушк' not in prompt.casefold() and 'рыжий кот' not in prompt.casefold()
+
+
+@pytest.mark.parametrize(('project', 'mode', 'stage'), [
+    ('grandma_kitchen', 'normal', 'start'),
+    ('grandma_kitchen', 'advertising', 'start'),
+    ('discipline', 'story', 'start'),
+    ('grandma_kitchen', 'normal', 'end'),
+    ('discipline', 'story', 'end'),
+])
+def test_still_approval_shows_the_prompt_that_reaches_provider(monkeypatch, project, mode, stage):
+    from app.handlers.handlers_media_core import _encode_b64
+
+    scene = {
+        'start_frame_prompt': 'Одна чашка и рука у края стола.',
+        'end_frame_prompt': 'Рука отведена. Чашка стоит справа.',
+        'end_frame_requested': True,
+        'start_frame_image_b64': _encode_b64(b'approved-start'),
+        'characters': ['grandma' if project == 'grandma_kitchen' else 'vasily'],
+    }
+    unrelated = {'characters': ['prior-scene-character']}
+    session = {
+        'selected_project_key': project, 'generation_mode': mode,
+        'production': {'json_plan': [unrelated, scene]}, 'image_scene_index': 1,
+        'scene_media_substep': f'{stage}_prompt', 'target_languages': ['ru'],
+        'recipe_full_text': 'Сейчас я покажу, как сделать чак-чак.',
+    }
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    generate = AsyncMock(return_value=SimpleNamespace(data=b'new-image', model='mock'))
+    monkeypatch.setattr(runtime_media, '_load_scene_reference_images',
+                        lambda target, **kw: [b'unrelated'] if target is unrelated else [b'current-character'])
+    monkeypatch.setattr(runtime_media, '_generate_scene_image_result', generate)
+    monkeypatch.setattr(runtime_media, '_safe_reply_photo', AsyncMock(return_value=SimpleNamespace(message_id=5)))
+    monkeypatch.setattr(runtime_media, '_send_image_reference_debug', AsyncMock())
+    monkeypatch.setattr(runtime_media, '_persist_image_candidate_best_effort', lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime_media, '_persist_message_link_best_effort', lambda *args, **kwargs: None)
+    monkeypatch.setattr(state, '_maybe_ask_title_on_first_frame', AsyncMock(return_value=False))
+    approval = AsyncMock()
+    monkeypatch.setattr(media, '_send_scene_generation_approval', approval)
+
+    asyncio.run(media._send_next_scene_media_step(update, session))
+    approval_text = approval.await_args.args[1]
+    if stage == 'end':
+        asyncio.run(runtime_media._scene_media_end_ok(update, session=session, scene=scene, idx=1))
+    else:
+        asyncio.run(runtime_media._scene_media_start_ok(update, session=session, scene=scene, idx=1))
+    prompt = generate.await_args.args[0]
+    assert prompt in approval_text
+    expected_references = [b'approved-start', b'current-character'] if stage == 'end' else [b'current-character']
+    assert generate.await_args.kwargs['reference_images'] == expected_references
+    assert 'Сейчас я покажу' not in prompt
+    if project == 'discipline':
+        assert 'ПОСТОЯННАЯ ГЕОМЕТРИЯ КУХНИ' not in prompt
+    if mode == 'advertising':
+        assert 'REAL DISH VISUAL REQUIREMENTS' not in prompt
+
+
 @pytest.mark.parametrize('mode,model', [
     ('silence', ''), ('story', ''), ('story', 'veo3_fast'), ('visualization', ''),
     ('long', 'kling_3_0'), ('normal', 'kling_3_0'),
@@ -243,3 +350,18 @@ def test_image_approval_explains_planned_end_frame(monkeypatch, substep):
     asyncio.run(media._send_next_scene_media_step(update, session))
     message = update.message.reply_text.await_args.args[0]
     assert "Зачем нужен конечный кадр. Склейка по жесту. Та же поза у окна." in message
+def test_kitchen_frame_adds_stove_geometry_only_to_relevant_shots():
+    from app.grandma_kitchen import KITCHEN_LAYOUT_RULES
+
+    scene = {"project_slug": "grandma_kitchen"}
+    table = media._scene_frame_style_prompt(
+        "Крупный план рук: бабушка выкладывает ягоды в миску.", scene, False,
+    )
+    stove = media._scene_frame_style_prompt(
+        "Боковой план: бабушка ставит сотейник на плиту.", scene, False,
+    )
+    assert "Image interior direction:" in table
+    assert KITCHEN_LAYOUT_RULES not in table
+    assert "Frame grandma waist-up" not in table
+    assert KITCHEN_LAYOUT_RULES in stove
+    assert "Камера сбоку от бабушки" not in stove
