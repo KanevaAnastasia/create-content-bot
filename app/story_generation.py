@@ -1657,6 +1657,8 @@ def _story_camera_direction(
 
 def _planned_story_camera(scene, index, mode, previous, *, approved=False, discipline=False):
     design = scene_camera_design(scene)
+    if mode == BOOK_IDEAS and not design.get("selected_move") and not scene_approved_lettering(scene).get("end"):
+        design["requires_end_frame"] = False
     has_fixed_framing = mode in {FORK, TWO_LIVES} or (design.get("framing") and not design.get("camera_motion"))
     if has_fixed_framing and not (design.get("selected_move") or design.get("planned_move")):
         if str(scene.get("camera_direction") or "").strip().casefold() == "locked-off camera":
@@ -2944,7 +2946,11 @@ def generate_story_production(
         if opening_cast is None:
             opening_cast = cast
         arriving = [name for name in cast if name not in opening_cast]
-        outgoing_match = index + 1 < len(safe_scenes_plan) and next_shot_match(scene) is not None
+        outgoing_match = (
+            scene.get(MODE_KEY) != BOOK_IDEAS
+            and index + 1 < len(safe_scenes_plan)
+            and next_shot_match(scene) is not None
+        )
         end_lettering = scene_approved_lettering(scene).get("end")
         endpoint = story_camera_endpoint(scene)
         end_frame_requested = bool(arriving or outgoing_match or end_lettering or story_requires_ending_still(scene))

@@ -183,6 +183,26 @@ def test_book_idea_scene_plan_keeps_narration_and_loads_approved_style(monkeypat
     assert all(_load_scene_reference_images(scene) for scene in scenes)
 
 
+def test_book_ideas_use_start_only_for_planned_camera_motion_but_keep_readable_end_lettering(monkeypatch):
+    from app.story_visual_text import APPROVED_LETTERING_KEY
+
+    scene = {
+        modes.MODE_KEY: modes.BOOK_IDEAS, 'project_slug': 'discipline', 'generation_mode': 'story',
+        'duration_sec': 4, 'characters': ['vasily'], 'action': 'Вася ставит коробку на полку.',
+        'camera_design': {'planned_move': 'tilt_down', 'end_framing': 'Полка и коробка',
+                          'requires_end_frame': True},
+        'match_cut': 'gesture', 'next_start_pose': 'Рука рядом с коробкой', 'cut_to_next': 'Склейка по руке.',
+    }
+    inscribed = {**scene, APPROVED_LETTERING_KEY: {'end': 'Show "DONE" centered on the box lid.'}}
+    monkeypatch.setattr(story_generation, 'gemini_generate_sync', lambda *args, **kwargs: '{"prompts":[]}')
+    first, second = story_generation.generate_story_production([scene, inscribed])['json_plan']
+    assert first['end_frame_requested'] is False
+    assert first['end_frame_prompt'] == 'пусто'
+    assert 'Kling 3.0 image-to-video shot' in first['video_prompt']
+    assert second['end_frame_requested'] is True
+    assert 'DONE' in second['end_frame_prompt']
+
+
 @pytest.mark.parametrize("mode", modes.SHORT_FORMATS)
 def test_short_format_reaches_both_media_prompts_with_minimal_model_response(monkeypatch, mode):
     from app.handlers.handlers_media_core import _image_scene_prompt
