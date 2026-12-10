@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, UTC
 from typing import Any
 
+from .camera_direction import previous_video_frame_is_planned
 from .media_file_store import read_media_uri_bytes
 
 DEFAULT_SCENE_VIDEO_SPEED_COEF = 1.0
@@ -331,7 +332,10 @@ def continuation_source_for_scene(
     if scene_index <= 0 or scene_index >= len(scenes):
         return None
     scene = scenes[scene_index]
-    if not isinstance(scene, dict) or not scene_has_narration(scene):
+    previous = scenes[scene_index - 1]
+    if not isinstance(scene, dict) or not isinstance(previous, dict):
+        return None
+    if not (scene_has_narration(scene) or previous_video_frame_is_planned(previous, scene)):
         return None
     model = str(
         scene.get("model")
@@ -355,9 +359,6 @@ def continuation_source_for_scene(
             languages.extend(str(key).strip().lower() for key in mapping if str(key).strip())
     languages.append("ru")
 
-    previous = scenes[scene_index - 1]
-    if not isinstance(previous, dict):
-        return None
     for language in dict.fromkeys(languages):
         source = resolve_latest_approved_scene_video_for_final_build(previous, language)
         if source is not None:

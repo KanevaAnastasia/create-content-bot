@@ -10,6 +10,7 @@ from .generation_modes import (
 from .grandma_video_prompt import is_compact_grandma_video_prompt
 
 CAMERA_PRESET_IDS = ", ".join(CAMERA_MOVES)
+PREVIOUS_VIDEO_FRAME_KEY = "use_previous_video_last_frame"
 
 CAMERA_STAGING_RULES = (
     "Операторская постановка. Выбери ракурс по действию. Когда глубина помогает увидеть его, опиши три плана: "
@@ -414,6 +415,41 @@ def next_shot_match(scene: dict) -> tuple[str, str] | None:
     return None
 
 
+def previous_video_frame_is_planned(previous: dict, scene: dict) -> bool:
+    """Distinguish a literal continuation from a matched cut in a new shot."""
+    if not (
+        isinstance(scene, dict)
+        and scene.get(PREVIOUS_VIDEO_FRAME_KEY) is True
+        and is_story_generation(scene)
+        and isinstance(previous, dict)
+        and next_shot_match(previous)
+        and not scene.get("location_transition")
+        and not scene.get("lighting_transition_reason")
+        and not scene.get("start_frame_prompt_raw_mode")
+        and not scene.get("scene_start_character_additions")
+    ):
+        return False
+    model = _scene_note(scene, "model", "video_model")
+    if model and not model.casefold().startswith("kling"):
+        return False
+    references = scene.get("scene_user_reference_images_by_kind")
+    if isinstance(references, dict) and references.get("start"):
+        return False
+    for key in ("location", "time_period", "location_segment", "story_visual_style_key", "aspect_ratio"):
+        before, after = _scene_note(previous, key), _scene_note(scene, key)
+        if before and after and before.casefold() != after.casefold():
+            return False
+    previous_cast = previous.get("characters")
+    opening_cast = kling_start_frame_cast(scene)
+    if opening_cast is None:
+        opening_cast = scene.get("characters")
+    if isinstance(previous_cast, list) and isinstance(opening_cast, list) and set(previous_cast) != set(opening_cast):
+        return False
+    from .story_visual_text import scene_approved_lettering
+
+    return scene_approved_lettering(previous).get("end", []) == scene_approved_lettering(scene).get("start", [])
+
+
 def format_end_frame_purpose(scene: dict, *, has_next_scene: bool = True) -> str:
     if scene.get("end_frame_requested") is False:
         return ""
@@ -503,7 +539,9 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     previous = scenes[index - 1] if index > 0 else {}
     following = scenes[index + 1] if index + 1 < len(scenes) else {}
     story = is_story_generation(scene.get("generation_mode"))
-    purpose = format_end_frame_purpose(scene, has_next_scene=index + 1 < len(scenes))
+    purpose = format_end_frame_purpose(
+        scene, has_next_scene=index + 1 < len(scenes) and not previous_video_frame_is_planned(scene, following),
+    )
     design = scene_camera_design(scene)
     framing = design.get("framing")
     move = effective_camera_move(scene)
@@ -551,6 +589,8 @@ def format_scene_review(scenes: list[dict], index: int, *, stage: str) -> str:
     if index == 0 and not story:
         lines.append("Вход. Открытие ролика.")
     elif index > 0:
+        if previous_video_frame_is_planned(previous, scene):
+            lines.append(f"Старт. Последний кадр видео сцены {index}.")
         details = opening_pose or planned_entry or previous_pose if story else " ".join(
             dict.fromkeys(part for part in (previous_pose, opening_pose or planned_entry) if part)
         )

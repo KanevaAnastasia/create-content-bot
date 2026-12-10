@@ -954,6 +954,47 @@ def test_story_background_match_uses_an_end_frame_from_the_outgoing_scene(monkey
     assert _scene_needs_end_frame_step(restored)
 
 
+def test_story_plans_to_reuse_previous_video_last_frame_without_an_extra_still(monkeypatch):
+    from app.generation_store import _scene_prompt_payload, merge_scene_prompt_payload
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", lambda *args, **kwargs: '{"prompts":[{},{}]}')
+    before = {
+        "generation_mode": "story", "characters": ["vasily"], "location": "ванная",
+        "action": "Вася кладёт щётку.", "cut_to_next": "Кисть у коробочки.",
+        "match_cut": "gesture", "next_start_pose": "Щётка на столе, кисть у коробочки.",
+    }
+    after = {
+        "generation_mode": "story", "characters": ["vasily"], "location": "ванная",
+        "action": "Вася открывает коробочку.", "use_previous_video_last_frame": True,
+    }
+    first, following = story_generation.generate_story_production([before, after])["json_plan"]
+    assert following["use_previous_video_last_frame"] is True
+    assert not first["end_frame_requested"]
+    assert "последний кадр видео сцены 1" in story_generation.format_story_visual_overview([first, following])
+    restored = {}
+    merge_scene_prompt_payload(restored, _scene_prompt_payload(following))
+    assert restored["use_previous_video_last_frame"] is True
+
+
+def test_storyboard_keeps_the_models_start_frame_source(monkeypatch):
+    def fake_gemini(prompt, **kwargs):
+        assert "use_previous_video_last_frame" in prompt
+        assert "того же действия с точного последнего кадра" in prompt
+        return json.dumps({"scenes": [
+            {"visual": "Кисть приближается к коробочке.", "cut_to_next": "Кисть замерла.",
+             "match_cut": "gesture", "next_start_pose": "Кисть у коробочки."},
+            {"visual": "Рука поднимает коробочку.", "use_previous_video_last_frame": True},
+            {"visual": "Коробочка на полке.", "use_previous_video_last_frame": False},
+        ]}, ensure_ascii=False)
+
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", fake_gemini)
+    result = story_generation.generate_story_scene_plan(
+        source_story="Открывает коробочку.", voiceover_text="Щётка на столе. Открывает коробочку. Убирает её.",
+        duration_sec=9, alignment={},
+    )
+    assert [scene["use_previous_video_last_frame"] for scene in result["json_plan"]] == [False, True, False]
+
+
 def test_story_production_keeps_approved_action_timing_in_cast_led_video_prompt(monkeypatch):
     monkeypatch.setattr(story_generation, "gemini_generate_sync", lambda *_args, **_kwargs: '{"prompts":[{}]}')
     scene = {

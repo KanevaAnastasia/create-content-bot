@@ -93,6 +93,7 @@ SCENE_META_SNAPSHOT_KEYS = (
     "match_cut",
     "next_start_pose",
     "opening_match_pose",
+    "use_previous_video_last_frame",
     "end_frame_requested",
     "prepared_end_frame_pair",
     "start_sec",

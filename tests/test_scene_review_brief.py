@@ -9,6 +9,75 @@ from app.handlers import handlers_media_scene as media, handlers_state_scene as 
 from app.handlers import handlers_state_media as runtime_media
 
 
+@pytest.mark.parametrize(("approved", "needs_end"), [(True, False), (True, True), (False, False)])
+def test_planned_story_start_uses_only_the_approved_previous_clip(monkeypatch, approved, needs_end):
+    from app.scene_media_candidates import register_video_candidate, selected_image_bytes_for_video
+
+    previous = {
+        "generation_mode": "story", "characters": ["vasily"], "location": "ванная",
+        "cut_to_next": "Пальцы в двух сантиметрах от крышки.",
+        "match_cut": "gesture", "next_start_pose": "Та же кисть у закрытой коробочки.",
+    }
+    scene = {
+        "generation_mode": "story", "characters": ["vasily"], "location": "ванная",
+        "model": "kling_3_0", "use_previous_video_last_frame": True,
+        "action": "Вася открывает коробочку.",
+    }
+    if needs_end:
+        scene.update(end_frame_requested=True, end_frame_prompt="Коробочка в конце открыта.")
+    clip = register_video_candidate(previous, language="ru", video_bytes=b"previous video")
+    clip["approved_for_production"] = approved
+    register_video_candidate(previous, language="ru", video_bytes=b"unapproved replacement")
+    session = {
+        "production": {"json_plan": [previous, scene]}, "image_scene_index": 1,
+        "scene_media_substep": "start_prompt",
+    }
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock(), reply_photo=AsyncMock()))
+    card = AsyncMock()
+    extract = AsyncMock()
+    monkeypatch.setattr(media, "_send_scene_generation_approval", card)
+    monkeypatch.setattr(runtime_media, "_scene_media_start_ok", AsyncMock(side_effect=AssertionError("image generation")))
+    monkeypatch.setattr(runtime_media, "_persist_image_state_best_effort", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runtime_media, "_persist_image_candidate_best_effort", lambda *_args, **_kwargs: None)
+
+    async def thread_call(_fn, **kwargs):
+        await extract(**kwargs)
+        return b"actual last frame"
+
+    monkeypatch.setattr(runtime_media, "asyncio", SimpleNamespace(to_thread=thread_call))
+    asyncio.run(media._send_next_scene_media_step(update, session))
+    assert "из последнего кадра видео сцены 1" in card.await_args.args[1]
+    asyncio.run(runtime_media._approve_planned_scene_start(update, session=session, scene=scene, idx=1))
+    if approved:
+        extract.assert_awaited_once_with(video_bytes=b"previous video")
+        assert selected_image_bytes_for_video(scene, kind="start") == b"actual last frame"
+        assert scene["continuation_source_video_candidate_id"] == clip["candidate_id"]
+        assert session["scene_media_substep"] == ("end_prompt" if needs_end else "video_prompt")
+    else:
+        extract.assert_not_awaited()
+        assert session["scene_media_substep"] == "start_prompt"
+        assert "нужен утверждённый клип" in card.await_args.args[1]
+
+
+@pytest.mark.parametrize("changes", [
+    {"location": "улица"}, {"lighting_transition_reason": "прошла ночь"},
+    {"characters": ["vasily", "knopka"]}, {"start_frame_prompt_raw_mode": True},
+])
+def test_planned_previous_video_frame_needs_the_same_visible_setup(changes):
+    from app.camera_direction import previous_video_frame_is_planned
+
+    previous = {
+        "location": "ванная", "characters": ["vasily"], "match_cut": "gesture",
+        "cut_to_next": "Кисть у коробочки.", "next_start_pose": "Та же кисть.",
+    }
+    scene = {
+        "generation_mode": "story", "location": "ванная", "characters": ["vasily"],
+        "use_previous_video_last_frame": True,
+    }
+    assert previous_video_frame_is_planned(previous, scene)
+    assert not previous_video_frame_is_planned(previous, {**scene, **changes})
+
+
 def test_staging_start_prompt_is_idempotent():
     scene = {'generation_mode': 'story', 'start_frame_state': 'Книга уже раскрыта рядом с чашкой.'}
     staged = stage_start_frame_prompt(scene, 'Средний план сбоку.')

@@ -13,7 +13,8 @@ from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from ..character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, sanitize_character_names_and_keys
 from ..camera_direction import (
-    CAMERA_MOVE_LABEL, effective_camera_move, kling_scene_motion_prompt, prefix_camera_move,
+    CAMERA_MOVE_LABEL, PREVIOUS_VIDEO_FRAME_KEY, effective_camera_move, kling_scene_motion_prompt,
+    prefix_camera_move, previous_video_frame_is_planned,
     select_camera_move, stage_start_frame_prompt, story_camera_endpoint, story_camera_reveal_allowed,
     strip_camera_move_for_composition, update_kling_camera_design_from_feedback,
 )
@@ -6707,9 +6708,14 @@ async def _continue_scene_from_previous_video(
         return True
 
     _invalidate_scene_videos_after_frame_change(scene, _scene_target_languages(session, scene))
-    needs_end = bool(story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end")) and _scene_needs_end_frame_step(scene)
+    planned = idx > 0 and previous_video_frame_is_planned(scenes[idx - 1], scene)
+    needs_end = _scene_needs_end_frame_step(scene) and (
+        planned or bool(story_camera_endpoint(scene) or scene_approved_lettering(scene).get("end"))
+    )
     _set_end_frame_requested(scene, needs_end)
     scene.pop("end_frame_image_b64", None)
+    scene.pop("start_frame_prompt_effective", None)
+    scene.pop("start_frame_ref_count", None)
     scene["start_frame_image_b64"] = _encode_b64(frame)
     image_candidate = register_image_candidate(scene, kind="start", image_bytes=frame)
     image_candidate["liked"] = True
@@ -6938,6 +6944,7 @@ async def _scene_media_start_not_ok(
             )
             return True
         _apply_shot_type_hint_from_text(scene, manual_prompt)
+        scene[PREVIOUS_VIDEO_FRAME_KEY] = False
         scene["start_frame_prompt"] = manual_prompt
         if "start_frame_prompt_ru" in scene:
             scene["start_frame_prompt_ru"] = manual_prompt
@@ -6982,6 +6989,7 @@ async def _scene_media_start_not_ok(
         await _safe_reply_text(update.message, f"Ошибка перегенерации: {_user_error_message(e)}")
         return True
     new_prompt = _enforce_start_prompt_shot_type(scene, new_prompt)
+    scene[PREVIOUS_VIDEO_FRAME_KEY] = False
     scene["start_frame_prompt"] = new_prompt
     if "start_frame_prompt_ru" in scene:
         scene["start_frame_prompt_ru"] = new_prompt
@@ -6998,7 +7006,9 @@ async def _approve_planned_scene_start(
 ) -> bool:
     from ..discipline_modes import FLOW, MODE_KEY
 
-    if idx > 0 and scene.get(MODE_KEY) == FLOW and not scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY):
+    scenes, _ = _scene_media_context(session)
+    planned = bool(scenes and 0 < idx < len(scenes) and previous_video_frame_is_planned(scenes[idx - 1], scene))
+    if planned or (idx > 0 and scene.get(MODE_KEY) == FLOW and not scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY)):
         return await _continue_scene_from_previous_video(update, session=session, scene=scene, idx=idx)
     return await _scene_media_start_ok(update, session=session, scene=scene, idx=idx, **context_args)
 
@@ -7226,6 +7236,7 @@ async def _scene_media_start_ok(
         photo=bio,
         caption=f"Сцена {idx + 1}: стартовый кадр готов.",
     )
+    scene.pop("continuation_source_video_candidate_id", None)
     scene["start_frame_image_b64"] = _encode_b64(image_bytes)
     if scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY):
         for previous in scene.get("image_candidates") or []:

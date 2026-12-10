@@ -18,10 +18,11 @@ from typing import Any
 
 from . import inner_boss_mix
 from .camera_direction import (
-    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL,
+    CAMERA_PROMPT_RULES, CAMERA_STAGING_RULES, PREVIOUS_VIDEO_FRAME_KEY, SCENE_REVIEW_PLANNING, VIDEO_ACTION_TIMING_LABEL,
     VIDEO_LIGHTING_CONTINUITY,
     append_story_camera_endpoint, append_story_video_priority, apply_camera_design,
-    effective_camera_move, format_camera_summary, format_end_frame_purpose, format_scene_priority, next_shot_match, prefix_camera_move,
+    effective_camera_move, format_camera_summary, format_end_frame_purpose, format_scene_priority, next_shot_match,
+    prefix_camera_move, previous_video_frame_is_planned,
     scene_camera_design, stage_end_frame_prompt, story_camera_endpoint, story_camera_reveal_allowed,
     story_requires_ending_still,
 )
@@ -2140,6 +2141,12 @@ def generate_story_scene_plan(
         "characters (grandma, cat и/или id из characters), continuity_anchors, location_segment, "
         "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
         "location_transition (true/false), transition_note, lighting_transition_reason, match_cut, next_start_pose.\n"
+        f"Для каждого clip_visual укажи {PREVIOUS_VIDEO_FRAME_KEY} (true/false). Выбери true для продолжения "
+        "того же действия с точного последнего кадра предыдущего клипа. Совпадают место, момент, ракурс, "
+        "исходные позы, видимые персонажи, состояние предметов и свет. У предыдущей сцены опиши этот стык "
+        "в match_cut, cut_to_next и next_start_pose. Если меняется крупность, ракурс, состав или время, "
+        "выбери false, даже если склейка рифмуется по жесту или взгляду. Решение о конечном изображении "
+        "предыдущей сцены принимай отдельно по её действию и операторской постановке.\n"
         + (
             "Каждый clip_visual показывает именно свой фрагмент речи и продвигает общий пример абзаца. "
             "Если звучит название тезиса, покажи ситуацию, которую раскроет следующий фрагмент. "
@@ -2404,6 +2411,7 @@ def generate_story_scene_plan(
                 "cut_to_next": str(candidate.get("cut_to_next") or "").strip()[:800],
                 "match_cut": str(candidate.get("match_cut") or "").strip().lower()[:20],
                 "next_start_pose": str(candidate.get("next_start_pose") or "").strip()[:500],
+                PREVIOUS_VIDEO_FRAME_KEY: candidate.get(PREVIOUS_VIDEO_FRAME_KEY) is True,
                 "location": location,
                 "lighting": lighting,
                 "lighting_transition_reason": lighting_transition_reason,
@@ -2649,7 +2657,10 @@ def format_story_visual_overview(scenes: list[dict[str, Any]]) -> str:
         lettering = format_scene_lettering(scene)
         if lettering:
             block += f"\nНадписи в кадре\n{lettering}"
-        purpose = format_end_frame_purpose(scene, has_next_scene=index < len(scenes))
+        if index > 1 and previous_video_frame_is_planned(scenes[index - 2], scene):
+            block += f"\nСтарт. Берём последний кадр видео сцены {index - 1}."
+        carries_into_next = index < len(scenes) and previous_video_frame_is_planned(scene, scenes[index])
+        purpose = format_end_frame_purpose(scene, has_next_scene=index < len(scenes) and not carries_into_next)
         if purpose and (scene_approved_lettering(scene).get("end") or (index < len(scenes) and next_shot_match(scene))):
             if final_pose := str(scene.get("cut_to_next") or "").strip():
                 block += f"\nКонечный кадр. {final_pose}"
@@ -2846,8 +2857,10 @@ def generate_story_production(
     previous_camera_direction = ""
     for index, source_scene in enumerate(scenes_plan):
         scene = dict(source_scene)
-        match = next_shot_match(scenes_plan[index - 1]) if index > 0 else None
+        previous = scenes_plan[index - 1] if index > 0 else {}
+        match = next_shot_match(previous)
         scene["opening_match_pose"] = match[1] if match else ""
+        scene[PREVIOUS_VIDEO_FRAME_KEY] = previous_video_frame_is_planned(previous, scene)
         scene["camera_design"], scene["camera_direction"] = _planned_story_camera(
             scene, index, scene.get(MODE_KEY), previous_camera_direction, approved=True,
             discipline=scene.get("project_slug") == "discipline",
@@ -2978,7 +2991,9 @@ def generate_story_production(
         if scene["opening_match_pose"]:
             start_prompt += " Исходная поза на 0:00 для склейки. " + scene["opening_match_pose"]
         cast = list(scene.get("characters") or [])
-        opening_cast = kling_start_frame_cast(dict(scene, start_frame_characters=candidate.get("start_frame_characters")))
+        opening_cast = kling_start_frame_cast(scene) if scene[PREVIOUS_VIDEO_FRAME_KEY] else kling_start_frame_cast(
+            dict(scene, start_frame_characters=candidate.get("start_frame_characters")),
+        )
         if opening_cast is None:
             opening_cast = kling_start_frame_cast(scene)
         if opening_cast is None:
@@ -2988,6 +3003,7 @@ def generate_story_production(
             scene.get(MODE_KEY) != BOOK_IDEAS
             and index + 1 < len(safe_scenes_plan)
             and next_shot_match(scene) is not None
+            and not safe_scenes_plan[index + 1][PREVIOUS_VIDEO_FRAME_KEY]
         )
         end_lettering = scene_approved_lettering(scene).get("end")
         endpoint = story_camera_endpoint(scene)

@@ -16,7 +16,8 @@ from ..assets import ASSETS
 from ..character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG, character_identity_lines, format_character_short_descriptions, sanitize_character_names_and_keys
 from ..constants import STATE_READY_FOR_PRODUCTION
 from ..camera_direction import (
-    format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, stage_end_frame_prompt, stage_start_frame_prompt,
+    format_end_frame_purpose, format_scene_review, kling_scene_motion_prompt, previous_video_frame_is_planned,
+    stage_end_frame_prompt, stage_start_frame_prompt,
 )
 from ..camera_moves import CAMERA_MOVE_BUTTON
 from ..discipline_modes import BOOK_IDEAS, BOOK_IDEAS_STYLE_REFERENCE, LEARNING, MODE_KEY
@@ -667,6 +668,21 @@ async def _send_next_scene_media_step(update: Update, session: dict) -> None:
 
         has_added_cast = bool(scene.get(SCENE_START_CHARACTER_ADDITIONS_KEY))
         can_continue = not has_added_cast and continuation_source_for_scene(session, scenes, idx) is not None
+        if idx > 0 and previous_video_frame_is_planned(scenes[idx - 1], scene):
+            step_text = (
+                f"По плану старт сцены {idx + 1} берём из последнего кадра видео сцены {idx}.\n"
+                + (
+                    "«ОК» возьмёт этот кадр из утверждённого клипа."
+                    if can_continue
+                    else f"Для продолжения нужен утверждённый клип сцены {idx}."
+                )
+                + "\nЕсли нужен новый старт, отправьте «ПРОМПТ:» или «ФИДБЕК:» с правкой композиции."
+            )
+            await _send_scene_generation_approval(
+                update, step_text, brief,
+                reply_markup=scene_image_approval_markup(session=session),
+            )
+            return
         try:
             request = await _build_scene_start_request(session, scene, idx)
         except (RuntimeError, ValueError, OSError) as exc:
