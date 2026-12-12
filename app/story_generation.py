@@ -1352,6 +1352,15 @@ def enforce_discipline_reconstruction_cast(scenes, character_bible):
         scene["story_character_labels"] = {key: cast[key]["display_name"] for key in ids}
 
 
+def _literary_object_insert(scene):
+    return (
+        scene.get(MODE_KEY) == LITERARY
+        and scene.get("characters") == []
+        and bool(str(scene.get("characters_absent_reason") or "").strip())
+        and bool(str(scene.get("action") or "").strip())
+    )
+
+
 def enforce_discipline_narrative_cast(scenes, project_characters):
     """Bind scenes to their own historical bible or to the regular project cast."""
     historical = [scene for scene in scenes if scene.get(MODE_KEY) == ARCHIVE]
@@ -1380,7 +1389,7 @@ def enforce_discipline_narrative_cast(scenes, project_characters):
                       if character.get("entity_type") != "prop"}
         for scene in scenes:
             ids = list(dict.fromkeys(str(value) for value in scene.get("characters") or []))
-            if not ids or any(key not in named_cast for key in ids):
+            if (not ids and not _literary_object_insert(scene)) or any(key not in named_cast for key in ids):
                 raise ValueError(f"В плане видеоряда для кадра {scene.get('scene', '?')} не удалось определить персонажей книги.")
             scene["characters"] = ids
             scene["story_character_descriptions"] = {key: named_cast[key]["description"] for key in ids}
@@ -2118,6 +2127,14 @@ def generate_story_scene_plan(
             "короткая законченная ключевая реплика, заслуживающая отдельного экранного акцента. "
             "Для остальных поставь accent=false. Надписи добавит монтаж. "
         )
+    cast_instruction = (
+        "В книжной истории для предметного плана без людей укажи characters=[], "
+        "в characters_absent_reason объясни выбор, в visual опиши действие предмета и видимый результат. "
+        "Не добавляй руки или нового героя ради повторного показа предмета. "
+        "Персонажа или предмет одной сцены опиши в ней без отдельного референса. "
+        if narrative_format == LITERARY else
+        "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
+    )
     prompt = (
         "Ты режиссёр короткой немой визуальной истории под уже утверждённую закадровую дорожку. "
         "Верни только JSON-объект с ключами characters, props, scenario_environment, historical_environment и beats. "
@@ -2139,7 +2156,7 @@ def generate_story_scene_plan(
         "Каждый clip_visual: visual, shot_type, camera_direction, location, lighting, color_palette, "
         "grandma_age (young/current/none), cat_present, time_period (present/past), "
         "characters (grandma, cat и/или id из characters), continuity_anchors, location_segment, "
-        "В каждом кадре нужен видимый персонаж, конкретное действие и его наблюдаемое следствие или реакция. Для Дисциплины characters не может быть пустым, characters_absent_reason не разрешает исключений. В крупных предметных планах показывай руки действующего героя, его профиль или плечо и указывай его id; не подменяй действие движением камеры. "
+        f"{cast_instruction}"
         "location_transition (true/false), transition_note, lighting_transition_reason, match_cut, next_start_pose.\n"
         f"Для каждого clip_visual укажи {PREVIOUS_VIDEO_FRAME_KEY} (true/false). Выбери true для продолжения "
         "того же действия с точного последнего кадра предыдущего клипа. Совпадают место, момент, ракурс, "
@@ -2293,6 +2310,10 @@ def generate_story_scene_plan(
         age = _normalize_grandma_age(candidate.get("grandma_age"))
         cat_present = bool(candidate.get("cat_present"))
         chars = [_story_character_id(item) for item in candidate.get("characters") or []]
+        if narrative_format == LITERARY and not chars and (
+            candidate.get("characters") != [] or not str(candidate.get("visual") or "").strip()
+        ):
+            raise ValueError("Для предметного плана книги нужны явный пустой состав и описание действия.")
         if narrative_format == ARCHIVE and not chars:
             raise ValueError("В каждом кадре Дисциплины нужны реальные люди истории или утверждённые герои проекта и понятное действие. Предметный план без персонажа запрещён.")
         if narrative_format == LITERARY and any(item not in character_ids for item in chars):
@@ -2592,7 +2613,7 @@ def generate_story_scene_plan(
     for character in character_bible:
         group = str(character.get("same_person_group") or character["id"])
         group_members.setdefault(group, set()).add(str(character["id"]))
-    if discipline_project and any(not scene.get("characters") for scene in normalized):
+    if discipline_project and any(not scene.get("characters") and not _literary_object_insert(scene) for scene in normalized):
         raise ValueError("В каждом кадре Дисциплины нужен действующий персонаж. Пустой предметный план запрещён.")
     for scene in normalized:
         for character_id in set(str(x) for x in scene.get("characters") or []):
@@ -2608,7 +2629,7 @@ def generate_story_scene_plan(
             group_usage = sum(bool(members.intersection(scene["characters"])) for scene in normalized)
         else:
             group_usage = sum(character_usage.get(member, 0) for member in members)
-        historical_use = discipline_project and character_usage[character_id] and (
+        historical_use = discipline_project and narrative_format != LITERARY and character_usage[character_id] and (
             (narrative_format == ARCHIVE and character.get("story_role") != "modern_epilogue")
             or any(scene["time_period"] == "past" and character_id in scene["characters"] for scene in normalized)
         )
@@ -2627,8 +2648,9 @@ def generate_story_scene_plan(
         documented = discipline_project and planned_prop.get("is_documented_prop") is True
         eligible = documented or (narrative_format in {*STORY_CAST_MODES, DAY_STORY} and not minor_prop.search(name))
         appearances = sum(prop["id"] in scene["story_prop_ids"] for scene in normalized)
+        min_appearances = 1 if documented and narrative_format != LITERARY else 2
         prop["requires_reference"] = bool(
-            eligible and planned_prop.get("is_key_story_prop") is True and appearances >= (1 if documented else 2)
+            eligible and planned_prop.get("is_key_story_prop") is True and appearances >= min_appearances
         )
         prop["asset_uri"] = ""
     character_bible.extend(props)

@@ -692,6 +692,57 @@ def test_story_keeps_motion_and_cut_out_of_opening_image_prompt(monkeypatch):
     assert scene["cut_to_next"] not in following["start_frame_prompt"]
 
 
+def test_literary_insert_and_single_scene_references(monkeypatch):
+    from app.handlers.handlers_state_scene import _required_story_characters
+
+    planner = Mock(return_value=json.dumps({
+        "characters": [{"id": "reader", "display_name": "Читательница", "description": "В синем"}],
+        "props": [{"id": "prop_card", "display_name": "Открытка", "description": "С целым краем",
+                   "is_key_story_prop": True, "is_documented_prop": True}],
+        "scenes": [
+            {"characters": ["reader"], "visual": "Читательница складывает открытку.",
+             "time_period": "past", "props": ["prop_card"]},
+            {"characters": [], "visual": "Бумажные двери открываются и свет падает на камни.",
+             "characters_absent_reason": "Раскрывается бумажная декорация."},
+        ],
+    }))
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", planner)
+    result = story_generation.generate_story_scene_plan(
+        source_story="Открытка.", voiceover_text="Внутри зажёгся свет.", duration_sec=11,
+        alignment={}, project_slug="discipline", discipline_mode=modes.LITERARY,
+    )
+    assert "characters не может быть пустым" not in planner.call_args.args[0]
+    insert = result["json_plan"][1]
+    assert insert["characters"] == [] and insert["story_character_descriptions"] == {}
+    assert len(result["character_bible"]) == 2
+    assert not _required_story_characters({"story_character_bible": result["character_bible"]})
+    story_generation.enforce_discipline_narrative_cast(result["json_plan"], result["character_bible"])
+
+
+@pytest.mark.parametrize("changes", [
+    {"characters": ["missing"]}, {"characters_absent_reason": "  "}, {"action": ""},
+])
+def test_literary_insert_does_not_hide_invalid_cast(changes):
+    scene = {modes.MODE_KEY: modes.LITERARY, "characters": [], "action": "Двери открываются.",
+             "characters_absent_reason": "Работает бумажный механизм.", **changes}
+    with pytest.raises(ValueError, match="персонажей книги"):
+        story_generation.enforce_discipline_narrative_cast([scene], [])
+
+
+@pytest.mark.parametrize("fields", [
+    {"characters": []}, {"visual": "Падают листы."},
+    {"characters": [], "visual": "Падают листы.", "characters_absent_reason": False},
+])
+def test_literary_insert_needs_explicit_direction(monkeypatch, fields):
+    clip = {"characters_absent_reason": "Деталь", **fields}
+    monkeypatch.setattr(story_generation, "gemini_generate_sync", Mock(return_value=json.dumps({"scenes": [clip]})))
+    with pytest.raises(ValueError, match="предметного плана|персонажей книги"):
+        story_generation.generate_story_scene_plan(
+            source_story="Книга.", voiceover_text="Тишина.", duration_sec=4,
+            alignment={}, project_slug="discipline", discipline_mode=modes.LITERARY,
+        )
+
+
 def test_literary_story_reuses_only_approved_recurring_book_characters(monkeypatch, tmp_path):
     from app.handlers import handlers_state_scene as scene_handler
 
