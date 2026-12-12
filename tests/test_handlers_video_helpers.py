@@ -7137,6 +7137,45 @@ def test_waiting_scene_media_requires_all_language_approvals_before_next_scene()
     assert session["state"] == "ready_for_production"
 
 
+def test_video_feedback_uses_selected_start_frame_and_keeps_each_voice(monkeypatch):
+    from app.grandma_video_prompt import build_compact_grandma_video_prompt
+    from app.handlers import handlers_media_scene
+
+    motion = "Action: Grandma folds the sheet.\nCamera: Hold the start-frame view."
+    ru = build_compact_grandma_video_prompt(motion, "Складываю пополам.", "ru")
+    en = build_compact_grandma_video_prompt(motion, "I fold it in half.", "en")
+    scene = {
+        "video_prompt_by_lang": {"ru": ru, "en": en},
+        "image_candidates": [
+            {"kind": "start", "liked": True, "image_b64": _encode_b64(b"selected frame")},
+            {"kind": "start", "image_b64": _encode_b64(b"discarded frame")},
+        ],
+        "video_results_by_lang": {lang: {"video_b64": _encode_b64(b"clip")} for lang in ("ru", "en")},
+    }
+    feedback = "Согнуть пополам, чтобы чистый фарш закрыл помидоры."
+
+    def rewrite(instruction, *, images, model_profile):
+        assert images == [b"selected frame"]
+        assert feedback in instruction
+        return ru.replace("Grandma folds the sheet.", "The left half covers the tomatoes.")
+
+    monkeypatch.setattr(handlers_media_scene, "gemini_generate_sync", rewrite)
+
+    async def direct(update, context, chat_id, action, operation):
+        return await operation()
+
+    monkeypatch.setattr(handlers_state_media, "_call_with_503_retries", direct)
+    session = {"target_languages": ["ru", "en"], "production": {"json_plan": [scene]}}
+    asyncio.run(handlers_state_media._apply_scene_video_feedback(
+        SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock())), None,
+        chat_id=1, session=session, scene=scene, idx=0, feedback=feedback,
+    ))
+    for lang, original in (("ru", ru), ("en", en)):
+        assert scene["video_prompt_by_lang"][lang] == original.replace(
+            "Grandma folds the sheet.", "The left half covers the tomatoes.",
+        )
+
+
 def test_video_feedback_button_after_generated_video_applies_next_text(monkeypatch):
     messages: list[str] = []
     calls: list[str] = []
@@ -7159,7 +7198,7 @@ def test_video_feedback_button_after_generated_video_applies_next_text(monkeypat
             return await result
         return result
 
-    async def _rewrite(current_prompt: str, feedback: str) -> str:
+    async def _rewrite(current_prompt: str, feedback: str, *, scene: dict) -> str:
         calls.append(feedback)
         return f"{current_prompt} // rewritten: {feedback}"
 
@@ -7224,7 +7263,7 @@ def test_speechless_video_feedback_changes_duration_and_strips_voice_lock(monkey
             return await result
         return result
 
-    async def _rewrite(_current_prompt: str, feedback: str) -> str:
+    async def _rewrite(_current_prompt: str, feedback: str, *, scene: dict) -> str:
         return (
             "Grandma pours sauce. "
             "voice_lock_full: female voice Russian language elderly grandmother. "
@@ -7289,7 +7328,7 @@ def test_video_feedback_after_approved_en_changes_only_unapproved_ru(monkeypatch
             return await result
         return result
 
-    async def _rewrite(current_prompt: str, feedback: str) -> str:
+    async def _rewrite(current_prompt: str, feedback: str, *, scene: dict) -> str:
         rewrite_calls.append((current_prompt, feedback))
         return (
             "shot. CHARACTERS SPEAKS: Новая русская фраза\n"
@@ -7366,7 +7405,7 @@ def test_generated_video_lang_feedback_command_updates_only_requested_language(m
             return await result
         return result
 
-    async def _rewrite(current_prompt: str, feedback: str) -> str:
+    async def _rewrite(current_prompt: str, feedback: str, *, scene: dict) -> str:
         rewrite_calls.append((current_prompt, feedback))
         return "shot. CHARACTERS SPEAKS: Новая русская фраза"
 

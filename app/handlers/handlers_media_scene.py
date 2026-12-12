@@ -527,16 +527,27 @@ def _video_policy_prompt_approval_text(
     return base
 
 
-async def _rewrite_video_prompt_by_format_instruction(current_prompt: str, format_instruction: str) -> str:
+async def _rewrite_video_prompt_by_format_instruction(
+    current_prompt: str, format_instruction: str, *, scene: dict,
+) -> str:
     """
     Переписывает video prompt по пользовательскому формату.
     Возвращает только один готовый prompt на английском.
     """
+    frame = await asyncio.to_thread(selected_image_bytes_for_video, scene, kind="start")
+    frame_instruction = (
+        "Приложен выбранный стартовый кадр. Привяжи движение к видимому положению предметов "
+        "с точки зрения зрителя. " if frame else ""
+    )
     prompt = (
         "Перепиши video prompt по фидбеку пользователя.\n"
-        "Верни только один готовый prompt на английском, без пояснений, заголовков и служебных меток.\n"
+        "Верни только готовый prompt. Описание действий и камеры напиши на английском.\n"
         "Не копируй в ответ строки `ФИДБЕК ПОЛЬЗОВАТЕЛЯ`, `ТЕКУЩИЙ VIDEO PROMPT` или похожую разметку.\n"
-        "Сохрани смысл сцены, действие и предметную непрерывность. "
+        f"{frame_instruction}"
+        "Правка пользователя задаёт новое действие там, где она расходится с прежним описанием. "
+        "Для правки физического действия опиши, что именно движется вместе, что остаётся на месте "
+        "и какой результат зритель должен увидеть. Сохрани совместимые с правкой действия. "
+        "Сохрани структуру исходного промпта, язык и текст реплики. "
         "Сохрани указания `Approved camera movement:` и `Foreground motion:` отдельными строками дословно. "
         "Если есть строка `Action timing:`, сохрани её отдельной строкой. Меняй интервалы только по правке темпа или порядка действий; длительность клипа сохрани. "
         "Если фидбек меняет одно из них, используй ту же метку отдельной строкой и запиши новую траекторию. "
@@ -545,7 +556,9 @@ async def _rewrite_video_prompt_by_format_instruction(current_prompt: str, forma
         f"ФИДБЕК ПОЛЬЗОВАТЕЛЯ:\n{format_instruction.strip()}\n\n"
         f"ТЕКУЩИЙ VIDEO PROMPT:\n{current_prompt.strip()}\n"
     )
-    raw = await asyncio.to_thread(gemini_generate_sync, prompt, model_profile=GEMINI_MODEL_PROFILE_EDIT)
+    raw = await asyncio.to_thread(
+        gemini_generate_sync, prompt, images=[frame] if frame else None, model_profile=GEMINI_MODEL_PROFILE_EDIT,
+    )
     return raw.strip()
 
 

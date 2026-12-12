@@ -34,7 +34,7 @@ from ..dish_visuals import (
     build_dish_visual_brief,
     strip_appended_dish_visual_brief,
 )
-from ..grandma_video_prompt import is_compact_grandma_video_prompt
+from ..grandma_video_prompt import is_compact_grandma_video_prompt, localize_compact_grandma_video_prompt
 from ..generation_modes import (
     SYNTAX_PROVIDER_VEO,
     SYNTAX_PROVIDER_KLING,
@@ -5715,7 +5715,10 @@ def _compose_locked_video_prompt(scene: dict, language: str, prompt: str) -> str
     prompt = strip_camera_move_for_composition(scene, prompt)
     if is_compact_grandma_video_prompt(prompt):
         speech = _scene_speech_for_language(scene, language)
-        return prefix_camera_move(scene, _sync_scene_text_into_video_prompt(prompt, speech) if speech else prompt)
+        if not speech:
+            saved = _video_prompt_by_lang_with_candidate_fallback(scene).get(language, "")
+            speech = _speech_from_video_prompt(saved)
+        return prefix_camera_move(scene, localize_compact_grandma_video_prompt(prompt, language, speech))
     if is_reference_generation(scene):
         # Older reference prompts have a trailing cooking/voice policy block.
         # Keep the authored shot and any explicit dialogue, including ambient audio.
@@ -6624,7 +6627,7 @@ async def _apply_scene_video_feedback(
             context,
             chat_id,
             "rewrite_video_prompt_feedback",
-            lambda: _rewrite_video_prompt_by_format_instruction(current, feedback_text),
+            lambda: _rewrite_video_prompt_by_format_instruction(current, feedback_text, scene=scene),
         )
     except ServiceUnavailableRetriesExhaustedError as e:
         await update.message.reply_text(str(e))
@@ -8188,7 +8191,7 @@ async def _scene_media_video_not_ok(
                     context,
                     chat_id,
                     "rewrite_video_prompt_language_feedback",
-                    lambda: _rewrite_video_prompt_by_format_instruction(current, payload),
+                    lambda: _rewrite_video_prompt_by_format_instruction(current, payload, scene=scene),
                 )
             except ServiceUnavailableRetriesExhaustedError as e:
                 await update.message.reply_text(str(e))
@@ -8296,7 +8299,7 @@ async def _scene_media_video_not_ok(
                 context,
                 chat_id,
                 "rewrite_video_prompt_policy_candidate",
-                lambda: _rewrite_video_prompt_by_format_instruction(pending, feedback),
+                lambda: _rewrite_video_prompt_by_format_instruction(pending, feedback, scene=scene),
             )
             _set_scene_policy_candidate(
                 scene,
@@ -9773,7 +9776,7 @@ async def _handle_scene_video_provider_choice_edit_command(
                 context,
                 chat_id,
                 "rewrite_video_prompt_feedback_pending_provider",
-                lambda: _rewrite_video_prompt_by_format_instruction(current, feedback),
+                lambda: _rewrite_video_prompt_by_format_instruction(current, feedback, scene=scene),
             )
         except ServiceUnavailableRetriesExhaustedError as e:
             await _safe_reply_text(update.message, str(e))
@@ -11194,7 +11197,7 @@ async def _handle_waiting_scene_media_state(
                                     context,
                                     chat_id,
                                     "rewrite_video_prompt_generated_language_feedback",
-                                    lambda: _rewrite_video_prompt_by_format_instruction(current, payload),
+                                    lambda: _rewrite_video_prompt_by_format_instruction(current, payload, scene=scene),
                                 )
                             except ServiceUnavailableRetriesExhaustedError as e:
                                 await update.message.reply_text(str(e))

@@ -32,3 +32,17 @@ def is_compact_grandma_video_prompt(prompt: str) -> bool:
         and lines[-2].startswith(_VOICE_PREFIX)
         and lines[-1].startswith("CHARACTERS SPEAKS: ")
     )
+
+
+def localize_compact_grandma_video_prompt(prompt: str, language: str, speech: str) -> str:
+    """Keep edited motion and delivery, restoring the language and its approved line."""
+    lines = prompt.strip().splitlines()
+    tag = re.compile(r"^lang[:=][^\s]+", re.IGNORECASE)
+    if tag.match(lines[0]):
+        lines[0] = tag.sub(f"lang:{language}", lines[0], count=1)
+    else:
+        lines.insert(0, f"lang:{language}")
+    lines[-2] = re.sub(r"(neutral )[^,]+", rf"\g<1>{language_name(language)}", lines[-2], count=1)
+    if speech:
+        lines[-1] = f"CHARACTERS SPEAKS: {speech}"
+    return "\n".join(lines)
