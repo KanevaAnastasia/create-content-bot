@@ -61,6 +61,7 @@ from .handlers_generation_utils import (
 )
 from .handlers_keyboards import DRAFT_BUTTON_SAVE, reply_text_without_keyboard, safe_reply_text
 from .handlers_state_media import send_social_descriptions_for_recipe
+from ..series_theme import FORMAT_THEME_KEY, HOLIDAY_FORMAT_LABEL, apply_holiday_format
 from ..project_modes import PENDING_MODE_KEY, project_mode_rows, project_mode_labels
 from ..discipline_modes import BOSS, LABELS, MODE_KEY, SELECTABLE_STYLE_MODES, SHORT_FORMATS, active_mode, mode_from_label
 from ..directorial_notes import direction_for_session
@@ -634,6 +635,8 @@ def _copy_series_context(source: dict, target: dict) -> None:
 
 
 def _copy_generation_mode_context(source: dict, target: dict) -> None:
+    if FORMAT_THEME_KEY in source:
+        target[FORMAT_THEME_KEY] = source[FORMAT_THEME_KEY]
     if source.get("directorial_notes"):
         target["directorial_notes"] = list(source["directorial_notes"])
     mode = normalize_generation_mode(source.get(GENERATION_MODE_SESSION_KEY))
@@ -1487,6 +1490,7 @@ async def _handle_waiting_generation_mode_state(
         low in {_STORY_REGENERATE_BUTTON.lower(), "перегенерировать историю"}
         and normalize_generation_mode(session.get(GENERATION_MODE_SESSION_KEY)) == GENERATION_MODE_STORY
     )
+    holiday = low == HOLIDAY_FORMAT_LABEL.casefold()
     requested_format = mode_from_label(low)
     if requested_format and session.get(_PROJECT_KEY_SESSION) != "discipline":
         await update.message.reply_text("Этот режим доступен в проекте «Дисциплина».")
@@ -1509,6 +1513,11 @@ async def _handle_waiting_generation_mode_state(
         mode = GENERATION_MODE_STORY
     elif retry_story:
         mode = GENERATION_MODE_STORY
+    elif holiday:
+        if (session.get(_PROJECT_KEY_SESSION) or "grandma_kitchen") != "grandma_kitchen":
+            await update.message.reply_text(f"Формат «{HOLIDAY_FORMAT_LABEL}» доступен в проекте бабушки.")
+            return True
+        mode = GENERATION_MODE_NORMAL
     elif low in {"совет", "advice"}:
         mode = GENERATION_MODE_ADVICE
     elif low in {_GENERATION_MODE_BUTTON_NORMAL.lower(), "normal", "обычная", "обычный режим"}:
@@ -1553,6 +1562,7 @@ async def _handle_waiting_generation_mode_state(
     if mode == GENERATION_MODE_ADVICE and str(session.get(_PROJECT_KEY_SESSION) or "grandma_kitchen") != "grandma_kitchen":
         await update.message.reply_text("Формат «Совет» доступен для проекта бабушки. Выберите проект бабушки и начните снова.")
         return True
+    apply_holiday_format(session, enabled=holiday)
     if not requested_format and not retry_story:
         session.pop(MODE_KEY, None)
     session[GENERATION_MODE_SESSION_KEY] = normalize_generation_mode(mode)
@@ -1560,7 +1570,9 @@ async def _handle_waiting_generation_mode_state(
         mode,
         target_languages_from_env(),
     )
-    if mode == GENERATION_MODE_ADVICE:
+    if holiday:
+        message = "В кадре будет бабушкина кухня с наряженной ёлкой. При сборке добавлю праздничные титры и новогоднюю музыку."
+    elif mode == GENERATION_MODE_ADVICE:
         message = "Формат «Совет»: предложу вопросы дочери на выбор. В первом клипе дочь задаёт вопрос, бабушка сразу отвечает; дальше показываем решение. Языки: " + ", ".join(lang.upper() for lang in session["target_languages"]) + "."
     elif mode == GENERATION_MODE_SILENCE:
         message = "Ок, запускаю silence-режим: один RU-формат, Kling, короткие динамичные кадры."

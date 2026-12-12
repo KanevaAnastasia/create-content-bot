@@ -1,4 +1,7 @@
+import asyncio
+import re
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,6 +27,60 @@ def test_theme_survives_selection_and_is_removed_on_deselect():
     assert direction_for_session(session) == ''
 
 
+def test_standalone_holiday_format_survives_series_skip_and_recipe_setup(monkeypatch):
+    from app.handlers import handlers_state_start as start
+    from app.project_modes import project_mode_labels
+    from app.session_store import _chat_session_cache_payload
+
+    label = "Новогодний у бабушки"
+    assert label in project_mode_labels("grandma_kitchen")
+    assert label not in project_mode_labels("discipline")
+    assert label not in project_mode_labels("other")
+    session = {"selected_project_key": "grandma_kitchen"}
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+    monkeypatch.setattr(start, "SESSIONS", {})
+    monkeypatch.setattr(start, "_ask_series_choice", AsyncMock())
+    asyncio.run(start._handle_waiting_generation_mode_state(
+        update, None, chat_id=1, session=session, text=label,
+    ))
+    assert session["generation_mode"] == "normal"
+    attach_series_to_session(session, None)
+    recipe = {}
+    start._copy_generation_mode_context(session, recipe)
+    start._copy_overlay_title_context(session, recipe)
+    restored = _chat_session_cache_payload(recipe)
+    assert 'series' not in restored
+    assert 'falling snow' in direction_for_session(restored)
+    assert holiday_music(restored['overlay_title_style'])[0].endswith('/17-melodija.mp3')
+    assert not direction_for_session(start._session_for_new_generation(restored))
+
+    asyncio.run(start._handle_waiting_generation_mode_state(
+        update, None, chat_id=1, session=session, text="Обычный",
+    ))
+    assert not direction_for_session(session)
+    assert holiday_music(session.get('overlay_title_style')) is None
+
+
+def test_apply_holiday_format_to_existing_ad_preserves_scene_and_style():
+    from app.series_theme import apply_holiday_format, holiday_scene_prompt
+
+    scene = {"speech_by_lang": {"ru": "Повесим на ёлку!"}}
+    session = {"generation_mode": "advertising", "overlay_title_style": {"title_color": "#2352aa"},
+               "production": {"json_plan": [scene], "overlay_title_style": {"top_margin_ratio": 0.05}}}
+    apply_holiday_format(session)
+    assert session["generation_mode"] == "advertising"
+    assert session["production"]["json_plan"] == [scene]
+    for source in (session, session["production"]):
+        assert source["overlay_title_style"]["series_theme"] == HOLIDAY_THEME
+    assert session["production"]["overlay_title_style"]["top_margin_ratio"] == 0.05
+    assert session["overlay_title_style"]["title_color"] == "#2352aa"
+    prompt = holiday_scene_prompt(session, "Keep the approved action.")
+    assert "garland" in prompt and "falling snow" in prompt
+    assert holiday_scene_prompt(session, prompt) == prompt
+    assert holiday_scene_prompt({}, "Keep the approved action.") == "Keep the approved action."
+    assert holiday_scene_prompt(session, "") == ""
+
+
 @pytest.mark.parametrize('language,title,series', [
     ('ru', 'Имбирное печенье', 'Новогодние рецепты'),
     ('en', 'Gingerbread Cookies', 'Christmas Recipes'),
@@ -40,7 +97,8 @@ def test_holiday_ass_fonts_and_no_leak(tmp_path, language, title, series):
     assert ',SnowCapCyr,' in content
     assert ',Pudelinka,' in content
     series_event = next(line for line in content.splitlines() if line.startswith('Dialogue:') and r'\1c&H5AA63F&' in line)
-    assert series.replace(' ', r'\h').lower() in series_event.lower()
+    visible_series = re.sub(r'\{[^}]*\}', '', series_event).replace(r'\h', ' ')
+    assert visible_series.casefold().endswith(series.casefold())
     assert sum(r'\1c&H5AA63F&' in line for line in content.splitlines()) == 1
     assert title.upper().replace(' ', r'\h') in content
     assert title.replace(' ', r'\h') not in content

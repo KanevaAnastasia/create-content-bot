@@ -70,10 +70,14 @@ def direction_for_session(session, *, inline_source=None):
     if inline_source is not None:
         inline_notes = split_notes(inline_source)[1]
         notes = [note for note in notes if note not in inline_notes]
-    from .series_theme import HOLIDAY_DIRECTION, HOLIDAY_THEME, theme_from_session
+    from .series_theme import FORMAT_THEME_KEY, HOLIDAY_DIRECTION, HOLIDAY_FORMAT_LABEL, HOLIDAY_THEME, theme_from_session
     prefix = RULE if inline_source is None else 'Дополнительные режиссёрские ремарки:\n'
     direction = prefix + json.dumps(notes, ensure_ascii=False) if notes else ''
     if theme_from_session(session) == HOLIDAY_THEME:
+        if session.get(FORMAT_THEME_KEY) == HOLIDAY_THEME:
+            direction += f"\nФормат «{HOLIDAY_FORMAT_LABEL}»."
+        else:
+            direction += "\nRussian series: Новогодние рецепты; English series: Christmas Recipes."
         direction += '\n' + HOLIDAY_DIRECTION
     return direction
 

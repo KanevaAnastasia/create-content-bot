@@ -211,7 +211,7 @@ from ..post_production import (
     build_word_synced_subtitle_cues,
     probe_video_bytes_dimensions,
 )
-from ..series_theme import HOLIDAY_THEME, THEME_KEY, holiday_music
+from ..series_theme import HOLIDAY_THEME, THEME_KEY, holiday_music, holiday_scene_prompt
 from ..project_profiles import (
     DISCIPLINE_HASHTAGS_FIXED_EN,
     DISCIPLINE_HASHTAGS_FIXED_RU,
@@ -7103,6 +7103,7 @@ async def _build_scene_start_request(session: dict, scene: dict, idx: int) -> Sc
     if not raw_mode:
         prompt = compact_generated_frame_prompt(prompt)
     prompt = apply_scene_visual_text_policy(prompt, opening_scene, "start")
+    prompt = holiday_scene_prompt(session, prompt)
     return SceneFrameRequest(
         prompt, scene_refs,
         {"scene": len(scene_reference_images), "user": len(user_reference_images),
@@ -7591,6 +7592,7 @@ def _build_scene_end_request(session: dict, scene: dict) -> SceneFrameRequest | 
         # _image_end_scene_prompt already describes the role of the start image.
         end_full = compact_generated_frame_prompt(f"{end_full}\n\n{_SCENE_FRAME_OVERLAY_RULE}")
     end_full = apply_scene_visual_text_policy(end_full, scene, "end")
+    end_full = holiday_scene_prompt(session, end_full)
     return SceneFrameRequest(
         end_full, end_references,
         {"start_frame": int(bool(start_bytes)), "scene": len(current_scene_refs),
@@ -8724,6 +8726,7 @@ async def _scene_media_video_ok(
         if language == "en" and isinstance(budget_meta, dict) and str(budget_meta.get("status") or "") == "prompt_tempo_boost":
             prompt_local = _boost_scene_prompt_delivery(prompt_local, language)
         prompt_local = _ensure_advertising_product_video_lock(scene, prompt_local)
+        prompt_local = holiday_scene_prompt(session, prompt_local)
         if not is_reference_generation(scene):
             prompt_local = _force_video_prompt_aspect_ratio(prompt_local, aspect_ratio)
         prompt_local = kling_scene_motion_prompt(scene, language, prompt_local, provider=syntax_provider)

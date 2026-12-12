@@ -5,21 +5,56 @@ from pathlib import Path
 
 HOLIDAY_THEME = "grandma_christmas"
 THEME_KEY = "series_theme"
+FORMAT_THEME_KEY = "format_theme"
+HOLIDAY_FORMAT_LABEL = "Новогодний у бабушки"
 _active_theme = ContextVar("series_render_theme", default="")
-HOLIDAY_DIRECTION = (
-    "SERIES ART DIRECTION (visual only, never spoken): In EVERY scene and every start/end frame, "
+HOLIDAY_DECOR = (
     "Keep the same room decorated with a Soviet-era multicoloured electric garland, a Christmas tree decorated with "
     "vintage Soviet glass ornaments, and a window with falling snow outside. "
     "Use consistent placement of the same decorations throughout Grandma's kitchen. "
-    "Show only the portions of these decorations that naturally fit behind the close foreground action. Never widen the camera to fit the whole tree, window or room into every shot. "
-    "Preserve the recipe actions and characters. Russian series: Новогодние рецепты; "
-    "English series: Christmas Recipes. Do not generate lettering inside images."
+    "Show only the portions of these decorations that naturally fit behind the close foreground action. Never widen the camera to fit the whole tree, window or room into every shot."
+)
+HOLIDAY_DIRECTION = (
+    "Art direction (visual only, never spoken). In EVERY scene and every start/end frame: "
+    + HOLIDAY_DECOR + " Preserve the planned actions and characters. Do not generate lettering inside images."
 )
 
 
 def theme_from_session(session):
+    if session.get(FORMAT_THEME_KEY) == HOLIDAY_THEME:
+        return HOLIDAY_THEME
     series = session.get("series") or {}
     return series.get(THEME_KEY, "") if isinstance(series, dict) else ""
+
+
+def sync_render_theme(session):
+    theme = theme_from_session(session)
+    for source in (session, session.get("production")):
+        if not isinstance(source, dict):
+            continue
+        style = dict(source.get("overlay_title_style") or {})
+        if theme:
+            style[THEME_KEY] = theme
+        else:
+            style.pop(THEME_KEY, None)
+        if style:
+            source["overlay_title_style"] = style
+        else:
+            source.pop("overlay_title_style", None)
+
+
+def apply_holiday_format(session, *, enabled=True):
+    if enabled:
+        session[FORMAT_THEME_KEY] = HOLIDAY_THEME
+    elif not session.pop(FORMAT_THEME_KEY, None):
+        return
+    sync_render_theme(session)
+
+
+def holiday_scene_prompt(session, prompt):
+    if not prompt or theme_from_session(session) != HOLIDAY_THEME or HOLIDAY_DECOR in prompt:
+        return prompt
+    return f"{prompt}\n\nBackground direction (never spoken): {HOLIDAY_DECOR}"
 
 
 def themed_fonts(func):

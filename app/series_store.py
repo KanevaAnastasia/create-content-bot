@@ -12,6 +12,7 @@ from sqlalchemy import select
 from .character_catalog import GRANDMA_KITCHEN_PROJECT_SLUG
 from .db import SessionLocal
 from .models import ContentSeries, Project
+from .series_theme import sync_render_theme
 
 
 SERIES_SESSION_KEY = "series"
@@ -230,14 +231,6 @@ def attach_series_to_session(session: dict[str, Any], payload: SeriesPayload | N
         session.pop("project_voice_id", None)
     if payload is not None and payload.narrator_voice_id:
         session["series_voice_id"] = payload.narrator_voice_id
-    style = dict(session.get("overlay_title_style") or {})
-    style.pop("series_theme", None)
-    if payload is not None and payload.series_theme:
-        style["series_theme"] = payload.series_theme
-    if style:
-        session["overlay_title_style"] = style
-    else:
-        session.pop("overlay_title_style", None)
     if payload is None:
         for key in (
             SERIES_SESSION_KEY,
@@ -248,9 +241,11 @@ def attach_series_to_session(session: dict[str, Any], payload: SeriesPayload | N
             SERIES_RENDER_COUNTER_ADVANCED_SESSION_KEY,
         ):
             session.pop(key, None)
+        sync_render_theme(session)
         return
     data = payload.as_session_dict()
     session[SERIES_SESSION_KEY] = data
+    sync_render_theme(session)
     session[SERIES_TITLE_BY_LANG_SESSION_KEY] = data["title_by_lang"]
     session[SERIES_VIDEO_INDEX_SESSION_KEY] = data["video_index"]
     session[SERIES_TOTAL_VIDEOS_SESSION_KEY] = data["total_videos"]

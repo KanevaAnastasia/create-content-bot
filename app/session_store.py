@@ -19,6 +19,7 @@ from .generation_store import (
 from .historical_people import HISTORICAL_VISUAL_REFERENCES_SESSION_KEY
 from .models import ChatSession, GenerationArtifact, GenerationRun, Scene
 from .scene_media_store import persist_scene_video_prompts, rebuild_production_session, rebuild_scene_db_ids_for_session
+from .series_theme import FORMAT_THEME_KEY
 
 logger = logging.getLogger("bot.session")
 
@@ -42,6 +43,7 @@ _RUN_PENDING_SESSION_KEYS = (
     "social_descriptions_pending",
 )
 _CHAT_SESSION_CACHE_KEYS = {
+    FORMAT_THEME_KEY,
     "_syntax_durable_update_id",
     "advertising_queue_product_id",
     "discipline_queue_idea_id",
