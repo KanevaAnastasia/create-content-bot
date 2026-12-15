@@ -11,6 +11,7 @@ from typing import Any
 from .advertising_speech import (
     AdviceDialogueReviewRequired, regenerate_advice_dialogue, review_advertising_scene_speech, validate_scene_speech,
 )
+from . import opening_hooks
 from .advertising_style import ADVERTISING_SCRIPT_RULES
 from .grandma_editorial import GRANDMA_STORY_RULES, GRANDMA_PRODUCTION_RULES
 from .camera_direction import (
@@ -159,7 +160,8 @@ def generate_advertising_campaigns(
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
     from .directorial_notes import RULE
-    prompt = RULE + advertising_editorial_rules(product_brief, source_text) + ADVERTISING_SCRIPT_RULES + prompt
+    prompt = (RULE + advertising_editorial_rules(product_brief, source_text) + ADVERTISING_SCRIPT_RULES
+              + opening_hooks.hook_rules(opening_hooks.CAMPAIGNS) + prompt)
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     source = data.get("campaigns") if isinstance(data.get("campaigns"), list) else []
@@ -212,7 +214,7 @@ def generate_advertising_post_package(
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
     from .directorial_notes import RULE
-    prompt = RULE + advertising_editorial_rules(product_brief, source_text) + prompt
+    prompt = RULE + advertising_editorial_rules(product_brief, source_text) + opening_hooks.hook_rules(opening_hooks.AD) + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)
     product_lock = advertising_product_lock_ru(product_brief)
@@ -278,7 +280,7 @@ def regenerate_advertising_post_text(
             indent=2,
         )
     )
-    prompt = advertising_editorial_rules(product_brief, source_text) + prompt
+    prompt = advertising_editorial_rules(product_brief, source_text) + opening_hooks.hook_rules(opening_hooks.AD) + prompt
     post_text = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE, editorial_plain_text=True).strip()
     post_text = re.sub(r"^```(?:markdown|text)?\s*|\s*```$", "", post_text, flags=re.IGNORECASE)
     post_text = re.sub(r"(?<!\w)#[^\s#]+", "", post_text, flags=re.UNICODE)
@@ -461,7 +463,7 @@ def generate_advertising_scene_plan(
     from .directorial_notes import RULE
     prompt = (
         RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + advertising_editorial_rules(product_brief, source_text)
-        + ADVERTISING_SCRIPT_RULES + prompt
+        + ADVERTISING_SCRIPT_RULES + opening_hooks.hook_rules(opening_hooks.AD) + prompt
     )
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     data = extract_json_object(raw)

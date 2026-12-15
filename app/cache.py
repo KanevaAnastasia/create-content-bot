@@ -11,6 +11,8 @@ import hashlib
 import json
 from typing import Any
 
+from .text_settings import LEGACY_GUEST_TEXT
+
 _concepts: dict[str, Any] = {}
 _recipe_steps: dict[str, Any] = {}
 _recipe_full: dict[str, Any] = {}
@@ -20,7 +22,8 @@ _viral_concept_brief: dict[str, Any] = {}
 
 
 def _key(*parts: Any) -> str:
-    payload = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
+    # Guest and author prompts can differ for identical input.
+    payload = json.dumps((LEGACY_GUEST_TEXT.get(), parts), ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 

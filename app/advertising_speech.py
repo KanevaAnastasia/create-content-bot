@@ -2,6 +2,7 @@
 import json
 import re
 
+from . import opening_hooks
 from .advertising_style import ADVERTISING_SCRIPT_RULES, advice_dialogue
 from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
 from .prose_review import prose_issues
@@ -44,6 +45,7 @@ def review_advertising_scene_speech(scenes: list[dict], context: dict, *, genera
     prompt = with_writing_style(
         "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА. Ты редактор озвучки. Вычитай весь черновик как одну устную историю.\n"
         + ADVERTISING_SCRIPT_RULES
+        + opening_hooks.hook_rules(opening_hooks.AD_REVIEW)
         + "Проверь, зачем дослушивать начало и что каждая реплика даёт по сравнению с уже видимым действием. "
         "Замени слабые реплики. Оставь сильные дословно. Используй только утверждённые действия и факты из задания. "
         'Верни только исправления в JSON {"speech_edits": [{"scene": 2, "issue": "конкретный недостаток", "speech_ru": "новая реплика"}]}. '
@@ -97,7 +99,8 @@ def regenerate_advice_dialogue(scene: dict, context: dict, minimum: int) -> list
     from .advertising_generation import advertising_editorial_rules
 
     prompt = advertising_editorial_rules(context["product_brief"], context["source_text"]) + (
-        "Перепиши только вопрос взрослой дочери и ответ бабушки в первой сцене. "
+        opening_hooks.hook_rules(opening_hooks.AD)
+        + "Перепиши только вопрос взрослой дочери и ответ бабушки в первой сцене. "
         f"Вместе реплики должны содержать не менее {minimum} символов с пробелами. "
         "Дочь обращается «Мам» и спрашивает о конкретной проблеме, бабушка отвечает по существу и объясняет, что покажет. "
         "Сохрани действие в кадре, смысл рекламной идеи и факты о товаре. Добавляй конкретные детали по смыслу. "

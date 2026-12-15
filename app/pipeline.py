@@ -70,6 +70,7 @@ from .scene_utils import (
     normalize_recipe_steps,
     normalize_scenes_for_pipeline,
 )
+from . import opening_hooks
 from .viral_retention import enrich_scenes_with_retention, normalize_viral_concept_brief, review_first_phrase
 from .visual_props import append_visual_prop_descriptions
 from .grandma_scene_contract import (
@@ -1584,7 +1585,7 @@ async def generate_viral_concept_brief(
     if not body:
         raise ValueError("Empty full_recipe_text for viral brief.")
     analytics_feedback = dict(analytics_feedback or {})
-    analytics_feedback["editorial_policy_revision"] = "grandma_retention_2026_11_23"
+    analytics_feedback["editorial_policy_revision"] = "opening_hooks_2026_12_16"
     if editorial_context:
         analytics_feedback["editorial_context"] = editorial_context
     cached = get_viral_concept_brief(
@@ -2238,6 +2239,7 @@ def _build_silence_scenes_plan_prompt(
     return (
         "Return ONLY a JSON array of 5-8 objects. No markdown.\n"
         "Build a silent Kling image-to-video scene plan for a cozy grandma recipe.\n"
+        f"{opening_hooks.visual_hook_rules()}"
         "This is NOT a viral dialogue plan. Do not write speech, voiceover, lip sync, captions, hooks, or voice locks.\n"
         "Write action, recipe_step, visual_description, and sound_design in Russian for Telegram approval.\n"
         "Every scene must clearly reflect a concrete recipe operation and name the exact visible ingredients or dish state from the recipe.\n"
@@ -2421,6 +2423,7 @@ def _build_long_scenes_plan_prompt(
     return (
         "Return ONLY a JSON array of scene objects. No markdown.\n"
         "Build a LONG HORIZONTAL detailed cooking video plan for a cozy grandma recipe.\n"
+        f"{opening_hooks.hook_rules(opening_hooks.RECIPE)}"
         "The final video must be at least 3 minutes 10 seconds. To guarantee this, return at least "
         f"{LONG_MIN_VEO_SCENES} scenes with model='veo3_fast', duration_sec=8, aspect_ratio='16:9'. "
         f"You may add up to {LONG_MAX_KLING_INSERTS} extra model='kling_3_0' insert scenes, duration_sec 3-4, "

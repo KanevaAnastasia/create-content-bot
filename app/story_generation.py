@@ -27,6 +27,7 @@ from .camera_direction import (
     story_requires_ending_still,
 )
 from .day_story_silent import SILENT_KEY
+from . import opening_hooks
 from .discipline_craft import DISCIPLINE_CAMERA_RULES, MOTION_RULES
 from .discipline_modes import (
     ARCHIVE, BOOK_IDEAS, BOSS, DAY_STORY, FLEXIBLE_SHOT_MODES, FLOW, FORK, LABELS, LEARNING, LITERARY, MODE_KEY, REFRAME, SELECTABLE_STYLE_MODES,
@@ -479,7 +480,8 @@ def _revise_story_voiceover(payload: dict[str, Any], format_direction: str) -> s
         for key in ("previous_title", "previous_voiceover", "previous_feedback", "user_feedback")
     }, ensure_ascii=False, indent=2)
     prompt = (
-        "Отредактируй previous_voiceover по user_feedback. Верни строгий JSON с ключами title и voiceover_text. "
+        opening_hooks.hook_rules(opening_hooks.STORY)
+        + "Отредактируй previous_voiceover по user_feedback. Верни строгий JSON с ключами title и voiceover_text. "
         "Внеси каждую запрошенную правку непосредственно в озвучку. Если пользователь просит добавить "
         "вопрос и объяснение в конце, поставь вопрос в финальный блок и сразу ответь конкретно. "
         "Для локальной правки сохрани остальные формулировки и заголовок. Если нужен новый хук, "
@@ -574,7 +576,7 @@ def generate_story_voiceover(
     if direction:
         prompt += "\nПриоритетная структура выбранного формата:\n" + direction
     from .directorial_notes import RULE
-    prompt = RULE + prompt
+    prompt = RULE + opening_hooks.hook_rules(opening_hooks.STORY) + prompt
     from .discipline_modes import BOSS_PILOT, BOSS_PILOT_DIALOGUE
 
     if discipline_mode == BOSS and payload["source_story"] == BOSS_PILOT and not user_feedback and not previous_text:
@@ -2218,7 +2220,8 @@ def generate_story_scene_plan(
             "При отсутствии изображения нужного возраста или версии назови реконструкцией соответствующий образ, "
             "опирайся на ближайший надёжный источник и подтверждённые детали. Источники не выдумывай. "
         )
-    prompt = RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES + discipline_instructions + prompt
+    prompt = (RULE + CAMERA_STAGING_RULES + SCENE_REVIEW_PLANNING + SHOT_DIRECTION_RULES
+              + opening_hooks.visual_hook_rules() + discipline_instructions + prompt)
     raw = gemini_generate_sync(
         prompt,
         model_profile=GEMINI_MODEL_PROFILE_CREATIVE,

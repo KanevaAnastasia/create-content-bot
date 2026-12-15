@@ -14,6 +14,7 @@ import re
 from typing import Any
 
 from .llm_payload import scene_context
+from . import opening_hooks
 from .assets import ASSETS
 from .character_catalog import character_prompt_catalog, disabled_romantic_subplot, maybe_choose_romantic_subplot
 from .llm_utils import GEMINI_MODEL_PROFILE_CREATIVE, gemini_generate_sync
@@ -185,7 +186,8 @@ def _dialogue_feedback_hint(feedback: str) -> dict[str, Any]:
 
 def build_concepts_prompt(idea: str, feedback: str, previous: list[Any]) -> str:
     return (
-        "Ты создаешь вирусные концепты рецептов.\n\n"
+        opening_hooks.hook_rules(opening_hooks.CONCEPTS)
+        + "Ты создаешь вирусные концепты рецептов.\n\n"
         f"ИДЕЯ:\n{idea}\n\n"
         f"ФИДБЕК:\n{feedback or '-'}\n\n"
         f"ПРЕДЫДУЩИЕ ВАРИАНТЫ:\n{json.dumps(previous, ensure_ascii=False)}\n\n"
@@ -298,7 +300,9 @@ def build_viral_concept_brief_prompt(
         "analytics_feedback": analytics_feedback or {},
     }
     return (
-        GRANDMA_STORY_RULES + GRANDMA_OBSERVED_EXAMPLES + GRANDMA_RETENTION_REVIEW_RULES + "Ты сценарный редактор уютного food/cartoon-блога с бабушкой, котом и домашними рецептами.\n"
+        GRANDMA_STORY_RULES + GRANDMA_OBSERVED_EXAMPLES + GRANDMA_RETENTION_REVIEW_RULES
+        + opening_hooks.hook_rules(opening_hooks.BRIEF)
+        + "Ты сценарный редактор уютного food/cartoon-блога с бабушкой, котом и домашними рецептами.\n"
         "Нужно подготовить Viral Concept Brief ДО генерации сцен: ролик должен удерживать внимание, "
         "но не превращаться в агрессивный кликбейт.\n\n"
         "Стиль: уют, бабушка, кот, домашняя еда, семейность, тепло, мультяшность, аппетитность. "
@@ -521,8 +525,10 @@ def build_scenes_plan_payload(
 
 def build_scenes_plan_prompt(payload: dict[str, Any]) -> str:
     if payload.get("previous_scenes"):
+        opening = (opening_hooks.hook_rules(opening_hooks.RECIPE)
+                   if payload.get("editable_scene_number") in (None, 1) else "")
         return (
-            "Отредактируй последнюю версию кулинарного сценария из previous_scenes. "
+            opening + "Отредактируй последнюю версию кулинарного сценария из previous_scenes. "
             "Примени feedback. При противоречии следуй latest_feedback. Рецепт служит источником фактов. "
             "Сохрани не затронутые правкой поля дословно, включая реплики, действия, состав персонажей, "
             "ракурсы, длительность и состояние еды на стыках. Сохрани порядок и номера сцен, "
@@ -533,7 +539,9 @@ def build_scenes_plan_prompt(payload: dict[str, Any]) -> str:
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         )
     return (
-        GRANDMA_STORY_RULES + GRANDMA_OBSERVED_EXAMPLES + GRANDMA_RETENTION_REVIEW_RULES + "Ты режиссер вирусного кулинарного Shorts. По ПОЛНОМУ тексту рецепта ниже построй сценарий из 3–6 сцен.\n"
+        GRANDMA_STORY_RULES + GRANDMA_OBSERVED_EXAMPLES + GRANDMA_RETENTION_REVIEW_RULES
+        + opening_hooks.hook_rules(opening_hooks.SCENES)
+        + "Ты режиссер вирусного кулинарного Shorts. По ПОЛНОМУ тексту рецепта ниже построй сценарий из 3–6 сцен.\n"
         "Return ONLY valid JSON array of scenes. No markdown.\n"
         "Для этого ответа аудит каталогов выполняй внутренне с учётом brief; не добавляй объект аудита вне массива. В каждом объекте сцены обязательно сохрани camera_design. "
         "В framing опиши исходную композицию. В foreground_motion укажи движение на переднем плане, если запланировано.\n"

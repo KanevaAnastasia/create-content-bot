@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from . import opening_hooks
 from .ai_approval_service import _resolve_ffmpeg
 from .db import SessionLocal
 from .elevenlabs_tts import generate_elevenlabs_speech
@@ -146,6 +147,7 @@ def generate_discipline_intro_dialogue(
 Верни только JSON:
 {{"{first_key}": "...", "{second_key}": "..."}}
 """.strip()
+    prompt = opening_hooks.hook_rules(opening_hooks.INTRO) + prompt
     raw = gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE)
     payload = extract_json_object(raw)
     first_line = _clean_line(payload.get(first_key))

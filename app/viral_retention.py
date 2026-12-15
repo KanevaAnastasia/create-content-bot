@@ -7,6 +7,7 @@ retention review to scene dictionaries without calling external services.
 from __future__ import annotations
 
 import re
+from itertools import chain, zip_longest
 from typing import Any
 
 
@@ -144,8 +145,13 @@ def _string_list(value: Any) -> list[str]:
 def normalize_hooks(raw_hooks: Any, concept: str) -> dict[str, list[str]]:
     """Preserve actual editorial proposals; never invent filler to satisfy a quota."""
     source = raw_hooks if isinstance(raw_hooks, dict) else {}
-    return {key: list(dict.fromkeys(_string_list(source.get(key))))
+    return {key: list(dict.fromkeys(_hook_strings(source.get(key))))
             for key in ("emotional", "intrigue", "useful", "cliffhanger")}
+
+
+def _hook_strings(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else [value]
+    return [s.strip() for s in items if isinstance(s, str) and s.strip()]
 
 
 def flatten_hooks(hooks: dict[str, list[str]]) -> list[str]:
@@ -155,6 +161,24 @@ def flatten_hooks(hooks: dict[str, list[str]]) -> list[str]:
             if hook and hook not in out:
                 out.append(hook)
     return out
+
+
+def _alternative_hooks(ranked: Any, groups: dict[str, list[str]], winner: str, main: str) -> list[str]:
+    """Prefer the editor's ranking, then sample each category before repeating one."""
+    def key(line: str) -> str:
+        return " ".join(re.findall(r"\w+", line.casefold().replace("ё", "е")))
+
+    seen = {"", key(winner), key(main)}
+    alternatives = []
+    fallback = chain.from_iterable(zip_longest(*groups.values(), fillvalue=""))
+    for line in chain(_hook_strings(ranked), fallback):
+        normalized = key(line)
+        if normalized not in seen:
+            alternatives.append(line)
+            seen.add(normalized)
+            if len(alternatives) == 3:
+                break
+    return alternatives
 
 
 def _word_count(text: str) -> int:
@@ -302,7 +326,7 @@ def normalize_viral_concept_brief(
         or "крупный план готового блюда, бабушка рядом, кот реагирует на запах",
         "first_frame_type": first_frame_type,
         "hooks": hooks,
-        "alternative_hooks": flatten_hooks(hooks)[:3],
+        "alternative_hooks": _alternative_hooks(raw.get("alternative_hooks"), hooks, strongest_first_phrase, main_hook),
         "final_phrases": final_phrases[:3],
         "payoff_type": payoff_type,
         "brand_integration_plan": brand_plan,

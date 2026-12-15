@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from .character_catalog import character_prompt_catalog, format_character_short_descriptions, sanitize_character_names_and_keys
+from .text_settings import LEGACY_GUEST_TEXT
 
 
 def _safe_text(value: Any) -> str:
@@ -351,7 +352,11 @@ def format_viral_concept_brief(brief: dict[str, Any] | None) -> str:
         return "VIRAL CONCEPT BRIEF:\n—"
     analysis = brief.get("analysis") if isinstance(brief.get("analysis"), dict) else {}
     hooks = brief.get("hooks") if isinstance(brief.get("hooks"), dict) else {}
-    hook_text = "\n".join(_hook_lines(hooks)) or "—"
+    ranked = brief.get("alternative_hooks")
+    if isinstance(ranked, list) and not LEGACY_GUEST_TEXT.get():
+        hook_text = "\n".join(f"{i}. {line}" for i, line in enumerate(ranked, 1)) or "—"
+    else:
+        hook_text = "\n".join(_hook_lines(hooks)) or "—"
     brand_plan = _safe_text(brief.get("brand_integration_plan")) or "—"
     audience_type = _scene_audience_label(brief.get("dish_audience_type"))
     family_cast_plan = _safe_text(brief.get("family_cast_plan")) or "—"

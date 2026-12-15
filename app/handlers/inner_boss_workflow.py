@@ -13,6 +13,7 @@ from uuid import UUID, uuid4, uuid5
 
 from telegram import ReplyKeyboardMarkup
 
+from .. import opening_hooks
 from ..camera_direction import (
     CAMERA_PRESET_IDS, VIDEO_LIGHTING_CONTINUITY, append_story_camera_endpoint, effective_camera_move,
     prefix_camera_move, select_camera_move,
@@ -160,7 +161,8 @@ def draft_script(idea: str) -> str:
 
     return str(extract_json_object(gemini_generate_sync(
         with_writing_style(
-            CAMERA_STAGING_RULES + DISCIPLINE_CAMERA_RULES + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
+            CAMERA_STAGING_RULES + DISCIPLINE_CAMERA_RULES + opening_hooks.hook_rules(opening_hooks.BOSS)
+            + "Верни JSON с полем script. Разбей идею на столько последовательных сцен, сколько требует действие. "
             "Все заголовки строго «Сцена N. Название · 7 секунд», подставь длительность от 3 до 15 секунд. "
             "Внутри сцены чередуй описания действия и отдельные реплики в порядке монтажа. "
             "После описания действия пиши отдельной строкой «Движение камеры: код». "
@@ -201,9 +203,11 @@ def revise_scene(scene: dict, feedback: str) -> str:
     from ..writing_style import with_writing_style
 
     data = {"current_scene": scene["title"] + "\n" + scene["body"], "feedback": feedback}
+    header = SCRIPT_HEADER.match(scene["title"])
+    opening = opening_hooks.hook_rules(opening_hooks.BOSS) if header and header[1] == "1" else ""
     raw = gemini_generate_sync(
         with_writing_style(
-            'Верни JSON {"scene":"..."} с полным текстом только этой сцены. '
+            opening + 'Верни JSON {"scene":"..."} с полным текстом только этой сцены. '
             "Примени только правку. Сохрани неизменённые реплики дословно, все действия, "
             "звуки и титры на своих местах. Оставь заголовок и длительность, если их не просят изменить. "
             "Реплики оформляй Босс: «...» и Герой: «...». "
