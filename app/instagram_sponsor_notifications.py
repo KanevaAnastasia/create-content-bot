@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timezone
+from random import choice
 
 from sqlalchemy import select
 
@@ -16,6 +17,14 @@ from .publications import GRANDMA_PROJECT_SLUG, PUBLICATION_STATUS_PUBLISHED, SY
 
 _STATE = "instagram_sponsor_notification"
 _RECIPIENT = "@ruslan_syntxai"
+_ORIGINAL_PHRASE = "Здравствуйте, вышел новый ролик, вот ссылка:"
+PHRASES = (
+    _ORIGINAL_PHRASE,
+    "Добрый день! Вот ещё один ролик:",
+    "Здравствуйте! Делюсь ссылкой на новое видео:",
+    "Руслан, добрый день! Опубликовала новый ролик:",
+    "Здравствуйте, Руслан! Новый ролик уже в Instagram:",
+)
 _PERMALINK = re.compile(r"https://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+/?")
 logger = logging.getLogger(__name__)
 
@@ -24,10 +33,11 @@ def queue_notification(job: PublicationJob) -> None:
     """Record intent in the same commit that records Instagram success."""
     if (job.platform == "instagram" and job.project.slug == GRANDMA_PROJECT_SLUG
             and job.external_post_id and SYNTX_INSTAGRAM_MENTION.search(job.description or "")):
-        job.payload_json = {**(job.payload_json or {}), _STATE: {"status": "pending", "target": _RECIPIENT}}
+        state = {"status": "pending", "target": _RECIPIENT, "phrase": choice(PHRASES)}
+        job.payload_json = {**(job.payload_json or {}), _STATE: state}
 
 
-async def _send_message(target: str, url: str, random_id: int) -> None:
+async def _send_message(target: str, message: str, random_id: int) -> None:
     from telethon import functions, types, utils
     from telethon.errors import RandomIdDuplicateError
 
@@ -41,7 +51,7 @@ async def _send_message(target: str, url: str, random_id: int) -> None:
         try:
             await client(functions.messages.SendMessageRequest(
                 peer=utils.get_input_peer(recipient),
-                message=f"Здравствуйте, вышел новый ролик, вот ссылка: {url}",
+                message=message,
                 random_id=random_id,
             ))
         except RandomIdDuplicateError:
@@ -64,7 +74,8 @@ def _deliver(job: PublicationJob, state: dict) -> None:
             raise ValueError("Instagram permalink is unavailable")
         job.payload_json = {**job.payload_json, "external_post_url": url}
     random_id = int.from_bytes(job.id.bytes[:8], byteorder="big", signed=True)
-    asyncio.run(asyncio.wait_for(_send_message(state["target"], url, random_id), timeout=20))
+    phrase = state.get("phrase") or _ORIGINAL_PHRASE
+    asyncio.run(asyncio.wait_for(_send_message(state["target"], f"{phrase} {url}", random_id), timeout=20))
 
 
 def deliver_pending_notifications(session_factory, *, limit: int) -> None:
@@ -95,6 +106,7 @@ def deliver_pending_notifications(session_factory, *, limit: int) -> None:
                 state = {
                     "status": "sent",
                     "target": state["target"],
+                    "phrase": state.get("phrase") or _ORIGINAL_PHRASE,
                     "sent_at": datetime.now(timezone.utc).isoformat(),
                 }
             job.payload_json = {**job.payload_json, _STATE: state}

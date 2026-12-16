@@ -16,6 +16,7 @@ from app.models import Project, PublicationJob
 
 PERMALINK = "https://www.instagram.com/reel/Dxyz123_/"
 TARGET = "@ruslan_syntxai"
+ORIGINAL = "Здравствуйте, вышел новый ролик, вот ссылка:"
 
 
 @pytest.fixture
@@ -54,13 +55,13 @@ def test_due_worker_notifies_only_after_commit_and_once(publication, monkeypatch
     publish = Mock(return_value="media-1")
     monkeypatch.setattr(publishers, "_publish_instagram", publish)
 
-    async def send(target, url, random_id):
+    async def send(target, message, random_id):
         with sessions() as session:
             job = session.get(PublicationJob, job_id)
             assert job.status == "published"
             assert job.external_post_id == "media-1"
         assert target == TARGET
-        assert url == PERMALINK
+        assert message == f"{job.payload_json['instagram_sponsor_notification']['phrase']} {PERMALINK}"
         assert random_id
 
     delivery = AsyncMock(side_effect=send)
@@ -71,6 +72,37 @@ def test_due_worker_notifies_only_after_commit_and_once(publication, monkeypatch
     assert publishers.publish_due_publication_jobs() == []
     publish.assert_called_once()
     delivery.assert_awaited_once()
+
+
+@pytest.mark.parametrize("index", range(5))
+def test_each_phrase_can_be_sent(publication, monkeypatch, index):
+    from app import instagram_sponsor_notifications as notices
+
+    assert len(set(notices.PHRASES)) == len(notices.PHRASES) == 5
+    assert ORIGINAL in notices.PHRASES
+    create, _ = publication
+    create(payload_json={"external_post_url": PERMALINK})
+    monkeypatch.setattr(publishers, "_publish_instagram", Mock(return_value="media-1"))
+    monkeypatch.setattr(notices, "choice", lambda options: options[index])
+    send = AsyncMock()
+    monkeypatch.setattr(notices, "_send_message", send)
+    publishers.publish_due_publication_jobs()
+    assert send.await_args.args[:2] == (TARGET, f"{notices.PHRASES[index]} {PERMALINK}")
+
+
+def test_pending_before_phrase_selection_uses_original(publication, monkeypatch):
+    from app import instagram_sponsor_notifications as notices
+
+    create, sessions = publication
+    state = {"status": "pending", "target": TARGET}
+    job_id = create(payload_json={"external_post_url": PERMALINK, "instagram_sponsor_notification": state})
+    with sessions() as session:
+        session.get(PublicationJob, job_id).status = "published"
+        session.commit()
+    send = AsyncMock()
+    monkeypatch.setattr(notices, "_send_message", send)
+    publishers.publish_due_publication_jobs()
+    assert send.await_args.args[:2] == (TARGET, f"{ORIGINAL} {PERMALINK}")
 
 
 @pytest.mark.parametrize("project,platform,caption,external_id", [
@@ -106,6 +138,8 @@ def test_late_permalink_and_telegram_failure_retry_only_the_notice(publication, 
     publish = Mock(return_value="media-1")
     monkeypatch.setattr(publishers, "_publish_instagram", publish)
     lookup = Mock(side_effect=["", PERMALINK])
+    choose = Mock(return_value="Добрый день! Вот ещё один ролик:")
+    monkeypatch.setattr(notices, "choice", choose)
     monkeypatch.setattr(notices, "_lookup_permalink", lookup)
     send = AsyncMock(side_effect=[TimeoutError(), None])
     monkeypatch.setattr(notices, "_send_message", send)
@@ -123,6 +157,8 @@ def test_late_permalink_and_telegram_failure_retry_only_the_notice(publication, 
     publishers.publish_due_publication_jobs()
 
     assert lookup.call_count == send.await_count == 2
+    choose.assert_called_once()
+    assert send.await_args.args[1] == f"{choose.return_value} {PERMALINK}"
     assert send.await_args_list[0] == send.await_args_list[1]
     publish.assert_called_once()
     with sessions() as session:
@@ -211,10 +247,10 @@ def test_telegram_sends_a_private_message_from_the_verified_owner(monkeypatch, r
     monkeypatch.setattr(notices.article_publisher, "owner_client", owner_client)
 
     if getattr(recipient, "username", None) == "ruslan_syntxai":
-        asyncio.run(notices._send_message(TARGET, PERMALINK, 123))
+        asyncio.run(notices._send_message(TARGET, f"{ORIGINAL} {PERMALINK}", 123))
         client.assert_awaited_once()
     else:
         with pytest.raises(ValueError):
-            asyncio.run(notices._send_message(TARGET, PERMALINK, 123))
+            asyncio.run(notices._send_message(TARGET, f"{ORIGINAL} {PERMALINK}", 123))
         client.assert_not_awaited()
     client.get_entity.assert_awaited_once_with(TARGET)
