@@ -1,4 +1,16 @@
-"""Shared physical layout and appliance identity for Grandma's kitchen."""
+"""Shared palette, physical layout and appliance identity for Grandma's kitchen."""
+
+# Visual master for review: assets/color/grandma_kitchen.png (chicken 8, shot 3).
+# Describe its palette without injecting the stove, food or cast into other scenes.
+KITCHEN_PALETTE = (
+    "Match the same light and color from opening through serving. Use warm chestnut "
+    "midtones, soft peach skin, creamy whites, muted blues and rich copper accents. "
+    "Keep detail in shadows and highlights. Avoid faded colors, a global orange cast "
+    "and harsh contrast. Preserve the planned time of day."
+)
+KITCHEN_COLOR_CONTINUITY = (
+    "Keep the start-frame palette, exposure and soft contrast stable throughout the shot."
+)
 
 GAS_STOVE_DESCRIPTION = (
     "Одна отдельностоящая советская газовая плита: прямоугольный корпус из белой эмали, "

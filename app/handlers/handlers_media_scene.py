@@ -40,7 +40,7 @@ from ..visual_props import append_visual_prop_descriptions
 from ..grandma_scene_contract import append_episode_prop_locks
 from ..generation_modes import is_story_generation, uses_project_cast_for_reference
 from ..image_atmosphere import SOVIET_IMAGE_ATMOSPHERE
-from ..grandma_kitchen import KITCHEN_LAYOUT_RULES
+from ..grandma_kitchen import KITCHEN_LAYOUT_RULES, KITCHEN_PALETTE
 
 logger = logging.getLogger("bot")
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -1034,6 +1034,8 @@ def _append_reference_style_to_image_prompt(
     text = sanitize_character_names_and_keys(base_prompt).strip()
     if include_kitchen:
         text = add_image_atmosphere(text)
+        if KITCHEN_PALETTE not in text:
+            text = f"{text}\n\n{KITCHEN_PALETTE}"
     if not attach_style_instruction:
         return text
     if not text:
@@ -1260,6 +1262,7 @@ def _append_scene_identity_to_image_prompt(
         # A layout note mentions furniture outside the shot. Use the authored
         # scene, not the layout, to decide which prop defaults belong in frame.
         visible_props = text.replace(SOVIET_IMAGE_ATMOSPHERE, "").replace(KITCHEN_LAYOUT_RULES, "")
+        visible_props = visible_props.replace(KITCHEN_PALETTE, "")
         combined = append_episode_prop_locks(combined, scene)
         combined = append_visual_prop_descriptions(combined, match_prompt=visible_props)
     return apply_scene_visual_text_policy(combined, scene, visual_stage)

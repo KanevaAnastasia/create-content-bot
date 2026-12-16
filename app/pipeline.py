@@ -77,6 +77,7 @@ from .grandma_scene_contract import (
     append_episode_prop_locks, lock_episode_props, single_take_rule,
 )
 from .scene_plan_revision import exclusive_scene_number, preserve_other_scenes
+from .grandma_kitchen import KITCHEN_COLOR_CONTINUITY
 from .grandma_video_prompt import build_compact_grandma_video_prompt
 
 logger = logging.getLogger("bot")
@@ -883,6 +884,13 @@ def _ensure_scene_video_prompt_invariants(video_prompt: str, scene: dict[str, An
     lang_rule = _VOICE_RULES_BY_LANGUAGE.get(lang, f"all spoken phrases and voiceover are in {label} language only")
     vp = _sanitize_video_prompt_language_references(str(video_prompt or "").strip(), lang)
     vp = _enforce_voice_lock_if_needed(vp, scene, target_language=lang)
+    project = scene.get("project_slug")
+    grandma = (
+        project in {GRANDMA_KITCHEN_PROJECT_SLUG, "grandma_cat_cooking"}
+        if project else _is_grandma_cat_cooking_project_scope()
+    )
+    if grandma and KITCHEN_COLOR_CONTINUITY not in vp:
+        vp = f"{vp}\n{KITCHEN_COLOR_CONTINUITY}".strip()
     low = vp.lower()
     if lang_rule.lower() not in low:
         vp = _append_prompt_rule(vp, lang_rule)

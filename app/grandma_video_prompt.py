@@ -2,6 +2,7 @@
 
 import re
 
+from .grandma_kitchen import KITCHEN_COLOR_CONTINUITY
 from .multilingual import language_name
 
 
@@ -19,7 +20,7 @@ def build_compact_grandma_video_prompt(motion: str, speech: str, language: str) 
     voice = f"{_VOICE_PREFIX} neutral {language_name(language)}, natural pace and accurate lip sync."
     return "\n".join((
         f"lang:{language}", action, f"Camera: {camera}",
-        "Keep the start-frame cartoon cast and set. No captions or music.",
+        f"Keep the start-frame cartoon cast and set. {KITCHEN_COLOR_CONTINUITY} No captions or music.",
         voice, f"CHARACTERS SPEAKS: {speech.strip()}",
     ))
 
