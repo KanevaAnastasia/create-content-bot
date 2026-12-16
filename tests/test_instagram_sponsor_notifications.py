@@ -17,7 +17,7 @@ from app.models import Project, PublicationJob
 
 PERMALINK = "https://www.instagram.com/reel/Dxyz123_/"
 TARGET = "@ruslan_syntxai"
-ORIGINAL = "Здравствуйте, вышел новый ролик, вот ссылка:"
+ORIGINAL = "Здравствуйте! Вышел новый ролик, вот ссылка:"
 
 
 @pytest.fixture
@@ -79,10 +79,12 @@ def test_due_worker_notifies_only_after_commit_and_once(publication, monkeypatch
 def test_each_phrase_can_be_sent(publication, monkeypatch, index):
     from app import instagram_sponsor_notifications as notices
 
-    assert len(set(notices.PHRASES)) == len(notices.PHRASES) == 4
-    assert all("ещё" not in phrase for phrase in notices.PHRASES)
-    assert "Руслан" not in notices.PHRASES[index]
-    assert ORIGINAL in notices.PHRASES
+    assert notices.PHRASES == (
+        ORIGINAL,
+        "Добрый день! Опубликовала новый ролик:",
+        "Здравствуйте! Отправляю ссылку на новый ролик:",
+        "Добрый день! Вышло новое видео:",
+    )
     create, _ = publication
     create(payload_json={"external_post_url": PERMALINK})
     monkeypatch.setattr(publishers, "_publish_instagram", Mock(return_value="media-1"))
@@ -176,7 +178,7 @@ def test_late_permalink_and_telegram_failure_retry_only_the_notice(publication, 
     publish = Mock(return_value="media-1")
     monkeypatch.setattr(publishers, "_publish_instagram", publish)
     lookup = Mock(side_effect=["", PERMALINK])
-    choose = Mock(return_value="Здравствуйте! Делюсь ссылкой на новое видео:")
+    choose = Mock(return_value="Здравствуйте! Отправляю ссылку на новый ролик:")
     monkeypatch.setattr(notices, "choice", choose)
     monkeypatch.setattr(notices, "_lookup_permalink", lookup)
     send = AsyncMock(side_effect=[TimeoutError(), None])
@@ -269,7 +271,7 @@ def test_telegram_sends_a_private_message_from_the_verified_owner(monkeypatch, r
         assert isinstance(request.peer, types.InputPeerUser)
         assert request.peer.user_id == 987
         assert request.send_as is None
-        assert request.message == f"Здравствуйте, вышел новый ролик, вот ссылка: {PERMALINK}"
+        assert request.message == f"{ORIGINAL} {PERMALINK}"
         assert request.random_id == 123
         raise RandomIdDuplicateError(request)
 

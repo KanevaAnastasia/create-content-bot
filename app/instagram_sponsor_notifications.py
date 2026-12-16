@@ -20,13 +20,13 @@ from .publications import GRANDMA_PROJECT_SLUG, PUBLICATION_STATUS_PUBLISHED, SY
 _STATE = "instagram_sponsor_notification"
 _RECIPIENT = "@ruslan_syntxai"
 _MOSCOW = ZoneInfo("Europe/Moscow")
-_ORIGINAL_PHRASE = "Здравствуйте, вышел новый ролик, вот ссылка:"
+_ORIGINAL_PHRASE = "Здравствуйте! Вышел новый ролик, вот ссылка:"
 _FOLLOWUP_PHRASE = "Добрый день! Вот ещё новый ролик:"
 PHRASES = (
     _ORIGINAL_PHRASE,
-    "Здравствуйте! Делюсь ссылкой на новое видео:",
     "Добрый день! Опубликовала новый ролик:",
-    "Здравствуйте! Новый ролик уже в Instagram:",
+    "Здравствуйте! Отправляю ссылку на новый ролик:",
+    "Добрый день! Вышло новое видео:",
 )
 _PERMALINK = re.compile(r"https://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+/?")
 logger = logging.getLogger(__name__)
