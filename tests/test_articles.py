@@ -628,6 +628,38 @@ def test_article_hook_carries_selected_promise_into_post_and_teaser(setup, monke
     assert "дословно оставляй" in prompt
 
 
+def test_selected_question_gets_an_answer_before_instructions_and_stays_in_story(setup, monkeypatch):
+    topic = {"category": "culinary", "section": "ingredients", "title": "Хлеб в котлетах только для экономии?",
+             "angle": "Почему без хлеба котлеты суховаты и сколько мякиша нужно?"}
+    answer = "Даже когда фарша вдоволь, хлеб помогает сохранить сочность."
+    body = "**Сколько взять**\n\n" + "На полкило фарша возьмите 50 г мякиша. " * 16
+    generate = Mock(return_value=json.dumps({
+        "answer": answer, "text": body, "teaser": "Сколько хлеба добавить?", "image_prompt": "Бабушка лепит котлеты.",
+    }))
+    monkeypatch.setattr(gen, "openai_generate_sync", generate)
+    result = gen.draft(store.snapshot(), {"topic": topic})
+    assert result["text"] == f'**{topic["title"]}**\n\n{answer}\n\n{body.strip()}'
+    assert result["teaser"] == topic["title"]
+    assert "answer" not in result
+    generate.assert_called_once()
+    assert "answer" in generate.call_args.args[0]
+
+    updated = {"text": result["text"], "teaser": "Зачем класть хлеб в фарш?", "image_prompt": result["image_prompt"]}
+    generate.return_value = json.dumps(updated)
+    assert gen.draft(store.snapshot(), {"topic": topic, **result, "feedback": ["Измени анонс"]}) == updated
+
+
+def test_selected_topic_cannot_skip_answer(setup, monkeypatch):
+    topic = {"category": "household", "section": "cleaning", "title": "Пол вымыт, а носки серые"}
+    generate = Mock(return_value=json.dumps({
+        "text": "Полезный совет. " * 50, "teaser": "Почему пол липкий?", "image_prompt": "Бабушка моет пол.",
+    }))
+    monkeypatch.setattr(gen, "openai_generate_sync", generate)
+    with pytest.raises(ValueError, match="ответ"):
+        gen.draft(store.snapshot(), {"topic": topic})
+    generate.assert_called_once()
+
+
 @pytest.mark.parametrize("ending", ["А как вы варите кашу?", "«А как вы варите кашу?» 🍲"])
 def test_draft_rejects_a_closing_question_without_rewriting(setup, monkeypatch, ending):
     generate = Mock(return_value=json.dumps({
