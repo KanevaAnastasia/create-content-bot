@@ -25,8 +25,8 @@ _FOLLOWUP_PHRASE = "Добрый день! Вот ещё новый ролик:"
 PHRASES = (
     _ORIGINAL_PHRASE,
     "Здравствуйте! Делюсь ссылкой на новое видео:",
-    "Руслан, добрый день! Опубликовала новый ролик:",
-    "Здравствуйте, Руслан! Новый ролик уже в Instagram:",
+    "Добрый день! Опубликовала новый ролик:",
+    "Здравствуйте! Новый ролик уже в Instagram:",
 )
 _PERMALINK = re.compile(r"https://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+/?")
 logger = logging.getLogger(__name__)

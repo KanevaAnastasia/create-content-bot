@@ -81,6 +81,7 @@ def test_each_phrase_can_be_sent(publication, monkeypatch, index):
 
     assert len(set(notices.PHRASES)) == len(notices.PHRASES) == 4
     assert all("ещё" not in phrase for phrase in notices.PHRASES)
+    assert "Руслан" not in notices.PHRASES[index]
     assert ORIGINAL in notices.PHRASES
     create, _ = publication
     create(payload_json={"external_post_url": PERMALINK})
