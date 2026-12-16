@@ -5,22 +5,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from random import choice
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from . import article_publisher, article_store
-from .models import PublicationJob
+from .models import Project, PublicationJob
 from .publications import GRANDMA_PROJECT_SLUG, PUBLICATION_STATUS_PUBLISHED, SYNTX_INSTAGRAM_MENTION
 
 
 _STATE = "instagram_sponsor_notification"
 _RECIPIENT = "@ruslan_syntxai"
+_MOSCOW = ZoneInfo("Europe/Moscow")
 _ORIGINAL_PHRASE = "Здравствуйте, вышел новый ролик, вот ссылка:"
+_FOLLOWUP_PHRASE = "Добрый день! Вот ещё новый ролик:"
 PHRASES = (
     _ORIGINAL_PHRASE,
-    "Добрый день! Вот ещё один ролик:",
     "Здравствуйте! Делюсь ссылкой на новое видео:",
     "Руслан, добрый день! Опубликовала новый ролик:",
     "Здравствуйте, Руслан! Новый ролик уже в Instagram:",
@@ -29,11 +32,27 @@ _PERMALINK = re.compile(r"https://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Z
 logger = logging.getLogger(__name__)
 
 
-def queue_notification(job: PublicationJob) -> None:
+def _choose_phrase(job: PublicationJob, session: Session) -> str:
+    # Serialize simultaneous publications until their notification choices are committed.
+    session.scalar(select(Project.id).where(Project.id == job.project_id).with_for_update())
+    start = job.published_at.astimezone(_MOSCOW).replace(hour=0, minute=0, second=0, microsecond=0)
+    previous = session.scalar(select(PublicationJob.id).where(
+        PublicationJob.project_id == job.project_id,
+        PublicationJob.platform == "instagram",
+        PublicationJob.status == PUBLICATION_STATUS_PUBLISHED,
+        PublicationJob.id != job.id,
+        PublicationJob.published_at >= start.astimezone(timezone.utc),
+        PublicationJob.published_at < (start + timedelta(days=1)).astimezone(timezone.utc),
+        PublicationJob.payload_json[_STATE]["target"].as_string() == _RECIPIENT,
+    ).limit(1))
+    return _FOLLOWUP_PHRASE if previous else choice(PHRASES)
+
+
+def queue_notification(job: PublicationJob, session: Session) -> None:
     """Record intent in the same commit that records Instagram success."""
     if (job.platform == "instagram" and job.project.slug == GRANDMA_PROJECT_SLUG
             and job.external_post_id and SYNTX_INSTAGRAM_MENTION.search(job.description or "")):
-        state = {"status": "pending", "target": _RECIPIENT, "phrase": choice(PHRASES)}
+        state = {"status": "pending", "target": _RECIPIENT, "phrase": _choose_phrase(job, session)}
         job.payload_json = {**(job.payload_json or {}), _STATE: state}
 
 

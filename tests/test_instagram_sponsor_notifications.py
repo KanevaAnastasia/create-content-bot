@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -74,11 +75,12 @@ def test_due_worker_notifies_only_after_commit_and_once(publication, monkeypatch
     delivery.assert_awaited_once()
 
 
-@pytest.mark.parametrize("index", range(5))
+@pytest.mark.parametrize("index", range(4))
 def test_each_phrase_can_be_sent(publication, monkeypatch, index):
     from app import instagram_sponsor_notifications as notices
 
-    assert len(set(notices.PHRASES)) == len(notices.PHRASES) == 5
+    assert len(set(notices.PHRASES)) == len(notices.PHRASES) == 4
+    assert all("ещё" not in phrase for phrase in notices.PHRASES)
     assert ORIGINAL in notices.PHRASES
     create, _ = publication
     create(payload_json={"external_post_url": PERMALINK})
@@ -88,6 +90,41 @@ def test_each_phrase_can_be_sent(publication, monkeypatch, index):
     monkeypatch.setattr(notices, "_send_message", send)
     publishers.publish_due_publication_jobs()
     assert send.await_args.args[:2] == (TARGET, f"{notices.PHRASES[index]} {PERMALINK}")
+
+
+@pytest.mark.parametrize("hour,previous_target,expected", [
+    (21, TARGET, "Добрый день! Вот ещё новый ролик:"),
+    (20, TARGET, ORIGINAL),
+    (21, "for_me", ORIGINAL),
+])
+def test_second_reel_uses_moscow_publication_day(publication, monkeypatch, hour, previous_target, expected):
+    from app import instagram_sponsor_notifications as notices
+
+    create, sessions = publication
+    job_id = create(payload_json={"external_post_url": PERMALINK})
+    choose = Mock(return_value=ORIGINAL)
+    monkeypatch.setattr(notices, "choice", choose)
+    with sessions() as session:
+        job = session.get(PublicationJob, job_id)
+        previous = PublicationJob(
+            project=job.project, platform="instagram", language="ru", bundle_key="older",
+            video_path=job.video_path, status="published", external_post_id="older-media",
+            published_at=datetime(2026, 12, 15, hour, 59, tzinfo=timezone.utc),
+            payload_json={"instagram_sponsor_notification": {"target": previous_target, "status": "sent"}},
+        )
+        session.add(previous)
+        session.commit()
+        job.status = "published"
+        job.external_post_id = "new-media"
+        job.published_at = datetime(2026, 12, 16, 8, tzinfo=timezone.utc)
+        notices.queue_notification(job, session)
+        session.commit()
+
+    send = AsyncMock()
+    monkeypatch.setattr(notices, "_send_message", send)
+    publishers.publish_due_publication_jobs()
+    assert send.await_args.args[:2] == (TARGET, f"{expected} {PERMALINK}")
+    assert choose.call_count == int(expected == ORIGINAL)
 
 
 def test_pending_before_phrase_selection_uses_original(publication, monkeypatch):
@@ -138,7 +175,7 @@ def test_late_permalink_and_telegram_failure_retry_only_the_notice(publication, 
     publish = Mock(return_value="media-1")
     monkeypatch.setattr(publishers, "_publish_instagram", publish)
     lookup = Mock(side_effect=["", PERMALINK])
-    choose = Mock(return_value="Добрый день! Вот ещё один ролик:")
+    choose = Mock(return_value="Здравствуйте! Делюсь ссылкой на новое видео:")
     monkeypatch.setattr(notices, "choice", choose)
     monkeypatch.setattr(notices, "_lookup_permalink", lookup)
     send = AsyncMock(side_effect=[TimeoutError(), None])

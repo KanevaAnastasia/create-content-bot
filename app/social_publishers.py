@@ -1904,7 +1904,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
         job.published_at = datetime.now(timezone.utc)
         job.scheduled_at = None
         job.publish_error = None
-        instagram_sponsor_notifications.queue_notification(job)
+        instagram_sponsor_notifications.queue_notification(job, session)
         session.commit()
         return {"job_id": str(job.id), "status": job.status, "external_post_id": job.external_post_id}
 
