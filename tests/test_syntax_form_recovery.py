@@ -7,6 +7,8 @@ from app import syntax_telethon_fallback as syntax
 
 @pytest.mark.parametrize('label,controls,expected', [
     ('Uploaded (1/2)', 1, 1), ('Загружено (1/2)', 1, 1),
+    ('Загружено 2/2', 0, 2), ('Uploaded 1 / 2', 0, 1),
+    ('Загружено 2/2', 1, -1), ('Загружено 0/2', 1, -1),
     ('', 1, 1), ('Загружено (1/2)', 2, -1), ('', 0, 0),
 ])
 def test_attachment_count_uses_visible_controls_and_rejects_disagreement(label, controls, expected):
@@ -18,6 +20,42 @@ def test_attachment_count_uses_visible_controls_and_rejects_disagreement(label, 
         assert selector == 'input[type=file]'
         return SimpleNamespace(count=lambda: 1)
     assert syntax._syntax_veo_uploaded_reference_count_sync(SimpleNamespace(locator=locator)) == expected
+
+
+def test_veo_removes_only_upload_buttons_in_new_form():
+    from playwright.sync_api import Error, sync_playwright
+
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("This local DOM test requires Playwright Chromium")
+            raise
+        try:
+            page = browser.new_page()
+            page.set_content("""
+                <button aria-label="Удалить" onclick="this.remove()">Другая запись</button>
+                <div>
+                  <input type="file" x-ref="fileInput" disabled>
+                  <span>Загружено 2/2</span>
+                  <button aria-label="Удалить" onclick="dropFrame(this)"></button>
+                  <button aria-label="Удалить" onclick="dropFrame(this)"></button>
+                </div>
+                <script>
+                  function dropFrame(el) {
+                    el.remove();
+                    const count = document.querySelectorAll('div button').length;
+                    document.querySelector('span').textContent = 'Загружено ' + count + '/2';
+                  }
+                </script>
+            """)
+            assert syntax._syntax_veo_uploaded_reference_count_sync(page) == 2
+            syntax._clear_syntax_veo_uploaded_references_sync(page)
+            assert page.locator("div button").count() == 0
+            assert page.get_by_text("Другая запись").is_visible()
+        finally:
+            browser.close()
 
 
 def test_unreadable_page_is_not_assumed_to_have_zero_frames():

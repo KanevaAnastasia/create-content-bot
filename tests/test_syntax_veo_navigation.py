@@ -41,6 +41,7 @@ def test_veo_form_never_selects_duration(monkeypatch):
                  '_set_syntax_aspect_ratio_sync'):
         monkeypatch.setattr(s, name, Mock())
     monkeypatch.setattr(s, '_syntax_page_contains_aspect_ratio_sync', lambda *a: True)
+    page.locator.return_value.inner_text.return_value = 'Загружено 1/2'
     select = Mock(side_effect=AssertionError('Veo must not select duration'))
     monkeypatch.setattr(s, '_try_click_syntax_option_sync', select)
     submit = Mock()

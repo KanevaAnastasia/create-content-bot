@@ -1502,7 +1502,12 @@ _SYNTAX_VEO_QUEUE_LIMIT_RE = re.compile(
 )
 
 
-_SYNTAX_REMOVE_FILE_SELECTOR = "button[aria-label='Remove file'], button[aria-label='Удалить файл']"
+# New Veo forms label the icon simply "Удалить". Only match that generic
+# action inside the immediate parent of the frame upload input.
+_SYNTAX_REMOVE_FILE_SELECTOR = (
+    "button[aria-label='Remove file'], button[aria-label='Удалить файл'], "
+    "div:has(> input[type=file][x-ref='fileInput']) button[aria-label='Удалить']"
+)
 
 
 def _syntax_veo_uploaded_reference_count_sync(page: Any) -> int:
@@ -1510,7 +1515,7 @@ def _syntax_veo_uploaded_reference_count_sync(page: Any) -> int:
     label_count = None
     with contextlib.suppress(Exception):
         text = str(page.locator("body").inner_text() or "")
-        match = re.search(r"(?:Загружен{1,2}[оаы]|Uploaded)\s*\(\s*(\d+)\s*/", text, flags=re.IGNORECASE)
+        match = re.search(r"(?:Загружен{1,2}[оаы]|Uploaded)\s*\(?\s*(\d+)\s*/", text, flags=re.IGNORECASE)
         if match:
             label_count = int(match.group(1))
     controls_count = None
