@@ -965,6 +965,12 @@ def _syntax_kling_form_ready_timeout_ms() -> int:
     return max(30_000, min(seconds * 1000, 300_000))
 
 
+# The new Veo form drops btn_submit and puts the cost on a second line.
+# Require exactly one visible action with that label. Keep the original ID
+# authoritative when present, including while its button is disabled.
+_SYNTAX_GENERATE_LABEL = r"^(?:Сгенерировать|Generate)(?:\s*\d+(?:[.,]\d+)?)?$"
+
+
 def _wait_for_syntax_kling_form_ready_sync(page: Any, *, timeout_ms: int | None = None) -> None:
     """Wait until pending reactive setting updates cannot swallow submit."""
     wait_for_function = getattr(page, "wait_for_function", None)
@@ -972,7 +978,15 @@ def _wait_for_syntax_kling_form_ready_sync(page: Any, *, timeout_ms: int | None 
         return
     wait_for_function(
         """() => {
-            const button = document.querySelector('#btn_submit');
+            let button = document.querySelector('#btn_submit');
+            if (!button && document.querySelector('textarea')) {
+                const label = /""" + _SYNTAX_GENERATE_LABEL + """/i;
+                const candidates = [...document.querySelectorAll('button')].filter(el =>
+                    el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+                    && label.test(el.innerText.trim())
+                );
+                if (candidates.length === 1) button = candidates[0];
+            }
             if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
             const guard = button.closest('[x-data*="busy"]');
             if (guard && guard.classList.contains('syntx-submit--busy')) return false;
@@ -1019,6 +1033,10 @@ def _click_syntax_kling_generate_sync(
 
     try:
         button = page.locator("#btn_submit")
+        if callable(getattr(button, "count", None)) and button.count() == 0:
+            button = page.get_by_role("button", name=re.compile(_SYNTAX_GENERATE_LABEL, re.IGNORECASE))
+            if page.locator("textarea").count() == 0 or button.count() != 1:
+                raise RuntimeError("Cannot identify a unique Syntax Generate button.")
         visible_label = ""
         with contextlib.suppress(Exception):
             visible_label = str(button.inner_text(timeout=timeout_ms) or "").strip()

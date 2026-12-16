@@ -22,7 +22,8 @@ def test_attachment_count_uses_visible_controls_and_rejects_disagreement(label, 
     assert syntax._syntax_veo_uploaded_reference_count_sync(SimpleNamespace(locator=locator)) == expected
 
 
-def test_veo_removes_only_upload_buttons_in_new_form():
+@pytest.fixture
+def local_form():
     from playwright.sync_api import Error, sync_playwright
 
     with sync_playwright() as pw:
@@ -33,29 +34,64 @@ def test_veo_removes_only_upload_buttons_in_new_form():
                 pytest.skip("This local DOM test requires Playwright Chromium")
             raise
         try:
-            page = browser.new_page()
-            page.set_content("""
-                <button aria-label="Удалить" onclick="this.remove()">Другая запись</button>
-                <div>
-                  <input type="file" x-ref="fileInput" disabled>
-                  <span>Загружено 2/2</span>
-                  <button aria-label="Удалить" onclick="dropFrame(this)"></button>
-                  <button aria-label="Удалить" onclick="dropFrame(this)"></button>
-                </div>
-                <script>
-                  function dropFrame(el) {
-                    el.remove();
-                    const count = document.querySelectorAll('div button').length;
-                    document.querySelector('span').textContent = 'Загружено ' + count + '/2';
-                  }
-                </script>
-            """)
-            assert syntax._syntax_veo_uploaded_reference_count_sync(page) == 2
-            syntax._clear_syntax_veo_uploaded_references_sync(page)
-            assert page.locator("div button").count() == 0
-            assert page.get_by_text("Другая запись").is_visible()
+            yield browser.new_page()
         finally:
             browser.close()
+
+
+def test_veo_removes_only_upload_buttons_in_new_form(local_form):
+    page = local_form
+    page.set_content("""
+        <button aria-label="Удалить" onclick="this.remove()">Другая запись</button>
+        <div>
+          <input type="file" x-ref="fileInput" disabled>
+          <span>Загружено 2/2</span>
+          <button aria-label="Удалить" onclick="dropFrame(this)"></button>
+          <button aria-label="Удалить" onclick="dropFrame(this)"></button>
+        </div>
+        <script>
+          function dropFrame(el) {
+            el.remove();
+            const count = document.querySelectorAll('div button').length;
+            document.querySelector('span').textContent = 'Загружено ' + count + '/2';
+          }
+        </script>
+    """)
+    assert syntax._syntax_veo_uploaded_reference_count_sync(page) == 2
+    syntax._clear_syntax_veo_uploaded_references_sync(page)
+    assert page.locator("div button").count() == 0
+    assert page.get_by_text("Другая запись").is_visible()
+
+
+def test_veo_ready_and_click_new_button_without_id(local_form, monkeypatch):
+    page = local_form
+    monkeypatch.setattr(syntax, "_syntax_kling_form_ready_timeout_ms", lambda: 700)
+    page.set_content("""
+        <textarea></textarea>
+        <button hidden>Сгенерировать</button>
+        <button>Сгенерировать картинку</button>
+        <button type="button" onclick="this.textContent='Генерация отправлена'">
+            Сгенерировать<br><span>0</span>
+        </button>
+    """)
+    syntax._wait_for_syntax_kling_form_ready_sync(page)
+    assert syntax._click_syntax_kling_generate_sync(page, timeout_ms=900) == "started"
+    assert page.get_by_text("Генерация отправлена").count() == 1
+
+
+@pytest.mark.parametrize("controls", [
+    '<button disabled>Generate</button>',
+    '<button>Generate</button><button>Generate</button>',
+    '<button id="btn_submit" aria-disabled="true">Generate</button><button>Generate</button>',
+    '<button>Generate another video</button>',
+])
+def test_veo_never_guesses_an_ambiguous_or_disabled_button(local_form, monkeypatch, controls):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    monkeypatch.setattr(syntax, "_syntax_kling_form_ready_timeout_ms", lambda: 200)
+    local_form.set_content("<textarea></textarea>" + controls)
+    with pytest.raises(PlaywrightTimeout):
+        syntax._wait_for_syntax_kling_form_ready_sync(local_form)
 
 
 def test_unreadable_page_is_not_assumed_to_have_zero_frames():
