@@ -558,10 +558,15 @@ def test_topics_request_only_five_cards_and_enforce_four_culinary_one_household(
     assert len(calls) == 1
     assert '"candidates"' not in calls[0] and '"scores"' not in calls[0]
     assert '"examples"' not in calls[0]
-    assert "применить советы к нескольким знакомым случаям" in calls[0]
-    assert "Как выбрать посуду для духовки?" in calls[0]
-    assert "Как дольше сохранить продукты?" in calls[0]
-    assert "angle: одно короткое предложение, где видно, какие случаи разберёт статья" in calls[0]
+    prompt = calls[0]
+    assert prompt.count("Семь смертных грехов") == 1
+    assert "три разных начала" in prompt
+    assert "ужин" in prompt and "бюджет" in prompt
+    assert "зачем мы так делаем" in prompt
+    assert "Как выбрать посуду для духовки?" not in prompt
+    assert "тёрки" in prompt and "панировки" in prompt
+    assert "первые строки поста" in prompt
+    assert "первый кадр" not in prompt
 
 
 @pytest.mark.parametrize("problem", ["narrow", "wrong_ratio", "wrong_section", "long_title", "long_angle", "duplicate", "newline"])
@@ -598,10 +603,29 @@ def test_article_and_teaser_are_generated_once_with_previous_approved_copy(setup
     result = gen.draft(store.snapshot(), {"topic": {"title": "Каша"}, "teaser": "Предыдущий анонс"})
     assert result == raw
     assert "Предыдущий анонс" in prompts[0]
-    assert "**3. Подберите размер крошки**" in prompts[0]
+    assert "**3. Проверьте густоту**" in prompts[0]
     assert "каждый короткий подзаголовок шага выделяй жирным" in prompts[0]
     assert "Не заканчивай статью вопросом." in prompts[0]
     assert len(prompts) == 1
+
+
+def test_article_hook_carries_selected_promise_into_post_and_teaser(setup, monkeypatch):
+    topic = {"title": "Что на ужин, если на двоих 200 ₽?", "angle": "Сколько стоят две порции и что придётся купить?"}
+    generate = Mock(return_value=json.dumps({
+        "text": "Полезный совет. " * 50,
+        "teaser": "Что на ужин, если на двоих 200 ₽?",
+        "image_prompt": "Бабушка ставит на стол две тарелки.",
+    }))
+    monkeypatch.setattr(gen, "openai_generate_sync", generate)
+    gen.draft(store.snapshot(), {"topic": topic})
+    generate.assert_called_once()
+    prompt = generate.call_args.args[0]
+    assert prompt.count("Семь смертных грехов") == 1
+    assert topic["title"] in prompt and topic["angle"] in prompt
+    assert "в первом абзаце" in prompt
+    assert "сумму на кассе" in prompt and "не выдумывай цены" in prompt.lower()
+    assert "анонс для сториз" in prompt
+    assert "дословно оставляй" in prompt
 
 
 @pytest.mark.parametrize("ending", ["А как вы варите кашу?", "«А как вы варите кашу?» 🍲"])
