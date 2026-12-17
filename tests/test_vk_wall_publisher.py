@@ -279,7 +279,7 @@ def test_initial_vk_upload_uses_original(configured, monkeypatch, job):
     assert p._publish_vk(job, 'grandma', lambda: None) == '-123_42'
     upload = next(kw for url, kw in calls if url.endswith("/upload"))
     assert upload["data"].handle.name == job.video_path
-    assert upload["timeout"] == (60, 300)
+    assert upload["timeout"] == (300, 300)
     assert upload["allow_redirects"] is False
     assert calls[0][1]["timeout"] == p.DEFAULT_REQUEST_TIMEOUT
     assert job.payload_json["vk_upload_confirmed"] is True
