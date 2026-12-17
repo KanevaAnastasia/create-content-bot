@@ -1,6 +1,8 @@
 """No network: exercise wall delivery and interruption-safe retries."""
 import uuid
 from datetime import datetime, timedelta, timezone
+from email import policy
+from email.parser import BytesParser
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -267,7 +269,7 @@ def test_stale_processing_video_is_reuploaded_with_recovery_profile(configured, 
 
     monkeypatch.setattr(p.requests, 'post', video_state)
     assert p._publish_vk(job, 'grandma', lambda: None) == '-123_42'
-    assert next(kw["files"]["video_file"][1].name for url, kw in calls if url.endswith("/upload")) == job.video_path
+    assert next(kw["data"].handle.name for url, kw in calls if url.endswith("/upload")) == job.video_path
     assert job.payload_json['vk_failed_video_external_ids'] == ['-123_41']
     assert job.payload_json['vk_video_recovery_reason'] == 'processing_timeout'
 
@@ -275,7 +277,80 @@ def test_stale_processing_video_is_reuploaded_with_recovery_profile(configured, 
 def test_initial_vk_upload_uses_original(configured, monkeypatch, job):
     calls = setup_api(monkeypatch, job)
     assert p._publish_vk(job, 'grandma', lambda: None) == '-123_42'
-    assert next(kw["files"]["video_file"][1].name for url, kw in calls if url.endswith("/upload")) == job.video_path
+    upload = next(kw for url, kw in calls if url.endswith("/upload"))
+    assert upload["data"].handle.name == job.video_path
+    assert upload["timeout"] == (60, 300)
+    assert upload["allow_redirects"] is False
+    assert calls[0][1]["timeout"] == p.DEFAULT_REQUEST_TIMEOUT
+    assert job.payload_json["vk_upload_confirmed"] is True
+    assert job.payload_json["vk_upload_finished_at"] >= job.payload_json["vk_upload_started_at"]
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_slow_transfer_does_not_consume_vk_processing_window(confirmed):
+    now = datetime.now(timezone.utc)
+    payload = {
+        "vk_upload_started_at": (now - timedelta(hours=3)).isoformat(),
+        "vk_upload_finished_at": now.isoformat(),
+        "vk_upload_confirmed": confirmed,
+    }
+    assert not p._vk_may_replace_pending_upload(payload)
+    assert not p._vk_recovery_processing_timed_out(payload)
+    payload["vk_upload_finished_at"] = (now - timedelta(minutes=45)).isoformat()
+    assert p._vk_may_replace_pending_upload(payload) is not confirmed
+    payload["vk_upload_finished_at"] = (now - timedelta(minutes=125)).isoformat()
+    assert p._vk_recovery_processing_timed_out(payload) is confirmed
+
+
+def test_vk_multipart_stream_preserves_bytes_and_content_length(tmp_path):
+    source = tmp_path / "original.mp4"
+    video = bytes(range(256)) * 3000 + b"\r\n"
+    source.write_bytes(video)
+    with source.open("rb") as handle:
+        body = p._VKVideoUpload(handle)
+        request = requests.Request(
+            "POST", "https://example.test", data=body, headers={"Content-Type": body.content_type}
+        ).prepare()
+        assert handle.tell() == 0
+        assert "Transfer-Encoding" not in request.headers
+        parts = list(request.body)
+        assert max(map(len, parts)) <= 256 * 1024
+        wire = b"".join(parts)
+        assert int(request.headers["Content-Length"]) == len(wire)
+        headers = f'Content-Type: {request.headers["Content-Type"]}\r\n\r\n'.encode()
+        message = BytesParser(policy=policy.default).parsebytes(headers + wire)
+        part, = message.iter_parts()
+        assert part.get_param("name", header="content-disposition") == "video_file"
+        assert part.get_content_type() == "video/mp4"
+        assert part.get_payload(decode=True) == video
+
+
+def test_vk_write_timeout_is_not_proof_of_upload(configured, monkeypatch, job):
+    calls = setup_api(monkeypatch, job)
+    original = p.requests.post
+
+    def timeout(url, **kwargs):
+        result = original(url, **kwargs)
+        if url.endswith("/upload"):
+            raise requests.Timeout("signed-url-secret")
+        if url.endswith("/video.get"):
+            return response({"response": {"items": [
+                {"owner_id": -123, "id": 42, "processing": 1, "duration": 0}
+            ]}})
+        return result
+
+    monkeypatch.setattr(p.requests, "post", timeout)
+    with pytest.raises(p.PublicationDeliveryError, match="upload not confirmed") as error:
+        p._publish_vk(job, "grandma", lambda: None)
+    assert job.payload_json["vk_upload_confirmed"] is False
+    assert job.payload_json["vk_upload_error_type"] == "Timeout"
+    assert "signed-url-secret" not in str(error.value) + str(job.payload_json)
+    assert job.external_post_id == "-123_42"
+    with pytest.raises(p.PublicationDeliveryError, match="still processing"):
+        p._publish_vk(job, "grandma", lambda: None)
+    methods = [url.rsplit("/", 1)[-1] for url, _ in calls]
+    assert methods.count("video.save") == methods.count("upload") == 1
+    assert "wall.post" not in methods
 
 
 def test_recovery_video_processing_is_preserved_instead_of_allocating_another_duplicate(
@@ -351,7 +426,7 @@ def test_vk_explicit_lower_quality_sends_selected_1080_file(configured, monkeypa
     calls = setup_api(monkeypatch, job)
     assert p._publish_vk(job, 'grandma', lambda: None) == '-123_42'
     prepare.assert_called_once_with(p.Path(job.video_path), reduced=True)
-    assert next(kw["files"]["video_file"][1].name for url, kw in calls if url.endswith("/upload")) == str(delivery)
+    assert next(kw["data"].handle.name for url, kw in calls if url.endswith("/upload")) == str(delivery)
 
 
 def test_corrupt_video_is_never_attached_to_wall(configured, monkeypatch, job):

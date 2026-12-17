@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import mimetypes
+import os
 import secrets
 import subprocess
 import time
@@ -20,7 +21,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, BinaryIO, Callable, Iterable
 from urllib.parse import urlparse
 
 import requests
@@ -44,6 +45,7 @@ from .publications import (
 
 
 DEFAULT_REQUEST_TIMEOUT = (20, 300)
+VK_VIDEO_UPLOAD_TIMEOUT = (60, 300)
 YOUTUBE_UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024
 INSTAGRAM_TOKEN_REFRESH_WINDOW_SECONDS = 7 * 24 * 60 * 60
 SUPPORTED_DIRECT_PLATFORMS = frozenset({"youtube", "instagram", "tiktok", "vk"})
@@ -1283,7 +1285,8 @@ def _vk_upload_is_stale(
     now: datetime | None = None,
     after: timedelta = timedelta(minutes=30),
 ) -> bool:
-    raw = str(payload.get("vk_upload_started_at") or "").strip()
+    # A slow transfer can itself take longer than the processing window.
+    raw = str(payload.get("vk_upload_finished_at") or payload.get("vk_upload_started_at") or "").strip()
     if not raw:
         return False
     try:
@@ -1296,10 +1299,18 @@ def _vk_upload_is_stale(
     return current - started_at >= after
 
 
-def _vk_recovery_processing_timed_out(payload: dict) -> bool:
-    """Stop polling a recovery upload which VK never managed to transcode.
+def _vk_may_replace_pending_upload(payload: dict) -> bool:
+    return (
+        not payload.get("vk_upload_confirmed")
+        and not payload.get("vk_video_recovery_profile")
+        and _vk_upload_is_stale(payload)
+    )
 
-    The first stale upload may be replaced once using the selected delivery
+
+def _vk_recovery_processing_timed_out(payload: dict) -> bool:
+    """Stop polling a confirmed or recovery upload that VK hasn't transcoded.
+
+    An unconfirmed first upload may be replaced once using the selected delivery
     quality.  That recovery upload must never be replaced again: doing so made
     invisible duplicate video objects while VK kept returning ``processing=1``.
     After two hours an explicit retry remains useful as a read-only recheck of
@@ -1307,7 +1318,7 @@ def _vk_recovery_processing_timed_out(payload: dict) -> bool:
     minutes indefinitely.
     """
 
-    return bool(payload.get("vk_video_recovery_profile")) and _vk_upload_is_stale(
+    return bool(payload.get("vk_video_recovery_profile") or payload.get("vk_upload_confirmed")) and _vk_upload_is_stale(
         payload,
         after=timedelta(hours=2),
     )
@@ -1456,6 +1467,40 @@ def _publish_vk_stories(job: PublicationJob, token: str, group_id: str, version:
         save()
 
 
+class _VKVideoUpload:
+    """Stream one fixed-length multipart request without buffering the whole MP4.
+
+    requests' files= sends one large bytes object. The socket write timeout
+    then applies to the whole video, even while the upload is progressing.
+    """
+
+    def __init__(self, handle: BinaryIO):
+        self.handle = handle
+        boundary = secrets.token_hex(24)
+        self.content_type = f"multipart/form-data; boundary={boundary}"
+        self.header = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="video_file"; filename="video.mp4"\r\n'
+            "Content-Type: video/mp4\r\n\r\n"
+        ).encode("ascii")
+        self.footer = f"\r\n--{boundary}--\r\n".encode("ascii")
+        self.size = os.fstat(handle.fileno()).st_size
+
+    def __len__(self) -> int:
+        return len(self.header) + self.size + len(self.footer)
+
+    def __iter__(self):
+        yield self.header
+        remaining = self.size
+        while remaining:
+            chunk = self.handle.read(min(remaining, 256 * 1024))
+            if not chunk:
+                raise PublicationDeliveryError("VK video file was truncated during upload.")
+            remaining -= len(chunk)
+            yield chunk
+        yield self.footer
+
+
 def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], None]) -> str:
     language = str(job.language or "ru").upper()
     group_id = project_env(project_slug, f"VK_GROUP_ID_{language}")
@@ -1486,6 +1531,9 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
             "vk_allocated_video_id",
             "vk_video_external_id",
             "vk_upload_started_at",
+            "vk_upload_finished_at",
+            "vk_upload_confirmed",
+            "vk_upload_error_type",
             "vk_video_processing",
             "external_post_url",
         ):
@@ -1527,7 +1575,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
                 external_id = ""
                 payload = job.payload_json or {}
             elif bool(item.get("processing")):
-                if _vk_upload_is_stale(payload) and not payload.get("vk_video_recovery_profile"):
+                if _vk_may_replace_pending_upload(payload):
                     reset_failed_video(external_id, "processing_timeout")
                     external_id = ""
                     payload = job.payload_json or {}
@@ -1564,7 +1612,7 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
                 reset_failed_video(allocated_id, "vk_reported_corrupt")
                 payload = job.payload_json or {}
             elif bool(item.get("processing")):
-                if _vk_upload_is_stale(payload) and not payload.get("vk_video_recovery_profile"):
+                if _vk_may_replace_pending_upload(payload):
                     reset_failed_video(allocated_id, "processing_timeout")
                     payload = job.payload_json or {}
                 else:
@@ -1587,7 +1635,8 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
             identity_verified = True
             video_path = original_or_reduced_video(job)
             # Persist before the first remote write: an interruption must not re-upload.
-            save(vk_upload_started_at=datetime.now(timezone.utc).isoformat())
+            save(vk_upload_started_at=datetime.now(timezone.utc).isoformat(), vk_upload_finished_at=None,
+                 vk_upload_confirmed=False, vk_upload_error_type=None)
             try:
                 data = _vk_call(
                     "video.save", token, api_version, group_id=group_id,
@@ -1602,14 +1651,20 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
                     raise PublicationDeliveryError("VK returned an unexpected upload owner/video ID.")
                 save(vk_allocated_video_id=f"{data['owner_id']}_{data['video_id']}")
                 with video_path.open("rb") as handle:
-                    response = requests.post(upload_url, files={"video_file": (video_path.name, handle, "video/mp4")},
-                                             timeout=DEFAULT_REQUEST_TIMEOUT, allow_redirects=False)
+                    body = _VKVideoUpload(handle)
+                    response = requests.post(
+                        upload_url, data=body, headers={"Content-Type": body.content_type},
+                        timeout=VK_VIDEO_UPLOAD_TIMEOUT, allow_redirects=False,
+                    )
                 uploaded = response.json()
-                if not response.ok or not isinstance(uploaded, dict) or uploaded.get("error"):
+                if not 200 <= response.status_code < 300 or not isinstance(uploaded, dict) or uploaded.get("error"):
                     raise PublicationDeliveryError("VK video upload was not confirmed.")
                 if str(uploaded.get("owner_id")) != f"-{group_id}" or str(uploaded.get("video_id")) != str(data["video_id"]):
                     raise PublicationDeliveryError("VK upload returned an unexpected video ID.")
-            except (PublicationDeliveryError, requests.RequestException, ValueError):
+            except (PublicationDeliveryError, requests.RequestException, ValueError) as exc:
+                # The exception text may contain the signed upload URL.
+                save(vk_upload_error_type=type(exc).__name__,
+                     vk_upload_finished_at=datetime.now(timezone.utc).isoformat())
                 # `video.save` gives us the exact destination ID before bytes are
                 # uploaded. A proxy timeout or malformed upload response can still
                 # mean VK accepted those bytes. Reconcile that one ID immediately;
@@ -1633,14 +1688,16 @@ def _publish_vk(job: PublicationJob, project_slug: str, persist: Callable[[], No
                 )
                 if bool(item.get("processing")):
                     raise PublicationDeliveryError(
-                        "VK accepted the uploaded video and is still processing it. "
+                        "VK upload not confirmed. The allocated video ID is still processing. "
                         "Retry only this platform after processing completes."
                     ) from None
                 video_ready_checked = True
             else:
                 external_id = f"{data['owner_id']}_{data['video_id']}"
                 job.external_post_id = external_id
-                save(vk_video_external_id=external_id, external_post_url=f"https://vk.com/video{external_id}")
+                save(vk_video_external_id=external_id, vk_upload_confirmed=True,
+                     vk_upload_finished_at=datetime.now(timezone.utc).isoformat(),
+                     external_post_url=f"https://vk.com/video{external_id}")
 
     # A successful upload response still means only that VK accepted the
     # bytes. Verify transcoding before wall.post; an explicit retry can resume
