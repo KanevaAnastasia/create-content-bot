@@ -27,6 +27,32 @@ def test_django_settings_uses_sqlite_for_unsafe_database_under_pytest(monkeypatc
     assert "pytest" in database["NAME"]
 
 
+def test_series_voice_choices_follow_character_recast_and_keep_existing_voice(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "admin_panel"))
+    monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
+    import django
+
+    django.setup()
+    from app import discipline_intro
+    from pipeline_admin.admin import ContentSeriesVoiceForm
+    from pipeline_admin.models import ContentSeries
+
+    character = SimpleNamespace(meta_json={"voice_id": "new-voice"})
+    link = SimpleNamespace(display_name="Анастасия")
+    monkeypatch.setattr(discipline_intro, "_intro_character_rows", lambda slug: [(character, link)])
+    series = ContentSeries(narrator_voice_id="custom-voice")
+    form = ContentSeriesVoiceForm(instance=series)
+    field = form.fields["narrator_voice_id"]
+    assert dict(field.choices) == {
+        "": "По умолчанию для проекта / режима",
+        "new-voice": "Анастасия",
+        discipline_intro.DISCIPLINE_VASILY_VOICE_ID: "Василий",
+        "custom-voice": "custom-voice",
+    }
+    assert form["narrator_voice_id"].value() == "custom-voice"
+    assert field.clean("new-voice") == "new-voice"
+
+
 def test_django_admin_session_form_updates_scene_json():
     admin_dir = Path(__file__).resolve().parents[1] / "admin_panel"
     sys.path.insert(0, str(admin_dir))
@@ -1097,7 +1123,7 @@ def test_generation_run_admin_display_session_skips_blobs_and_is_cached(monkeypa
     assert calls == [(run.id, False)]
 
 
-def test_django_content_series_admin_accepts_empty_meta_json():
+def test_django_content_series_admin_accepts_empty_meta_json(monkeypatch):
     admin_dir = Path(__file__).resolve().parents[1] / "admin_panel"
     sys.path.insert(0, str(admin_dir))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
@@ -1111,6 +1137,7 @@ def test_django_content_series_admin_accepts_empty_meta_json():
     from pipeline_admin.admin import ContentSeriesAdmin
     from pipeline_admin.models import ContentSeries
 
+    monkeypatch.setattr("app.discipline_intro._intro_character_rows", lambda slug: [])
     series = ContentSeries(
         id=uuid.uuid4(),
         project_id=uuid.uuid4(),

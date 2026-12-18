@@ -5106,10 +5106,12 @@ class ContentSeriesVoiceForm(django_forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        from app.discipline_modes import MALE_VOICE_ID
-        from app.project_profiles import DISCIPLINE_VOICE_ID
-        choices = [("", "По умолчанию для проекта / режима"),
-                   (DISCIPLINE_VOICE_ID, "Анастасия"), (MALE_VOICE_ID, "Василий")]
+        from app.discipline_intro import discipline_intro_voice_turns
+
+        # Use the same character overrides as the dialogue, including future recasts.
+        voices = {turn["speaker"]: turn["voice_id"] for turn in discipline_intro_voice_turns({})}
+        choices = [("", "По умолчанию для проекта / режима")]
+        choices.extend((voices[name], name) for name in ("Анастасия", "Василий"))
         current = self.instance.narrator_voice_id
         if current and current not in {value for value, _ in choices}:
             choices.append((current, current))
