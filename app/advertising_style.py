@@ -1,6 +1,25 @@
 """Video presentation within advertising; independent of clip/post output."""
 ADVICE_BUTTON = "Клип — совет"
 
+NATIVE_AD_RULES = (
+    "НАТИВНАЯ РЕКЛАМА. Бабушка отвечает на знакомую бытовую проблему. "
+    "Начни с её заметного проявления и вопроса без бренда и упаковки. "
+    "Предложи разные практические способы или разбери несколько случаев одной проблемы. "
+    "Хотя бы один совет полезен сам по себе без покупки. Для каждого покажи действие и объясни, когда оно подходит. "
+    "Покажи товар только в том шаге, где он нужен, как один из вариантов решения. "
+    "Не переноси свойства товара на другие способы. Заверши наглядным результатом или полезной подсказкой. "
+    "Для рецепта сохрани блюдо и порядок действий, добавь уместный самостоятельный приём. "
+    "Не выдумывай личный опыт, универсальную совместимость, дозировки, частоту и способы применения. "
+    "Не советуй смешивать средства или применять их вопреки инструкции. Сохрани явно заданные реплики.\n"
+)
+
+
+def product_in_scene(scene: dict) -> bool:
+    """Older approved ads without a placement flag require their original product throughout."""
+    meta = scene.get("prompt_meta_json") if isinstance(scene.get("prompt_meta_json"), dict) else {}
+    return scene.get("advertising_product_required", meta.get("advertising_product_required")) is not False
+
+
 ADVERTISING_SCRIPT_RULES = (
     "РЕКЛАМНЫЙ СЦЕНАРИЙ. Начни с узнаваемой бытовой ситуации, вопроса или маленькой проверки, результат которой хочется увидеть. "
     "Проведи эту ситуацию через весь ролик: каждый план добавляет действие, наблюдение или результат. "
@@ -23,7 +42,7 @@ ADVICE_RULE = (
     "В сцене 1 верни dialogue_mode='multi' и dialogue=[{speaker:'daughter',text:'вопрос'},"
     "{speaker:'grandma',text:'ответ'}]; speech_ru объединяет эти две реплики. "
     "Дальше бабушка от первого лица наглядно решает именно эту проблему, товар участвует в решении. "
-    "Не превращай бытовой совет в рецепт. Товар остаётся видимым во всех кадрах. "
+    "Не превращай бытовой совет в рецепт. В разговоре показывай проблему без рекламируемого товара. "
     "В production сохрани обе утверждённые реплики дословно и раздельные голоса; "
     "обычная проверка длительности и сокращение выполняются позже.\n"
 )
@@ -52,7 +71,7 @@ def apply_advice_dialogue(scene: dict, dialogue: list[dict]) -> None:
     # Rebuild spoken prompt from approved action to remove any model-invented monologue.
     action = scene.get("display_action") or scene.get("recipe_step") or "A daughter asks her mother for advice."
     from .advertising_generation import advertising_video_continuity_en
-    prompt = f"8-second vertical 9:16 shot. {action} {advertising_video_continuity_en()} No subtitles, no music."
+    prompt = f"8-second vertical 9:16 shot. {action} {advertising_video_continuity_en(scene)} No subtitles, no music."
     scene["video_prompt"] = _append_dialogue_video_prompt_metadata(prompt, dialogue, "ru", scene=scene)
     scene["video_prompt_by_lang"] = {"ru": scene["video_prompt"]}
     scene["speech_cues_by_lang"] = {}

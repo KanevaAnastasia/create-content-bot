@@ -107,7 +107,8 @@ def test_ad_campaign_script_review_and_posts_keep_one_promise(monkeypatch):
     def writer(prompt, **kwargs):
         calls.append(prompt)
         return json.dumps({"campaigns": [{"hook": f"Где ключ {i}?"} for i in range(5)],
-                           "scenes": [{"speech_ru": "Ищу ключ.", "action": "Открывает ящик."}] * 3,
+                           "scenes": [{"speech_ru": "Ищу ключ.", "action": "Открывает ящик.",
+                                       "advertising_product_required": i == 1} for i in range(3)],
                            "speech_edits": [], "post_text": "Где ключ?"})
     monkeypatch.setattr(ads, "gemini_generate_sync", writer)
     args = dict(source_text="Ключница", product_brief={"product_name": "Ключница"})

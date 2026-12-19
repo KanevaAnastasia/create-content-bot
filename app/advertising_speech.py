@@ -3,7 +3,7 @@ import json
 import re
 
 from . import opening_hooks
-from .advertising_style import ADVERTISING_SCRIPT_RULES, advice_dialogue
+from .advertising_style import ADVERTISING_SCRIPT_RULES, NATIVE_AD_RULES, advice_dialogue
 from .llm_utils import GEMINI_MODEL_PROFILE_EDIT, TEXT_MODEL_PROFILE_SHORT, extract_json_object, gemini_generate_sync
 from .prose_review import prose_issues
 from .writing_style import with_writing_style
@@ -35,6 +35,7 @@ def review_advertising_scene_speech(scenes: list[dict], context: dict, *, genera
             "scene": number,
             "action": scene.get("action") or scene.get("visual_description"),
             "speech_ru": scene["speech_ru"],
+            "advertising_product_required": scene.get("advertising_product_required"),
         }
         for number, scene in enumerate(scenes, 1)
     ]
@@ -44,9 +45,10 @@ def review_advertising_scene_speech(scenes: list[dict], context: dict, *, genera
     length = f"от {minimum} символов, без верхнего лимита" if minimum else "до 105 символов"
     prompt = with_writing_style(
         "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА. Ты редактор озвучки. Вычитай весь черновик как одну устную историю.\n"
-        + ADVERTISING_SCRIPT_RULES
+        + NATIVE_AD_RULES + ADVERTISING_SCRIPT_RULES
         + opening_hooks.hook_rules(opening_hooks.AD_REVIEW)
         + "Проверь, зачем дослушивать начало и что каждая реплика даёт по сравнению с уже видимым действием. "
+        "Проверь, что у зрителя есть самостоятельный совет. Не добавляй рекламу в сцены с advertising_product_required=false. "
         "Замени слабые реплики. Оставь сильные дословно. Используй только утверждённые действия и факты из задания. "
         'Верни только исправления в JSON {"speech_edits": [{"scene": 2, "issue": "конкретный недостаток", "speech_ru": "новая реплика"}]}. '
         "Для сцены с двумя голосами вместо speech_ru верни dialogue с теми же двумя говорящими в том же порядке. "

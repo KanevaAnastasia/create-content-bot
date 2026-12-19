@@ -24,6 +24,7 @@ from ..day_story_silent import (
     END_TITLE, END_TITLE_APPROVED_KEY, END_TITLE_LAYOUT_KEY, END_TITLE_STATE,
     MUSIC_KEY, SILENT_KEY, end_title_scene, prepare_end_caption_audio,
 )
+from ..advertising_style import NATIVE_AD_RULES, product_in_scene
 from ..advertising_generation import (
     advertising_product_reference_bytes,
     advertising_video_continuity_en,
@@ -2508,6 +2509,8 @@ async def _regenerate_scene_prompts_from_prompt_ai_feedback(
 
 
 def _scene_recipe_text(session: dict, scene: dict) -> str:
+    if is_advertising_generation(session) and not product_in_scene(scene):
+        return str(scene.get("display_action") or scene.get("recipe_step") or scene.get("text") or "").strip()
     return str(
         session.get("recipe_full_text")
         or scene.get("recipe_step")
@@ -2723,13 +2726,13 @@ async def _run_ai_start_frame_check(
                         include_location=False,
                         prompt_keys=("start_frame_prompt", "start_frame_prompt_ru"),
                     ),
-                    *advertising_product_reference_bytes(session),
+                    *advertising_product_reference_bytes(session, scene),
                 ]
             ),
             expected_characters=[str(x) for x in (start_cast if start_cast is not None else scene.get("characters") or [])],
             expected_objects=(
                 ["the exact same single product package from the mandatory advertising reference, fully visible and not duplicated"]
-                if is_advertising_generation(session)
+                if is_advertising_generation(session) and product_in_scene(scene)
                 else []
             ),
             style_requirements="colorful cartoon style, soft stylized shading, non realistic rendering, warm cozy lighting",
@@ -2832,7 +2835,7 @@ async def _run_ai_video_check(
             scene_number=scene.get("scene") or idx + 1,
             language=language,
             previous_reference_images=_dedupe_image_reference_bytes(
-                [*_load_scene_reference_images(scene, include_location=False), *advertising_product_reference_bytes(session)]
+                [*_load_scene_reference_images(scene, include_location=False), *advertising_product_reference_bytes(session, scene)]
             ),
             generated_start_frame=start_bytes,
             config=cfg,
@@ -3199,7 +3202,7 @@ def _social_copy_prompt(
     )
     if advertising:
         return (
-            "Ты эксперт по рекламным Reels, YouTube Shorts и продвижению в соцсетях.\n\n"
+            NATIVE_AD_RULES + "Ты эксперт по рекламным Reels, YouTube Shorts и продвижению в соцсетях.\n\n"
             "На основе утверждённой идеи/рецепта/истории и карточки товара подготовь публикационные тексты.\n"
             "Не превращай бытовую инструкцию или историю в рецепт. Не выдумывай свойства, эффективность, состав, скидки, "
             "медицинские обещания или факты о товаре. Ясно обозначь рекламный характер публикации.\n"
@@ -3521,7 +3524,7 @@ async def _refine_social_copy_from_feedback(
     fallback = previous_copy or _fallback_social_copy(recipe, advertising=advertising)
     prompt = (
         (
-            "Ты редактируешь рекламные публикационные тексты для Reels, YouTube Shorts, VK и TikTok.\n"
+            NATIVE_AD_RULES + "Ты редактируешь рекламные публикационные тексты для Reels, YouTube Shorts, VK и TikTok.\n"
             "Сохрани JSON-структуру. Учти фидбэк, не выдумывай свойства, обещания или факты о товаре. "
             "Не превращай нерецептурную инструкцию/историю в рецепт. Русские хэштеги: #реклама #товар #полезныйсовет. "
             "Английские: #ad #product #howto.\n"
@@ -5764,7 +5767,9 @@ def _ensure_advertising_product_video_lock(scene: dict, prompt: str) -> str:
         product_lock = str(scene.get(key) or meta.get(key) or "").strip()
         if product_lock:
             text = " ".join(text.replace(product_lock, "").split())
-    continuity = advertising_video_continuity_en()
+    if not product_in_scene(scene):
+        text = text.replace(advertising_video_continuity_en(), "").strip()
+    continuity = advertising_video_continuity_en(scene)
     return text if continuity.lower() in text.lower() else f"{text} {continuity}".strip()
 
 
@@ -7056,7 +7061,7 @@ async def _build_scene_start_request(session: dict, scene: dict, idx: int) -> Sc
         prompt_keys=("start_frame_prompt", "start_frame_prompt_ru"),
     )
     user_reference_images = _scene_user_reference_images(scene, "start")
-    advertising_reference_images = advertising_product_reference_bytes(session)
+    advertising_reference_images = advertising_product_reference_bytes(session, scene)
     if is_reference_generation(session):
         # The first attachment is intentionally the user's composition/action
         # reference. Project character sheets follow and lock identities.
@@ -7571,7 +7576,7 @@ def _build_scene_end_request(session: dict, scene: dict) -> SceneFrameRequest | 
         prompt_keys=("end_frame_prompt", "end_frame_prompt_ru"),
     )
     user_end_refs = _scene_user_reference_images(scene, "end")
-    advertising_end_refs = advertising_product_reference_bytes(session)
+    advertising_end_refs = advertising_product_reference_bytes(session, scene)
     end_references = _dedupe_image_reference_bytes(
         [
             start_bytes,

@@ -168,6 +168,7 @@ from ..advertising_generation import (
     STATE_WAITING_ADVERTISING_CUSTOM_CAMPAIGN,
     STATE_WAITING_ADVERTISING_FORMAT_CHOICE,
     STATE_WAITING_ADVERTISING_PRODUCT_IMAGE,
+    advertising_concept_brief,
     advertising_product_reference_bytes,
     analyze_advertising_product,
     ensure_advertising_post_image_prompt,
@@ -6331,7 +6332,7 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
         try:
             await reply_text_without_keyboard(
                 update.message,
-                "Дорабатываю рекламные Veo-сцены, сохраняя товар в каждом кадре.",
+                "Дорабатываю сценарий. Проверю, где уместно показать товар.",
             )
             scenes = await _call_with_503_retries(
                 update,
@@ -6360,13 +6361,14 @@ async def _handle_scene_approval_refine(update: Update, context: ContextTypes.DE
         session[ADVERTISING_CONTENT_TYPE_SESSION_KEY] = str(scenes.get("content_type") or "story")
         session["scenes_plan"] = scenes["json_plan"]
         session["scenes_text"] = scenes["text_plan"]
+        session["viral_concept_brief"] = advertising_concept_brief(scenes["json_plan"], session[ADVERTISING_CONTENT_TYPE_SESSION_KEY])
         session["recipe_steps"] = [
             str(item.get("text") or item.get("action") or "")
             for item in scenes["json_plan"]
             if isinstance(item, dict)
         ]
         SESSIONS[chat_id] = session
-        await update.message.reply_text("Обновила рекламный план; товар сохранён во всех сценах:")
+        await update.message.reply_text("Обновила сценарий нативной рекламы.")
         await _reply_text_chunked(update, scenes["text_plan"])
         await _reply_text_with_optional_markup(
             update,

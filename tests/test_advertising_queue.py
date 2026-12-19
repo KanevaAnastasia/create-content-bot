@@ -262,12 +262,12 @@ def _advice_scenes():
     speech_text = ("Я поставлю флакон на свободную полку возле двери. "
                    "Там он хорошо виден и не мешает брать шарфы, когда мы собираемся на прогулку.")
     return [
-        {"action": "Дочь показывает бабушке флакон", "dialogue": [
+        {"action": "Дочь показывает полку", "advertising_product_required": False, "dialogue": [
             {"speaker": "daughter", "text": "Мам, куда поставить флакон?"},
             {"speaker": "grandma", "text": "Давай я покажу."},
         ]},
-        {"action": "Бабушка освобождает полку", "speech_ru": speech_text},
-        {"action": "Бабушка ставит флакон на полку", "speech_ru": speech_text},
+        {"action": "Бабушка освобождает полку", "advertising_product_required": False, "speech_ru": speech_text},
+        {"action": "Бабушка ставит флакон на полку", "advertising_product_required": True, "speech_ru": speech_text},
     ]
 
 
@@ -686,7 +686,7 @@ def test_scene_plan_keeps_full_draft_over_130_characters(monkeypatch):
     from app import advertising_generation as generation
     text = "Бабушка показывает средство и объясняет, как внимательно прочитать инструкцию на упаковке перед применением. Затем она выбирает подходящий способ уборки и делится своим планом с котом."
     generate = Mock(side_effect=[
-        json.dumps({"scenes": [{"speech_ru": text, "action": "Показывает товар"} for _ in range(3)]}),
+        json.dumps({"scenes": [{"speech_ru": text, "action": "Показывает полку", "advertising_product_required": i == 1} for i in range(3)]}),
         '{"speech_edits": []}',
     ])
     monkeypatch.setattr(generation, "gemini_generate_sync", generate)

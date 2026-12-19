@@ -69,6 +69,7 @@ from ..dish_visuals import build_dish_visual_brief
 from ..llm_utils import TEXT_MODEL_PROFILE_SHORT
 from ..llm_utils import GEMINI_MODEL_PROFILE_EDIT, extract_json_object
 from ..llm_queue import LLMCallTimeoutError
+from ..advertising_style import product_in_scene
 from ..advertising_generation import (
     ADVERTISING_CAMPAIGNS_SESSION_KEY,
     ADVERTISING_CONTENT_TYPE_SESSION_KEY,
@@ -86,6 +87,7 @@ from ..advertising_generation import (
     STATE_WAITING_ADVERTISING_CUSTOM_CAMPAIGN,
     STATE_WAITING_ADVERTISING_FORMAT_CHOICE,
     STATE_WAITING_ADVERTISING_PRODUCT_IMAGE,
+    advertising_concept_brief,
     generate_advertising_campaigns,
     generate_advertising_scene_plan,
 )
@@ -1034,11 +1036,7 @@ async def _start_advertising_scene_plan(
     session["user_input"] = source_text
     session["brand_context"] = json.dumps(product_brief, ensure_ascii=False)
     session["sponsored_content"] = True
-    session["viral_concept_brief"] = {
-        "main_hook": str(plan[0].get("text") or ""),
-        "brand_integration_plan": "Один и тот же товар целиком виден во всех сценах.",
-        "content_type": session[ADVERTISING_CONTENT_TYPE_SESSION_KEY],
-    }
+    session["viral_concept_brief"] = advertising_concept_brief(plan, session[ADVERTISING_CONTENT_TYPE_SESSION_KEY])
     session["romantic_drama_subplot"] = {}
     session["retention_review"] = {}
     session["scenes_plan"] = plan
@@ -1054,13 +1052,13 @@ async def _start_advertising_scene_plan(
             label="Mandatory advertising product reference",
             uri=file_uri(product_path),
             mime_type="image/jpeg",
-            payload={"product_brief": product_brief, "required_in_every_scene": True},
+            payload={"product_brief": product_brief, "required_in_every_scene": all(map(product_in_scene, plan))},
         )
     await _reply_text_chunked(update, session["scenes_text"])
     await _reply_text_with_optional_markup(
         update,
-        "Проверьте рекламный план. Товар обязателен во всех сценах. «ОК» — перейти к заголовку и production; "
-        "иначе пришлите правку.",
+        "Проверьте, как совет связан с товаром. Нажмите «ОК», чтобы перейти к заголовку и подготовке сцен, "
+        "или пришлите правку.",
         reply_markup=ok_only_markup(),
     )
     return True
@@ -1593,7 +1591,7 @@ async def _handle_waiting_generation_mode_state(
         )
     elif mode == GENERATION_MODE_ADVERTISING:
         message = (
-            "Ок, режим «Реклама»: после фото товара предложу 5 рекламных кампаний и дам выбрать формат «Клип» или «Пост». "
+            "В режиме «Реклама» предложу пять способов начать с бытовой проблемы и вплести товар в один из советов. "
             "По умолчанию — клип из 3–6 русскоязычных сцен Veo; можно выбрать пост с одним изображением и готовым текстом."
         )
     elif mode == GENERATION_MODE_REFERENCE:

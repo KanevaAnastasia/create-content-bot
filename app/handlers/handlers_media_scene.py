@@ -1220,7 +1220,8 @@ def _append_scene_identity_to_image_prompt(
         or prompt_meta.get("advertising_product_lock_ru")
         or ""
     ).strip()
-    if advertising_product_lock:
+    from ..advertising_style import product_in_scene
+    if advertising_product_lock and product_in_scene(scene):
         identity_lines.append(advertising_product_lock)
     if allow_grandma_face_crop_rule and (grandma_defaults or "grandma" in normalized_keys):
         identity_lines.append(

@@ -17,6 +17,10 @@ PRODUCT = {
 }
 
 
+def _native(scenes):
+    return [dict(s, advertising_product_required=i == 1) for i, s in enumerate(scenes)]
+
+
 def test_advertising_campaigns_returns_five_selectable_variants(monkeypatch):
     monkeypatch.setattr(
         advertising_generation,
@@ -49,7 +53,7 @@ def test_advertising_campaigns_returns_five_selectable_variants(monkeypatch):
     assert "5. Идея 5" in result["text"]
 
 
-def test_advertising_post_package_has_one_large_product_image_and_clean_copy(monkeypatch):
+def test_advertising_post_package_has_one_native_product_image_and_clean_copy(monkeypatch):
     monkeypatch.setattr(
         advertising_generation,
         "gemini_generate_sync",
@@ -69,7 +73,7 @@ def test_advertising_post_package_has_one_large_product_image_and_clean_copy(mon
     )
 
     assert len(result["image_prompts"]) == 1
-    assert all("35–50%" in prompt for prompt in result["image_prompts"])
+    assert all("в естественном масштабе" in prompt and "35–50%" not in prompt for prompt in result["image_prompts"])
     assert all("ОБЯЗАТЕЛЬНЫЙ ТОВАР В КАДРЕ" in prompt for prompt in result["image_prompts"])
     assert all("бабушка и рыжий кот" in prompt.lower() for prompt in result["image_prompts"])
     assert "#" not in result["post_text"]
@@ -105,13 +109,13 @@ def test_advertising_post_image_feedback_cannot_remove_product_lock():
     )
 
     assert "Новый светлый фон" in result
-    assert "35–50%" in result
+    assert "в естественном масштабе" in result and "35–50%" not in result
     assert "ОБЯЗАТЕЛЬНЫЙ ТОВАР В КАДРЕ" in result
     assert "Вертикаль 4:5" in result
 
 
-@pytest.mark.parametrize("source_count, expected_count", [(2, 3), (3, 3), (4, 4), (5, 5), (6, 6), (7, 6)])
-def test_advertising_scene_plan_for_how_to_has_veo_scenes_and_product_everywhere(monkeypatch, source_count, expected_count):
+@pytest.mark.parametrize("source_count, expected_count", [(3, 3), (4, 4), (5, 5), (6, 6)])
+def test_advertising_scene_plan_for_how_to_has_veo_scenes_and_one_integration(monkeypatch, source_count, expected_count):
     monkeypatch.setattr(
         advertising_generation,
         "gemini_generate_sync",
@@ -123,7 +127,8 @@ def test_advertising_scene_plan_for_how_to_has_veo_scenes_and_product_everywhere
                     {
                         "speech_ru": f"Шаг {index}",
                         "action": f"Бабушка очищает кроссовки, этап {index}",
-                        "visual_description": "Флакон стоит рядом с белыми кроссовками",
+                        "advertising_product_required": index == 2,
+                        "visual_description": "Флакон стоит рядом с белыми кроссовками" if index == 2 else "Белые кроссовки",
                         "shot_type": "close-up",
                         "characters": ["grandma", "cat"],
                         "product_use": "Флакон целиком виден справа от кроссовок",
@@ -146,8 +151,11 @@ def test_advertising_scene_plan_for_how_to_has_veo_scenes_and_product_everywhere
     assert scenes[-1]["retention_function"] == "payoff"
     assert all(scene["model"] == "veo3_fast" for scene in scenes)
     assert all(scene["duration_sec"] == 8 for scene in scenes)
-    assert all(scene["advertising_product_required"] is True for scene in scenes)
-    assert all("ОБЯЗАТЕЛЬНЫЙ ТОВАР В КАДРЕ" in scene["action"] for scene in scenes)
+    assert result["text_plan"].count("Товар:") == 1
+    for i, scene in enumerate(scenes):
+        assert scene["advertising_product_required"] == (i == 1)
+        assert ("ОБЯЗАТЕЛЬНЫЙ ТОВАР В КАДРЕ" in scene["action"]) == (i == 1)
+        assert bool(scene["product_use"]) == (i == 1)
 
 
 def test_advertising_production_keeps_product_description_only_in_start_prompt(monkeypatch):
@@ -195,19 +203,24 @@ def test_advertising_keeps_planned_move_and_shared_light_in_production(monkeypat
 
     requests = []
     light = "Мягкий свет из окна слева, тёплые тени."
-    foreground = "Край косяка слева, флакон целиком виден рядом с бабушкой."
-    cue = "Когда бабушка протягивает руку к флакону, остановка на её руке."
+    foreground = "Край косяка слева, пятно на дверце заметно в центре."
+    cue = "Когда бабушка протягивает руку к пятну, остановка на её руке."
 
     def generate(prompt, **kwargs):
         requests.append(prompt)
+        if "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА" in prompt:
+            return '{"speech_edits":[]}'
         if len(requests) > 1:
             return '{"prompts": []}'
         return json.dumps({"scenes": [
-            {"action": "Бабушка протягивает руку к флакону.", "location": "Кухня", "lighting": light,
+            {"advertising_product_required": False, "speech_ru": "Как убрать это пятно?",
+             "action": "Бабушка протягивает руку к пятну.", "location": "Кухня", "lighting": light,
              "camera_design": {"planned_move": "slider_right", "framing": foreground, "camera_motion": cue}},
-            {"action": "Бабушка отвинчивает крышку.", "location": "Кухня", "lighting": "Холодная лампа справа.",
+            {"advertising_product_required": True, "speech_ru": "Мне помогает пена.",
+             "action": "Бабушка отвинчивает крышку.", "location": "Кухня", "lighting": "Холодная лампа справа.",
              "camera_design": {"planned_move": "static", "static_reason": "Нужен точный вид резьбы."}},
-            {"action": "Бабушка ставит флакон на подоконник.", "location": "Кухня"},
+            {"advertising_product_required": False, "speech_ru": "Пятна больше нет.",
+             "action": "Бабушка показывает дверцу.", "location": "Кухня"},
         ]}, ensure_ascii=False)
 
     monkeypatch.setattr(advertising_generation, "gemini_generate_sync", generate)
@@ -220,7 +233,7 @@ def test_advertising_keeps_planned_move_and_shared_light_in_production(monkeypat
     assert foreground in opening["start_frame_prompt"]
     assert cue in opening["video_prompt"]
     assert CAMERA_MOVES["slider_right"].command in opening["video_prompt"]
-    assert "with a locked camera" not in requests[1]
+    assert "with a locked camera" not in requests[-1]
     assert "reframing" not in detail["video_prompt"]
     assert not opening["end_frame_requested"]
     assert all(light in scene["start_frame_prompt"] for scene in (opening, detail))
@@ -229,12 +242,13 @@ def test_advertising_keeps_planned_move_and_shared_light_in_production(monkeypat
 
 def test_new_advertising_plan_adds_default_motion_only_where_camera_is_unspecified(monkeypatch):
     monkeypatch.setattr(advertising_generation, "gemini_generate_sync", lambda *args, **kwargs: json.dumps({
+        "speech_edits": [],
         "scenes": [
-            {"action": "Бабушка открывает ящик.",
+            {"action": "Бабушка открывает ящик.", "advertising_product_required": False, "speech_ru": "Как хранить щётки?",
              "camera_design": {"planned_move": "static", "static_reason": "Сопоставление с финальным кадром."}},
-            {"action": "Бабушка ставит флакон рядом.",
+            {"action": "Бабушка ставит флакон рядом.", "advertising_product_required": True, "speech_ru": "А сюда я ставлю флакон.",
              "camera_design": {"planned_move": "static", "camera_motion": "Камера держится неподвижно."}},
-            {"action": "Бабушка показывает результат."},
+            {"action": "Бабушка показывает результат.", "advertising_product_required": False, "speech_ru": "Теперь всё под рукой."},
         ],
     }))
     scenes = advertising_generation.generate_advertising_scene_plan(
@@ -257,7 +271,7 @@ def test_new_advertising_plan_reviews_the_whole_spoken_script_before_approval(mo
     def generate(prompt, **kwargs):
         calls.append(prompt)
         if len(calls) == 1:
-            return json.dumps({"scenes": scenes}, ensure_ascii=False)
+            return json.dumps({"scenes": _native(scenes)}, ensure_ascii=False)
         return json.dumps({"speech_edits": [
             {"scene": 2, "issue": "Реплика диктует действие вместо вопроса к результату.", "speech_ru": improved},
         ]}, ensure_ascii=False)
@@ -288,7 +302,7 @@ def test_advertising_speech_review_retries_without_dropping_the_required_ending(
     def generate(prompt, **kwargs):
         requested.append(prompt)
         if len(requested) == 1:
-            return json.dumps({"scenes": scenes})
+            return json.dumps({"scenes": _native(scenes)})
         return json.dumps({"speech_edits": [
             {"scene": 3, "issue": "Нужна связь с результатом.", "speech_ru": "Руки сухие." if len(requested) == 2 else improved},
         ]})
@@ -304,7 +318,7 @@ def test_advertising_speech_review_retries_without_dropping_the_required_ending(
 def test_advertising_speech_review_rejects_a_broken_review_instead_of_showing_the_draft(monkeypatch):
     scenes = [{"action": "Бабушка показывает ведро.", "speech_ru": "Сейчас покажу швабру."}] * 3
     replies = iter([
-        json.dumps({"scenes": scenes}),
+        json.dumps({"scenes": _native(scenes)}),
         '{"speech_edits": [{"scene": 4, "issue": "Повтор.", "speech_ru": "Готово."}]}',
         '{"speech_edits": [{"scene": 2, "issue": "Повтор.", "speech_ru": ""}]}',
     ])
@@ -390,7 +404,7 @@ def test_advice_ad_preserves_two_speakers_through_production(monkeypatch):
         prompts.append(prompt)
         if "РЕДАКТУРА РЕКЛАМНОГО РОЛИКА" in prompt:
             return '{"speech_edits": []}'
-        return json.dumps({'scenes': scenes} if len(prompts) == 1 else {'prompts': [
+        return json.dumps({'scenes': _native(scenes)} if len(prompts) == 1 else {'prompts': [
             {'speech_by_lang': {'ru': 'Wrong monologue'}, 'video_prompt_by_lang': {'ru': 'Wrong monologue'}}] * 3})
     monkeypatch.setattr(advertising_generation, 'gemini_generate_sync', generate)
     brief = dict(PRODUCT, video_style='advice')
@@ -408,6 +422,47 @@ def test_advice_ad_preserves_two_speakers_through_production(monkeypatch):
 
 
 def test_advice_ad_rejects_narration_instead_of_dialogue(monkeypatch):
-    monkeypatch.setattr(advertising_generation, 'gemini_generate_sync', lambda *a, **k: json.dumps({'scenes': [{'speech_ru': 'Моя дочка спросила'}] * 3}))
+    monkeypatch.setattr(advertising_generation, 'gemini_generate_sync', lambda *a, **k: json.dumps({'scenes': _native([{'speech_ru': 'Моя дочка спросила'}] * 3)}))
     with pytest.raises(ValueError, match='вопрос дочери'):
         advertising_generation.generate_advertising_scene_plan(source_text='Полотенца', product_brief=dict(PRODUCT, video_style='advice'))
+
+
+@pytest.mark.parametrize("flags", [[True, True, True], [False, True, True], [False] * 3, [False, "false", True], [False, True], [False] + [True] * 6])
+def test_advertising_retries_invalid_native_placement_once(monkeypatch, flags):
+    calls = []
+
+    def generate(prompt, **kwargs):
+        calls.append(prompt)
+        return json.dumps({"scenes": [{"advertising_product_required": flag} for flag in flags]})
+
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", generate)
+    with pytest.raises(ValueError, match="показом товара"):
+        advertising_generation.generate_advertising_scene_plan(source_text="Уход за обувью", product_brief=PRODUCT)
+    assert len(calls) == 2
+    assert "НАТИВНАЯ РЕКЛАМА" in calls[0]
+    assert "Исправь размещение" in calls[1]
+
+
+def test_advertising_placement_survives_production_and_reference_loading(tmp_path, monkeypatch):
+    photo = tmp_path / "ad.jpg"
+    photo.write_bytes(b"shoe-product")
+    session = {"advertising_product_path": str(photo)}
+    draft = {"scenes": _native([
+        {"action": "Бабушка показывает подошву", "speech_ru": "Как отмыть обувь?"},
+        {"action": "Бабушка берёт пену", "speech_ru": "Здесь я беру пену."},
+        {"action": "Бабушка промокает шнурки", "speech_ru": "Шнурки выстираю отдельно."},
+    ])}
+    plan = advertising_generation.build_advertising_scene_plan(draft, product_brief=PRODUCT)
+    monkeypatch.setattr(advertising_generation, "gemini_generate_sync", lambda *a, **k: '{"prompts":[]}')
+    result = advertising_generation.generate_advertising_production(plan["json_plan"], product_brief=PRODUCT)
+    for i, scene in enumerate(result["json_plan"]):
+        show = i == 1
+        assert scene["advertising_product_required"] is show
+        assert scene["prompt_meta_json"]["advertising_product_required"] is show
+        assert (PRODUCT["short_product_lock"] in scene["start_frame_prompt"]) is show
+        assert ("Use the product exactly" in scene["video_prompt"]) is show
+        restored = {"generation_mode": "advertising", "prompt_meta_json": scene["prompt_meta_json"]}
+        assert ("Use the product exactly" in _ensure_advertising_product_video_lock(restored, "Move")) is show
+        assert advertising_generation.advertising_product_reference_bytes(session, restored) == (
+            [b"shoe-product"] if show else []
+        )
