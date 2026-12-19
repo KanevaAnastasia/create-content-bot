@@ -19,3 +19,7 @@
 - Keep one coherent point of view and natural connections. Do not assemble generic aphorisms, forced jokes or repeated abstract lessons. Never invent historical facts or quotations to make prose vivid.
 - Read scripts as continuous spoken speech and check them against the storyboard. Editorial acceptance must name concrete defects and fixes; a checklist or prior approval is not evidence that a script sounds natural.
 - Preserve the user's requested ending, factual constraints and approved wording unless the current task explicitly requests editing. Refer to Wikipedia:Signs_of_AI_writing as editorial guidance, not an authorship detector or promise of virality.
+
+## Film and animation direction
+
+- For film, cartoon and video planning, prompts, edits and review, use `docs/shot_design/filmmaking_rules.md` together with the active project's approved brief. Consult the relevant chapter or lesson in `docs/shot_design/filmmaking.html` for examples. Keep only the relevant directions in each generation request.
