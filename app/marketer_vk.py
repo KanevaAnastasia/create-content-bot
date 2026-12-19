@@ -75,6 +75,7 @@ def followers(slug, token):
 
 def video_metrics(job, token):
     from .marketer import METRICS, MetricsUnavailable, number
+    from .social_publishers import _vk_video_is_corrupt
     slug = job["project_slug"]
     group = group_id(slug)
     post_id = str(job.get("external_post_id") or "")
@@ -84,6 +85,8 @@ def video_metrics(job, token):
     item = next((r for r in rows if f"{r.get('owner_id')}_{r.get('id')}" == post_id), None)
     if item is None:
         raise MetricsUnavailable("VK-видео недоступно или удалено.")
+    if item.get("duration") == 0 and _vk_video_is_corrupt(item):
+        raise MetricsUnavailable("VK сообщил, что файл повреждён при загрузке. Статистика ролика недоступна.")
     values = dict.fromkeys(METRICS)
     values.update(views=number(item.get("views")), comments=number(item.get("comments")),
                   likes=number((item.get("likes") or {}).get("count")),

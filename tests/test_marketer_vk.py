@@ -69,3 +69,14 @@ def test_shared_oauth_cached_only_for_same_source_and_evicted_on_code_5(monkeypa
     assert vk.marketer_token("b") != token
     assert vk.marketer_token("other") == "secret-2"
     assert calls == ["a", "other", "b"]
+
+
+def test_corrupt_upload_is_not_a_zero_view_video(monkeypatch):
+    item = {"owner_id": -123, "id": 45, "views": 0, "duration": 0, "title": "Файл повреждён при загрузке"}
+    monkeypatch.setattr(vk, "project_env", lambda *a: "123")
+    monkeypatch.setattr(vk, "read_vk", lambda *a, **kw: {"items": [item]})
+    job = {"project_slug": "test", "external_post_id": "-123_45"}
+    with pytest.raises(m.MetricsUnavailable, match="повреждён"):
+        vk.video_metrics(job, "token")
+    item.update(title="Как заменить повреждённую ручку", duration=20)
+    assert vk.video_metrics(job, "token")["views"] == 0
