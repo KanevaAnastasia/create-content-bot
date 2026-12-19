@@ -17,6 +17,23 @@
 {% if pending %}<p class="warning">{% if report.action == 'refresh' %}Данные обновляются.{% else %}Анализ идёт.{% endif %} <a href="?project={{ project.id }}">Проверить готовность</a></p>{% endif %}
 {% if stale %}<p class="warning">Сбор не завершился за 20 минут. Можно запустить его повторно.</p>{% endif %}
 {% if report.error %}<p class="warning">{{ report.error }}</p>{% endif %}
+{% if report.daily_checks %}
+<details class="mk-card" {% if daily_incomplete %}open{% endif %}>
+<summary>Утренняя проверка площадок · {{ daily_checked_at|date:"d.m.Y H:i" }} МСК · {% if daily_incomplete %}остались пропуски{% else %}данные получены{% endif %}</summary>
+{% for check in report.daily_checks %}
+<p><strong>{{ check.platform }} {{ check.language|upper }}</strong> · проверено роликов {{ check.videos }}.
+{% if check.retried %}Повторный сбор для {{ check.retried }} из них.{% endif %}
+{% if check.retried_followers %}Повторно проверили число подписчиков.{% endif %}
+{% if check.retried_history %}Повторно запросили историю загрузок.{% endif %}
+{% if check.metrics %}Неполная статистика у {{ check.metrics }}.{% endif %}
+{% if check.comments %}Не удалось прочитать комментарии у {{ check.comments }}.{% endif %}
+{% if check.behaviour %}Есть пропуски в YouTube Analytics у {{ check.behaviour }}.{% endif %}
+{% if check.missing_followers %}Нет числа подписчиков.{% endif %}
+{% if check.missing_history %}История загрузок не обновилась.{% endif %}
+{% if not check.incomplete %}Пропусков нет.{% endif %}</p>
+{% endfor %}
+</details>
+{% endif %}
 {% if form.errors %}<div class="warning" role="alert">{{ form.errors }}</div>{% endif %}
 {% include "admin/pipeline_admin/marketer_advice.html" %}
 {% include "admin/pipeline_admin/marketer_market.html" %}

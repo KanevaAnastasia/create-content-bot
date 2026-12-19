@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import time
 import uuid
@@ -20,13 +21,19 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 
 from app.constants import MARKETER_REPORT_STALE_AFTER_SEC
-from app.marketer import METRICS, MetricsUnavailable, audience_comparable, collect_metrics, diagnose, marketing_brief, group_videos, youtube_history
+from app.marketer import (
+    METRICS, MetricsUnavailable, audience_comparable, collect_behaviour, collect_followers,
+    collect_metrics, diagnose, group_videos, marketing_brief, youtube_comments, youtube_history,
+)
 from app.publication_config import project_env
-from app.social_publishers import _youtube_access_token, _vk_access_token as _vk_marketer_token, _tiktok_access_token
+from app.social_publishers import _youtube_access_token, _tiktok_access_token
+from app.marketer_vk import marketer_token as _vk_marketer_token, video_comments
+from app.marketer_daily import (
+    MOSCOW, VIDEO_COUNTERS, check_summary, dashboard, day_key, missing_followers,
+    observation_time, snapshot_history, video_gaps,
+)
 from .models import ContentSeries, GenerationRun, Project, PublicationJob
 from .marketer_display import format_brief, behaviour_summary, readable_plan
-from app.marketer import collect_followers, collect_behaviour
-from app.marketer_daily import MOSCOW, snapshot_history, dashboard, day_key, observation_time
 from app.marketer_market import collect_market, parse_references
 from app.marketer_strategy import early_controls, field_notes, pilot_plan, unique_videos
 from app.marketer_video_review import review_sources
@@ -34,6 +41,8 @@ from app.marketer_screening import recommended_items, review_market
 from app.project_modes import project_mode_labels
 
 
+logger = logging.getLogger(__name__)
+DAILY_RETRY_DELAY = 10
 REPORT_DIR = Path(__file__).resolve().parents[2] / "runtime" / "marketer"
 
 
@@ -235,6 +244,109 @@ def build_strategy(project, task_id, query="", language="ru", refresh_market=Tru
                   plan_history=edition(brief, profile["provider"], stamp))
 
 
+def configured_accounts(slug):
+    # A connected channel can have no recent publications or a failed history import.
+    for lang in ("ru", "en"):
+        if project_env(slug, f"YOUTUBE_CHANNEL_ID_{lang.upper()}"):
+            yield "youtube", lang
+        if project_env(slug, f"INSTAGRAM_BUSINESS_ACCOUNT_ID_{lang.upper()}"):
+            yield "instagram", lang
+    if project_env(slug, "VK_GROUP_ID_RU"):
+        yield "vk", "ru"
+    if project_env(slug, "TIKTOK_OPEN_ID"):
+        yield "tiktok", "ru"
+
+
+def metrics_token(slug, platform, lang):
+    try:
+        if platform == "youtube":
+            return _youtube_access_token(slug, lang)
+        if platform == "instagram":
+            return project_env(slug, f"INSTAGRAM_ACCESS_TOKEN_{lang.upper()}")
+        if platform == "vk":
+            return _vk_marketer_token(slug)
+        if platform == "tiktok":
+            return _tiktok_access_token(slug)
+    except Exception:
+        logger.warning("Marketer token unavailable project=%s platform=%s lang=%s", slug, platform, lang)
+    return ""
+
+
+def retry_video(row, token):
+    """Retry failed reads once, keeping successful values from this morning."""
+    if not token:
+        return row
+    result = dict(row)
+    gaps = video_gaps(row)
+    platform = row["platform"]
+    if "metrics" in gaps or (platform == "instagram" and "comments" in gaps):
+        partial = row if platform == "instagram" and row.get("fetched_at") else None
+        try:
+            fresh = collect_metrics(row, token, partial=partial) if partial else collect_metrics(row, token)
+        except MetricsUnavailable:
+            pass
+        else:
+            for key, value in row["metrics"].items():
+                if value is not None and fresh["metrics"].get(key) is None:
+                    fresh["metrics"][key] = value
+            sample = row.get("comments_sample")
+            if (sample and not sample.get("warning") and audience_comparable(fresh)
+                    and (fresh.get("comments_sample") or {}).get("warning")):
+                fresh["comments_sample"] = sample
+            result.update(fresh)
+    elif "comments" in gaps:
+        ident = row["external_post_id"]
+        count = row["metrics"].get("comments")
+        if platform == "youtube":
+            result["comments_sample"] = youtube_comments(ident, token, count, channel_id=row.get("channel_id"))
+        elif platform == "vk":
+            result["comments_sample"] = video_comments(row["project_slug"], ident, token, count)
+    if platform == "youtube" and audience_comparable(result) and (
+            "behaviour" in gaps or "behaviour" not in result):
+        try:
+            behaviour = collect_behaviour(row, token)
+            if behaviour.get("retention_warning") and not (row.get("behaviour") or {}).get("warning"):
+                for key, value in (row.get("behaviour") or {}).items():
+                    if behaviour.get(key) is None:
+                        behaviour[key] = value
+            result["behaviour"] = behaviour
+        except Exception:
+            result["behaviour"] = {**(row.get("behaviour") or {}), "warning": "Не удалось обновить YouTube Analytics. Проверьте дату данных."}
+    return result
+
+
+def verify_daily(slug, collected, accounts, tokens, history_checks):
+    indices = [i for i, row in enumerate(collected) if video_gaps(row)]
+    missing = {key for key, account in accounts.items() if missing_followers(account)}
+    keys = missing | {(collected[i]["platform"], collected[i]["language"]) for i in indices}
+    if keys:
+        time.sleep(DAILY_RETRY_DELAY)
+        for key in keys:
+            tokens[key] = metrics_token(slug, *key) or tokens[key]
+
+        def retry(index):
+            row = collected[index]
+            try:
+                return retry_video(row, tokens[row["platform"], row["language"]])
+            except Exception:
+                logger.warning("Marketer retry failed project=%s platform=%s row=%s", slug, row["platform"], row["id"])
+                return row
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for index, result in zip(indices, pool.map(retry, indices)):
+                collected[index] = result
+        for key in missing:
+            if tokens[key]:
+                try:
+                    accounts[key] = collect_followers(slug, *key, tokens[key])
+                except Exception:
+                    logger.warning("Marketer followers retry failed project=%s platform=%s lang=%s", slug, *key)
+    checks = check_summary(collected, accounts.values(), {collected[i]["id"] for i in indices},
+                           missing, history_checks)
+    logger.info("Marketer daily verification project=%s checks=%s", slug, checks)
+    return checks
+
+
 def run_report(project_id, task_id, action, query="", language="ru"):
     if not update_report(project_id, task_id, state="running", started=time.time()):
         return
@@ -264,16 +376,26 @@ def run_report(project_id, task_id, action, query="", language="ru"):
             rows = [job_dict(job) for job in jobs]
             existing = read_report(project_id)
             history = existing.get("history", [])
+            history_checks = {}
             if action in {"history", "daily", "analyze"}:
                 notices = []
                 for lang in ("ru", "en"):
                     if action != "history" and not project_env(project.slug, "YOUTUBE_CHANNEL_ID_" + lang.upper()):
                         continue
-                    try:
-                        imported = youtube_history(project.slug, lang, _youtube_access_token(project.slug, lang))
-                        history = [r for r in history if r.get("language") != lang] + imported
-                    except Exception:
-                        notices.append(f"YouTube {lang.upper()}: импорт недоступен; прежние данные сохранены. Проверьте доступ к чтению канала.")
+                    attempts = 2 if action == "daily" else 1
+                    for attempt in range(attempts):
+                        try:
+                            imported = youtube_history(project.slug, lang, _youtube_access_token(project.slug, lang))
+                        except Exception:
+                            if attempt + 1 < attempts:
+                                time.sleep(DAILY_RETRY_DELAY)
+                                continue
+                            notices.append(f"YouTube {lang.upper()}. Импорт недоступен. Прежние данные сохранены.")
+                            history_checks[lang] = dict(retried_history=bool(attempt), missing_history=True)
+                        else:
+                            history = [r for r in history if r.get("language") != lang] + imported
+                            history_checks[lang] = dict(retried_history=bool(attempt), missing_history=False)
+                        break
                 update_report(project_id, task_id, history=history, history_notices=notices)
             known = {(r["platform"], r["language"], r["external_post_id"]) for r in rows}
             for row in history:
@@ -281,30 +403,22 @@ def run_report(project_id, task_id, action, query="", language="ru"):
                     rows.append({**row, "project_id": str(project.id), "project_slug": project.slug})
             rows = unique_videos(rows, existing.get("analytics_exclusions", {}))
             attach_series(project, rows)
-            tokens = {}
-            for row in rows:
-                key = (row["platform"], row["language"])
-                if key in tokens:
-                    continue
-                try:
-                    tokens[key] = (_youtube_access_token(project.slug, row["language"]) if key[0] == "youtube"
-                                   else project_env(project.slug, f"INSTAGRAM_ACCESS_TOKEN_{key[1].upper()}")
-                                   if key[0] == "instagram" else _vk_marketer_token(project.slug)
-                                   if key[0] == "vk" else _tiktok_access_token(project.slug)
-                                   if key[0] == "tiktok" else "")
-                except Exception:
-                    tokens[key] = ""
+            keys = dict.fromkeys((row["platform"], row["language"]) for row in rows)
+            if action == "daily":
+                keys.update(dict.fromkeys(configured_accounts(project.slug)))
+            tokens = {key: metrics_token(project.slug, *key) for key in keys}
 
             previous_rows = {r["id"]: r for r in existing.get("rows", [])}
             def collect(row):
                 result = dict(row)
                 try:
                     token = tokens[(row["platform"], row["language"])]
-                    if not token and row["platform"] in {"youtube", "instagram", "vk", "tiktok"}:
+                    if not token and row["platform"] in VIDEO_COUNTERS:
                         raise MetricsUnavailable("Нет действующего токена этого проекта/языка. Переподключите аккаунт.")
                     result.update(collect_metrics(row, token))
-                except MetricsUnavailable as exc:
-                    result.update(metrics=dict.fromkeys(METRICS), warnings=[str(exc)])
+                except (MetricsUnavailable, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    warning = str(exc) if isinstance(exc, MetricsUnavailable) else "Площадка вернула неполный ответ."
+                    result.update(metrics=dict.fromkeys(METRICS), warnings=[warning])
                     if row["platform"] == "youtube":
                         result["privacy_status"] = previous_rows.get(row["id"], {}).get("privacy_status", "unknown")
                 if row["platform"] == "youtube" and action != "refresh" and audience_comparable(result):
@@ -316,19 +430,24 @@ def run_report(project_id, task_id, action, query="", language="ru"):
 
             with ThreadPoolExecutor(max_workers=4) as pool:
                 collected = list(pool.map(collect, rows))
-            accounts = []
-            old_accounts = {(a["platform"], a["language"]): a for a in existing.get("accounts", [])}
-            for (platform, lang), token in tokens.items():
+            by_account = {}
+            for key, token in tokens.items():
                 try:
-                    account = collect_followers(project.slug, platform, lang, token)
-                    previous = old_accounts.get((platform, lang), {})
-                    before, after = previous.get("followers"), account.get("followers")
-                    same_account = previous.get("account_id") == account.get("account_id")
-                    account["delta"] = after - before if same_account and before is not None and after is not None else None
-                    account["previous_at"] = previous.get("fetched_at") if same_account else None
-                except MetricsUnavailable as exc:
-                    account = {"platform": platform, "language": lang, "followers": None, "warning": str(exc)}
-                accounts.append(account)
+                    if not token and key[0] in VIDEO_COUNTERS:
+                        raise MetricsUnavailable("Нет действующего токена для этого аккаунта.")
+                    by_account[key] = collect_followers(project.slug, *key, token)
+                except (MetricsUnavailable, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    warning = str(exc) if isinstance(exc, MetricsUnavailable) else "Площадка вернула неполный ответ."
+                    by_account[key] = {"platform": key[0], "language": key[1], "followers": None, "warning": warning}
+            checks = verify_daily(project.slug, collected, by_account, tokens, history_checks) if action == "daily" else []
+            accounts = list(by_account.values())
+            old_accounts = {(a["platform"], a["language"]): a for a in existing.get("accounts", [])}
+            for key, account in by_account.items():
+                previous = old_accounts.get(key, {})
+                before, after = previous.get("followers"), account.get("followers")
+                same_account = account.get("account_id") and previous.get("account_id") == account["account_id"]
+                account["delta"] = after - before if same_account and before is not None and after is not None else None
+                account["previous_at"] = previous.get("fetched_at") if same_account else None
             # Keep one preceding snapshot to show real deltas on the next refresh.
             old = {r["id"]: r for r in read_report(project_id).get("rows", [])}
             for row in collected:
@@ -339,7 +458,8 @@ def run_report(project_id, task_id, action, query="", language="ru"):
             stamp = time.time()
             snapshots = snapshot_history(existing.get("daily_snapshots", []), accounts, collected, stamp)
             update_report(project_id, task_id, rows=collected, accounts=accounts, fetched_at=stamp,
-                          daily_snapshots=snapshots)
+                          daily_snapshots=snapshots,
+                          **({"daily_checks": checks, "daily_checked_at": stamp} if action == "daily" else {}))
             if action in {"daily", "analyze"}:
                 build_strategy(project, task_id, language=language)
         update_report(project_id, task_id, state="done", finished=time.time())
@@ -440,6 +560,8 @@ def marketer_view(request):
     if previous and isinstance(previous.get("plan"), dict):
         report["previous_brief"] = {**previous, "plan": readable_plan(previous["plan"])}
     context = {**admin.site.each_context(request), "title": "Маркетолог", "form": form, "overview": overview,
+               "daily_checked_at": datetime.fromtimestamp(report["daily_checked_at"], MOSCOW) if report.get("daily_checked_at") else None,
+               "daily_incomplete": any(check["incomplete"] for check in report.get("daily_checks", [])),
                "brief_html": format_brief(report.get("brief")) if isinstance(report.get("brief"), str) else "",
                "brief_plan": readable_plan(display_plan), "review_note": report.get("edition_reviews", {}).get(reviewed_id),
                "plan_time": datetime.fromtimestamp(report["brief_at"], MOSCOW) if report.get("brief_at") else None,

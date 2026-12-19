@@ -1,10 +1,29 @@
 """Read-only VK metrics, scoped to the configured community."""
+import logging
 import re
-import time
 import threading
+import time
+
 from .publication_config import project_env, shared_env
 
+logger = logging.getLogger(__name__)
 _read_lock = threading.Lock()
+_token_lock = threading.Lock()
+_tokens = {}
+
+
+def marketer_token(slug):
+    """Share one short-lived access token across concurrent reports of the same VK user."""
+    from .social_publishers import _vk_access_token, _vk_credentials_project
+
+    source = _vk_credentials_project(slug)
+    with _token_lock:
+        token, until = _tokens.get(source, ("", 0))
+        if time.monotonic() >= until:
+            token = _vk_access_token(slug)
+            _tokens[source] = (token, time.monotonic() + 600)
+        return token
+
 
 def read_vk(slug, method, token, **params):
     from .social_publishers import _vk_call
@@ -17,9 +36,20 @@ def read_vk(slug, method, token, **params):
             try:
                 return _vk_call(method, token, shared_env("VK_API_VERSION", "5.199"), **params)
             except Exception as exc:
-                if "(code 6)" in str(exc) and attempt < 2:
+                match = re.search(r"\(code (\d+)\)$", str(exc))
+                code = match.group(1) if match else "unknown"
+                if code == "6" and attempt < 2:
                     time.sleep(attempt + 1)
                     continue
+                logger.warning("VK marketer project=%s method=%s code=%s", slug, method, code)
+                if code == "5":
+                    with _token_lock:
+                        for source, cached in list(_tokens.items()):
+                            if cached[0] == token:
+                                del _tokens[source]
+                    raise MetricsUnavailable("VK отклонил токен доступа (код 5).") from None
+                if method == "video.search" and code == "1051":
+                    raise MetricsUnavailable("VK не разрешает этому типу профиля искать чужие видео (код 1051).") from None
                 raise MetricsUnavailable("VK: не удалось прочитать статистику; проверьте доступ и существование публикации.") from None
             finally:
                 time.sleep(0.4)

@@ -104,3 +104,70 @@ def dashboard(report, rows):
             "comparison_day": yesterday if previous else None,
             "updated": datetime.fromtimestamp(stamp, MOSCOW) if stamp else None,
             "previous_time": datetime.fromtimestamp(previous["timestamp"], MOSCOW) if previous else None}
+
+
+# Only fields returned by the corresponding API count towards completeness.
+VIDEO_COUNTERS = {
+    "youtube": ("views", "likes", "comments"),
+    "instagram": ("views", "likes", "comments", "reach", "shares", "saves"),
+    "vk": ("views", "likes", "comments", "shares"),
+    "tiktok": ("views", "likes", "comments", "shares"),
+}
+
+
+def video_gaps(row):
+    from .marketer import UNSUPPORTED_INSIGHT, audience_comparable
+
+    platform = row["platform"]
+    if platform not in VIDEO_COUNTERS:
+        return set()
+    gaps = set()
+    metrics = row.get("metrics") or {}
+    errors = row.get("metric_errors") or {}
+    if (any(metrics.get(k) is None and errors.get(k) != UNSUPPORTED_INSIGHT
+            for k in VIDEO_COUNTERS[platform])
+            or any(error != UNSUPPORTED_INSIGHT for error in errors.values())):
+        gaps.add("metrics")
+    if (row.get("comments_sample") or {}).get("warning"):
+        gaps.add("comments")
+    behaviour = row.get("behaviour") or {}
+    if platform == "youtube" and audience_comparable(row) and (
+            behaviour.get("warning") or behaviour.get("retention_warning")):
+        gaps.add("behaviour")
+    return gaps
+
+
+def missing_followers(account):
+    return (account["platform"] in VIDEO_COUNTERS and account.get("followers") is None
+            and not account.get("hidden"))
+
+
+def check_summary(rows, accounts, retried_rows, retried_accounts, history_checks):
+    """Check the final values, independently of whether a retry returned normally."""
+    checks = {}
+
+    def entry(key):
+        platform, language = key
+        return checks.setdefault(key, dict(platform=platform, language=language, videos=0, retried=0,
+                                           metrics=0, comments=0, behaviour=0, missing_followers=False))
+
+    for row in rows:
+        if row["platform"] not in VIDEO_COUNTERS:
+            continue
+        item = entry((row["platform"], row["language"]))
+        item["videos"] += 1
+        item["retried"] += int(row["id"] in retried_rows)
+        for gap in video_gaps(row):
+            item[gap] += 1
+    for account in accounts:
+        if account["platform"] in VIDEO_COUNTERS:
+            key = account["platform"], account["language"]
+            item = entry(key)
+            item["retried_followers"] = key in retried_accounts
+            item["missing_followers"] = missing_followers(account)
+    for lang, status in history_checks.items():
+        entry(("youtube", lang)).update(status)
+    for item in checks.values():
+        item["incomplete"] = any(item.get(k) for k in (
+            "metrics", "comments", "behaviour", "missing_followers", "missing_history"))
+    return list(checks.values())

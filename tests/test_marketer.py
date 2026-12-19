@@ -291,7 +291,7 @@ def test_quick_refresh_preserves_behaviour_and_full_analysis_updates_it(page, mo
     monkeypatch.setattr(page.PublicationJob.objects, "filter", lambda **kw: Query())
     monkeypatch.setattr(page, "job_dict", lambda job: {"id": "new", "platform": "youtube", "language": "ru", "external_post_id": "abcdefghijk"})
     monkeypatch.setattr(page, "_youtube_access_token", lambda *a: "token")
-    monkeypatch.setattr(page, "collect_metrics", lambda *a: {"metrics": {"views": 4}})
+    monkeypatch.setattr(page, "collect_metrics", lambda *a: {"metrics": {"views": 4, "likes": 0, "comments": 0}})
     monkeypatch.setattr(page, "collect_followers", lambda *a: {"platform": "youtube", "language": "ru", "account_id": "c", "followers": 2})
     behaviour_calls = []
     def behaviour(*args):
@@ -370,3 +370,119 @@ def test_reference_edits_do_not_overwrite_a_running_project_or_another_project(p
     assert page.read_report(pid)["references"] == refs
     assert page.read_report(pid)["reference_revision"] == 1
     assert not page.read_report(other)
+
+
+def test_daily_retries_only_missing_data_then_checks_before_one_plan(page, monkeypatch):
+    from collections import Counter
+    pid = uuid.uuid4()
+    task = page.reserve_report(pid, "daily")
+    project = SimpleNamespace(id=pid, slug="test")
+    monkeypatch.setattr(page.Project.objects, "get", lambda **kw: project)
+    monkeypatch.setattr(page, "project_env", lambda slug, key: "channel" if key == "YOUTUBE_CHANNEL_ID_RU" else "")
+    monkeypatch.setattr(page, "_youtube_access_token", lambda *a: "yt")
+    monkeypatch.setattr(page, "metrics_token", lambda slug, platform, lang: platform)
+    sleeps = []
+    monkeypatch.setattr(page.time, "sleep", sleeps.append)
+    calls = Counter()
+    plans = []
+
+    def history(*args):
+        calls["history"] += 1
+        if calls["history"] == 1:
+            raise m.MetricsUnavailable("temporary")
+        return []
+
+    jobs = [("vk", "missing"), ("vk", "zero"), ("youtube", "yt"), ("instagram", "ig"), ("tiktok", "tt")]
+
+    class Query:
+        def select_related(self, *a): return self
+        def order_by(self, *a): return self
+        def __getitem__(self, key): return jobs
+
+    def metrics(row, token, **kwargs):
+        ident = row["id"]
+        assert token == row["platform"]
+        calls[ident] += 1
+        if ident == "missing" and calls[ident] == 1:
+            raise m.MetricsUnavailable("temporary")
+        values = {k: 0 for k in page.VIDEO_COUNTERS[row["platform"]]}
+        if ident == "tt":
+            values["shares"] = None
+        if ident == "ig":
+            return {"metrics": values, "metric_errors": {"subscribers_gained": m.UNSUPPORTED_INSIGHT}}
+        return {"metrics": values}
+
+    def followers(slug, platform, lang, token):
+        calls[platform + "_account"] += 1
+        if platform == "instagram" and calls["instagram_account"] == 1:
+            raise m.MetricsUnavailable("temporary")
+        return dict(platform=platform, language=lang, account_id=platform, followers=0)
+
+    def behaviour(*args):
+        calls["analytics"] += 1
+        if calls["analytics"] == 1:
+            raise m.MetricsUnavailable("temporary")
+        return {"average_view_seconds": 2}
+
+    monkeypatch.setattr(page, "youtube_history", history)
+    monkeypatch.setattr(page.PublicationJob.objects, "filter", lambda **kw: Query())
+    monkeypatch.setattr(page, "job_dict", lambda j: dict(id=j[1], external_post_id=j[1], platform=j[0], language="ru"))
+    monkeypatch.setattr(page, "collect_metrics", metrics)
+    monkeypatch.setattr(page, "collect_followers", followers)
+    monkeypatch.setattr(page, "collect_behaviour", behaviour)
+    monkeypatch.setattr(page, "build_strategy", lambda *a, **kw: plans.append(page.read_report(pid)))
+    page.update_report(pid, task, accounts=[dict(platform="instagram", language="ru", account_id="instagram", followers=4)])
+    page.run_report(pid, task, "daily")
+    assert page.read_report(pid)["state"] == "done"
+    assert sleeps == [10, 10]
+    assert len(plans) == 1
+    result = plans[0]
+    assert len(result["daily_snapshots"]) == 1
+    assert result["daily_snapshots"][0]["videos"][0]["metrics"]["views"] == 0
+    assert result["accounts"][2]["delta"] == -4
+    assert calls == {"history": 2, "missing": 2, "zero": 1, "yt": 1, "analytics": 2, "ig": 1,
+                     "tt": 2, "vk_account": 1, "youtube_account": 1, "instagram_account": 2, "tiktok_account": 1}
+    checks = {c["platform"]: c for c in result["daily_checks"]}
+    assert checks["youtube"]["retried_history"] and not checks["youtube"]["missing_history"]
+    assert checks["instagram"]["retried_followers"] and not checks["instagram"]["missing_followers"]
+    assert checks["vk"]["retried"] == 1 and not checks["vk"]["metrics"]
+    assert [key for key, check in checks.items() if check["incomplete"]] == ["tiktok"]
+
+
+def test_instagram_retry_only_missing_supported_insights(page, monkeypatch):
+    calls = []
+    def get(url, token, params):
+        if "metric" not in params:
+            return {"like_count": 0, "comments_count": 0}
+        metric = params["metric"]
+        calls.append(metric)
+        if metric == "follows":
+            raise m.MetricsUnavailable(m.UNSUPPORTED_INSIGHT)
+        if metric == "views" and calls.count("views") == 1:
+            raise m.MetricsUnavailable("temporary")
+        return {"data": [{"name": metric, "values": [{"value": 0}]}]}
+    monkeypatch.setattr(m, "api_get", get)
+    job = dict(platform="instagram", external_post_id="123")
+    row = {**job, **m.collect_metrics(job, "secret")}
+    assert page.video_gaps(row) == {"metrics"}
+    retry = page.retry_video(row, "secret")
+    assert calls[9:] == ["views"]
+    assert retry["metrics"]["views"] == 0 and not page.video_gaps(retry)
+
+
+def test_daily_only_comments_and_no_retry_when_complete(page, monkeypatch):
+    monkeypatch.setattr(page, "metrics_token", lambda *a: "ok")
+    monkeypatch.setattr(page, "collect_metrics", lambda *a: pytest.fail("video counts already received"))
+    monkeypatch.setattr(page, "youtube_comments", lambda *a, **kw: {"items": []})
+    sleeps = []
+    monkeypatch.setattr(page.time, "sleep", sleeps.append)
+    key = ("youtube", "en")
+    rows = [dict(id="one", external_post_id="abc", platform="youtube", language="en",
+                 comments_sample={"warning": "temporary"}, metrics=dict(views=0, likes=0, comments=2),
+                 behaviour={"average_view_percentage": 20})]
+    accounts = {key: dict(platform="youtube", language="en", hidden=True, followers=None)}
+    for expected in [1, 0]:
+        check, = page.verify_daily("test", rows, accounts, {key: "ok"}, {})
+        assert check["retried"] == expected and not check["incomplete"]
+    assert sleeps == [10]
+    assert rows[0]["comments_sample"] == {"items": []}

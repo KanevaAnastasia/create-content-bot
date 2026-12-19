@@ -49,3 +49,23 @@ def test_vk_read_retries_rate_limit(monkeypatch):
     monkeypatch.setattr(vk.time, "sleep", lambda _: None)
     assert vk.read_vk("test", "video.get", "token") == {"items": []}
     assert len(calls) == 3
+
+
+def test_shared_oauth_cached_only_for_same_source_and_evicted_on_code_5(monkeypatch, caplog):
+    from app import social_publishers as pub
+    calls = []
+    monkeypatch.setattr(vk, "_tokens", {})
+    monkeypatch.setattr(vk.time, "sleep", lambda _: None)
+    monkeypatch.setattr(pub, "_vk_credentials_project", lambda slug: "owner" if slug in ("a", "b") else slug)
+    monkeypatch.setattr(pub, "_vk_access_token", lambda slug: calls.append(slug) or f"secret-{len(calls)}")
+    token = vk.marketer_token("a")
+    assert vk.marketer_token("b") == token != vk.marketer_token("other")
+    def fail(*args):
+        raise pub.PublicationDeliveryError("secret-1 (code 5)")
+    monkeypatch.setattr(pub, "_vk_call", fail)
+    with pytest.raises(m.MetricsUnavailable, match="код 5"):
+        vk.read_vk("a", "video.get", token)
+    assert "secret-1" not in caplog.text
+    assert vk.marketer_token("b") != token
+    assert vk.marketer_token("other") == "secret-2"
+    assert calls == ["a", "other", "b"]

@@ -11,12 +11,14 @@ import requests
 from .publication_config import project_env, shared_env
 
 
+UNSUPPORTED_INSIGHT = "Instagram API не поддерживает эту метрику для данного типа публикации."
 METRICS = ("views", "reach", "likes", "comments", "saves", "shares")
 
 
 def collect_followers(slug, platform, language, token):
     """Account-level snapshot, never attributed to an individual video."""
     approximate = False
+    hidden = False
     if platform == "youtube":
         account_id = project_env(slug, f"YOUTUBE_CHANNEL_ID_{language.upper()}")
         if not account_id:
@@ -26,7 +28,8 @@ def collect_followers(slug, platform, language, token):
         if not items or items[0].get("id") != account_id:
             raise MetricsUnavailable("Не удалось подтвердить канал.")
         stats = items[0].get("statistics", {})
-        value = None if stats.get("hiddenSubscriberCount") else number(stats.get("subscriberCount"))
+        hidden = bool(stats.get("hiddenSubscriberCount"))
+        value = None if hidden else number(stats.get("subscriberCount"))
         approximate = True
     elif platform == "instagram":
         account_id = project_env(slug, f"INSTAGRAM_BUSINESS_ACCOUNT_ID_{language.upper()}")
@@ -47,7 +50,7 @@ def collect_followers(slug, platform, language, token):
     else:
         raise MetricsUnavailable("Сбор подписчиков этой площадки пока не подключён.")
     return {"platform": platform, "language": language, "account_id": account_id,
-            "followers": value, "approximate": approximate, "fetched_at": datetime.now(timezone.utc).isoformat()}
+            "followers": value, "approximate": approximate, "hidden": hidden, "fetched_at": datetime.now(timezone.utc).isoformat()}
 
 
 def collect_behaviour(row, token):
@@ -177,13 +180,23 @@ def api_get(url, token, params):
     if not response.ok or not isinstance(data, dict) or "error" in data:
         error = data.get("error", {}) if isinstance(data, dict) else {}
         if isinstance(error, dict) and error.get("code") == 100 and "does not support" in str(error.get("message", "")) and "media product type" in str(error.get("message", "")):
-            raise MetricsUnavailable("Instagram API не поддерживает эту метрику для данного типа публикации.")
+            raise MetricsUnavailable(UNSUPPORTED_INSIGHT)
         # Do not expose provider messages / URLs: they can contain credentials.
         raise MetricsUnavailable(f"API HTTP {response.status_code}: проверьте доступ к статистике и существование ролика.")
     return data
 
 
-def collect_metrics(job, token):
+def instagram_comments(post_id, token):
+    from .marketer_comments import summarize_comments
+    base = f"https://graph.facebook.com/{shared_env('META_GRAPH_API_VERSION', 'v27.0')}"
+    try:
+        data = api_get(f"{base}/{post_id}/comments", token, {"fields": "text,timestamp", "limit": 30})
+        return summarize_comments(data.get("data", []), bool(data.get("paging", {}).get("next")))
+    except MetricsUnavailable as exc:
+        return {"warning": str(exc)}
+
+
+def collect_metrics(job, token, *, partial=None):
     """job is a plain, project-scoped dict; missing values remain None."""
     values = dict.fromkeys(METRICS)
     warnings = []
@@ -213,19 +226,27 @@ def collect_metrics(job, token):
             comments_sample = youtube_comments(post_id, token, values["comments"], channel_id=extra["channel_id"])
     elif job["platform"] == "instagram":
         base = f"https://graph.facebook.com/{shared_env('META_GRAPH_API_VERSION', 'v27.0')}"
-        basic = api_get(f"{base}/{post_id}", token, {"fields": "id,like_count,comments_count"})
-        values.update(likes=number(basic.get("like_count")), comments=number(basic.get("comments_count")))
-        from .marketer_comments import summarize_comments
-        try:
-            comment_data = api_get(f"{base}/{post_id}/comments", token, {"fields": "text,timestamp", "limit": 30})
-            comments_sample = summarize_comments(comment_data.get("data", []), bool(comment_data.get("paging", {}).get("next")))
-        except MetricsUnavailable as exc:
-            comments_sample = {"warning": str(exc)}
+        if partial:
+            values.update(partial["metrics"])
+            comments_sample = partial.get("comments_sample")
+        if values["likes"] is None or values["comments"] is None:
+            basic = api_get(f"{base}/{post_id}", token, {"fields": "id,like_count,comments_count"})
+            for key, field in (("likes", "like_count"), ("comments", "comments_count")):
+                if values[key] is None:
+                    values[key] = number(basic.get(field))
+        if comments_sample is None or comments_sample.get("warning"):
+            comments_sample = instagram_comments(post_id, token)
         # Independent requests preserve available metrics when one is unsupported.
         for metric, key in (("views", "views"), ("reach", "reach"), ("saved", "saves"), ("shares", "shares"),
                             ("follows", "subscribers_gained"), ("ig_reels_avg_watch_time", "average_watch_ms"),
                             ("ig_reels_video_view_total_time", "total_watch_ms"), ("reels_skip_rate", "skip_rate"),
                             ("total_interactions", "total_interactions")):
+            if values.get(key) is not None:
+                continue
+            if partial and partial.get("metric_errors", {}).get(key) == UNSUPPORTED_INSIGHT:
+                metric_errors[key] = UNSUPPORTED_INSIGHT
+                warnings.append(f"{metric}: {UNSUPPORTED_INSIGHT}")
+                continue
             values[key] = None
             try:
                 rows = api_get(f"{base}/{post_id}/insights", token, {"metric": metric}).get("data", [])
