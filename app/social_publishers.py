@@ -637,7 +637,9 @@ def _publish_instagram(
     base_url = f"https://graph.facebook.com/{version}"
     state = dict((job.payload_json or {}).get("instagram_upload") or {})
     url_fallback = project_env(project_slug, f"INSTAGRAM_URL_FALLBACK_{job.language.upper()}", "").lower()
-    from .instagram_recovery import instagram_recovery_requested, temporary_instagram_video
+    from .instagram_recovery import (
+        instagram_recovery_requested, signed_instagram_video, temporary_instagram_video,
+    )
 
     def save(**values: Any) -> None:
         state.update(values)
@@ -666,7 +668,7 @@ def _publish_instagram(
     except (OSError, ValueError) as exc:
         raise PublicationNeedsReview(str(exc)) from exc
     if admin_recovery:
-        url_fallback = "tmpfiles"
+        url_fallback = job.payload_json["instagram_url_recovery"]["provider"]
     url_fallback_enabled = admin_recovery or url_fallback in {"zernio", "public_media"}
     identity = _verify_instagram_publish_identity(base_url, access_token, account_id)
     save(**identity)
@@ -674,7 +676,10 @@ def _publish_instagram(
     if not video_path.is_file():
         raise PublicationDeliveryError(f"Instagram video does not exist: {video_path}")
     reduced = (job.payload_json or {}).get("lower_quality_1080") is True
-    video_path = prepare_1080_video(video_path, reduced=reduced)
+    original = (admin_recovery and url_fallback == "content_fabric"
+                and job.payload_json["instagram_url_recovery"].get("original") is True)
+    if not original:
+        video_path = prepare_1080_video(video_path, reduced=reduced)
     file_size = video_path.stat().st_size
     if file_size > 1_000_000_000:
         raise PublicationDeliveryError("Instagram Reels video exceeds the 1 GB API limit.")
@@ -715,6 +720,8 @@ def _publish_instagram(
         # Reconcile a previously submitted container even after a profile change.
         # Only the current profile may supply bytes for a new upload.
         source = Path(job.video_path)
+        if state.get("delivery_source") == "approved_original" and media_fingerprint(source) == saved_fingerprint:
+            matches_container = True
         for profile in ("instagram.v2", "instagram.v3", "normal1080", "reduced1080"):
             previous = source.with_name(f"{source.stem}.{profile}.mp4")
             if (previous.is_file() and previous.stat().st_mtime_ns >= source.stat().st_mtime_ns
@@ -727,6 +734,10 @@ def _publish_instagram(
         if status == "PUBLISHED" or state.get("publish_ambiguous"):
             raise PublicationNeedsReview("Instagram publish may have succeeded. Check the account before retrying; the saved container was preserved.")
         upload_rejected = state.get("stage") == "upload_rejected" and status == "IN_PROGRESS"
+        if ((original or state.get("delivery_source") == "approved_original")
+                and saved_fingerprint != fingerprint
+                and status not in {"ERROR", "EXPIRED"} and not upload_rejected):
+            raise PublicationNeedsReview("В Instagram уже загружена другая версия. Проверьте её перед повтором.")
         # A definitive rupload rejection is the one safe exception to the
         # fingerprint guard.  For example, we may deliberately regenerate the
         # MP4 with a stricter encoder profile before the operator presses the
@@ -755,7 +766,7 @@ def _publish_instagram(
                 save(upload_transport="url_pull", stage="awaiting_url_upload")
 
     if not state.get("creation_id"):
-        use_url = state.get("upload_transport") == "url_pull"
+        use_url = state.get("upload_transport") == "url_pull" or admin_recovery
         if use_url:
             if not url_fallback_enabled:
                 raise PublicationNeedsReview("Instagram URL fallback is disabled for this project; enable it before retrying.")
@@ -765,7 +776,9 @@ def _publish_instagram(
             ):
                 raise PublicationNeedsReview("Instagram public media source is not configured for this project.")
             create_data.pop("upload_type", None)
-            if admin_recovery:
+            if admin_recovery and url_fallback == "content_fabric":
+                create_data["video_url"] = signed_instagram_video(job, video_path)
+            elif admin_recovery:
                 def save_source(source):
                     job.payload_json = {**(job.payload_json or {}), "instagram_temporary_source": source}
                     if persist:
@@ -793,6 +806,10 @@ def _publish_instagram(
                 raise PublicationDeliveryError("Instagram returned an unsafe resumable upload URI.")
         # Do not persist the upload URL (it can contain credentials). A crash before
         # upload is reconciled through the saved container, not a blind new upload.
+        if original:
+            state.update(delivery_source="approved_original", source_sha256=job.payload_json["video_sha256"])
+        if use_url:
+            state["upload_transport"] = "url_pull"
         save(creation_id=creation_id, account_id=account_id, fingerprint=fingerprint,
              stage="processing" if use_url else "upload_started", publish_ambiguous=False)
 

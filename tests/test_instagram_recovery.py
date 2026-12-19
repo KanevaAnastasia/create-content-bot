@@ -673,3 +673,51 @@ def test_pending_url_recovery_keeps_normal_delivery_profile(upload, monkeypatch)
     assert _publish_instagram(job, "discipline", persist) == "published-media"
     compatible.assert_called_once_with(Path(job.video_path), reduced=False)
     assert not any("rupload.facebook.com" in url for url, _ in calls)
+
+
+@pytest.mark.parametrize("language,size", [("ru", 108_817_123), ("en", 107_132_740)])
+def test_large_recovery_uses_same_1080_file_without_tmpfiles(upload, monkeypatch, tmp_path, language, size):
+    job, calls, _, _, persist = upload
+    job.language = language
+    monkeypatch.setenv(f"PUBLISH_DISCIPLINE_INSTAGRAM_BUSINESS_ACCOUNT_ID_{language.upper()}", "account")
+    job.payload_json = {"instagram_upload": {"account_id": "account", "upload_transport": "url_pull",
+                                             "stage": "awaiting_url_upload"}}
+    delivery = tmp_path / "video.normal1080.mp4"
+    with delivery.open("wb") as file:
+        file.truncate(size)
+    job.payload_json["instagram_url_recovery"] = instagram_recovery_request(job, "operator")
+    prepare = Mock(return_value=delivery)
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", prepare)
+    signed = Mock(return_value="https://media.example.com/signed/video.mp4")
+    monkeypatch.setattr("app.instagram_recovery.signed_instagram_video", signed)
+    assert _publish_instagram(job, "discipline", persist) == "published-media"
+    prepare.assert_called_once_with(Path(job.video_path), reduced=False)
+    signed.assert_called_once_with(job, delivery)
+    assert calls[0][1]["data"]["video_url"] == signed.return_value
+    assert len(calls) == 2
+
+
+def test_explicit_original_recovery_skips_encoder_and_never_downgrades(upload, monkeypatch):
+    import hashlib
+
+    job, calls, _, status, persist = upload
+    source = Path(job.video_path)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    job.payload_json = {"instagram_upload": {"account_id": "account", "upload_transport": "url_pull",
+                                             "stage": "awaiting_url_upload"},
+                        "video_sha256": digest}
+    monkeypatch.setenv("INSTAGRAM_RECOVERY_BASE_URL", "https://media.example.com")
+    job.payload_json["instagram_url_recovery"] = instagram_recovery_request(job, "admin", original=True)
+    prepare = Mock(side_effect=AssertionError("unexpected encode"))
+    monkeypatch.setattr("app.social_publishers.prepare_1080_video", prepare)
+    signed = Mock(return_value="https://media.example.com/original/video.mp4")
+    monkeypatch.setattr("app.instagram_recovery.signed_instagram_video", signed)
+    status.update(status_code="ERROR")
+    with pytest.raises(PublicationDeliveryError, match="container failed"):
+        _publish_instagram(job, "discipline", persist)
+    signed.assert_called_once_with(job, source)
+    assert len(calls) == 1
+    assert calls[0][1]["data"]["video_url"] == signed.return_value
+    assert job.payload_json["instagram_upload"]["source_sha256"] == digest
+    assert job.payload_json["instagram_upload"]["delivery_source"] == "approved_original"
+    prepare.assert_not_called()

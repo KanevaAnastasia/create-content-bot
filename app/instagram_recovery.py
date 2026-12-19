@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import time
 import uuid
@@ -12,6 +13,53 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
+
+from .publication_config import shared_env
+from .publication_media import _signing_key, delivery_1080_path
+
+
+TMPFILES_LIMIT = 100_000_000
+
+
+def _delivery_path(job) -> Path:
+    return delivery_1080_path(
+        Path(job.video_path), reduced=(job.payload_json or {}).get("lower_quality_1080") is True,
+    )
+
+
+def instagram_recovery_provider(job) -> str:
+    # The direct upload has already prepared the delivery copy. Never measure
+    # the 4K master or run an encoder from a GET request in the admin.
+    path = _delivery_path(job)
+    if path.is_file() and path.stat().st_size > TMPFILES_LIMIT:
+        return "content_fabric"
+    return "tmpfiles"
+
+
+def recovery_base_url() -> str:
+    base = shared_env("INSTAGRAM_RECOVERY_BASE_URL").rstrip("/")
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+", base):
+        return ""
+    return base
+
+
+def original_recovery_available(job) -> bool:
+    payload = job.payload_json or {}
+    state = payload.get("instagram_upload") or {}
+    path = Path(job.video_path)
+    return bool(
+        recovery_base_url() and payload.get("video_sha256")
+        and path.suffix.lower() == ".mp4" and not path.is_symlink() and path.is_file()
+        and 0 < path.stat().st_size <= 1_000_000_000
+        and (state.get("stage") in {"upload_rejected", "awaiting_url_upload"}
+             or state.get("status_code") in {"ERROR", "EXPIRED"})
+    )
+
+
+def _signed_path(job) -> Path:
+    if job.payload_json["instagram_url_recovery"].get("original") is True:
+        return Path(job.video_path)
+    return _delivery_path(job)
 
 
 def instagram_recovery_available(job) -> bool:
@@ -46,9 +94,12 @@ def _request_scope(job) -> dict:
     }
 
 
-def instagram_recovery_request(job, user_id) -> dict:
+def instagram_recovery_request(job, user_id, *, original: bool = False) -> dict:
+    if original and not original_recovery_available(job):
+        raise ValueError("Оригинал недоступен для этой попытки восстановления.")
     return {
-        "provider": "tmpfiles",
+        "provider": "content_fabric" if original else instagram_recovery_provider(job),
+        "original": original,
         "request_id": uuid.uuid4().hex,
         "requested_by": str(user_id),
         "requested_at": datetime.now(timezone.utc).isoformat(),
@@ -60,7 +111,7 @@ def instagram_recovery_requested(job) -> bool:
     recovery = (job.payload_json or {}).get("instagram_url_recovery")
     if not recovery:
         return False
-    if recovery.get("provider") != "tmpfiles" or recovery.get("scope") != _request_scope(job):
+    if recovery.get("provider") not in ("tmpfiles", "content_fabric") or recovery.get("scope") != _request_scope(job):
         raise ValueError("Instagram recovery content changed; reopen recovery in the admin.")
     return True
 
@@ -158,8 +209,8 @@ def temporary_instagram_video(video_path: Path, saved_source: dict | None, check
     expired links are replaced only while creating a new Meta container.
     """
     size = video_path.stat().st_size
-    if not 0 < size <= 100_000_000:
-        raise ValueError("Temporary Instagram hosting accepts MP4 files up to 100 MB.")
+    if not 0 < size <= TMPFILES_LIMIT:
+        raise ValueError("tmpfiles.org принимает до 100 MB. Откройте «Восстановить Instagram» для отправки без сжатия.")
     digest = _file_digest(video_path)
     now = datetime.now(timezone.utc)
     source = dict(saved_source or {})
@@ -198,30 +249,81 @@ def temporary_instagram_video(video_path: Path, saved_source: dict | None, check
             source["invalid"] = True
             checkpoint(source)
 
-        downloaded = hashlib.sha256()
-        received = 0
-        deadline = time.monotonic() + 300
-        try:
-            with requests.get(url, stream=True, timeout=(20, 60), allow_redirects=False) as response:
-                if response.status_code != 200:
-                    if response.status_code in {404, 410}:
-                        invalidate()
-                    raise ValueError(f"Temporary media verification failed: HTTP {response.status_code}.")
-                for chunk in response.iter_content(1024 * 1024):
-                    if time.monotonic() > deadline:
-                        raise ValueError("Temporary media verification timed out; retry recovery in the admin.")
-                    received += len(chunk)
-                    if received > size:
-                        invalidate()
-                        raise ValueError("Temporary media does not match the selected video.")
-                    downloaded.update(chunk)
-        except requests.RequestException:
-            raise ValueError("Temporary media verification failed; retry recovery in the admin.") from None
-        if received != size or downloaded.hexdigest() != digest:
-            invalidate()
-            raise ValueError("Temporary media does not match the selected video.")
+        _verify_download(url, size, digest, invalidate)
         source["verified"] = True
         checkpoint(source)
     if datetime.fromisoformat(source["expires_at"]) <= datetime.now(timezone.utc) + timedelta(minutes=10):
         raise ValueError("Temporary media link is expiring; retry recovery in the admin.")
+    return url
+
+
+def _verify_download(url: str, size: int, digest: str, invalidate) -> None:
+    downloaded = hashlib.sha256()
+    received = 0
+    deadline = time.monotonic() + 300
+    try:
+        with requests.get(url, stream=True, timeout=(20, 60), allow_redirects=False) as response:
+            if response.status_code != 200:
+                if response.status_code in {404, 410}:
+                    invalidate()
+                raise ValueError(f"Temporary media verification failed: HTTP {response.status_code}.")
+            for chunk in response.iter_content(1024 * 1024):
+                if time.monotonic() > deadline:
+                    raise ValueError("Temporary media verification timed out; retry recovery in the admin.")
+                received += len(chunk)
+                if received > size:
+                    invalidate()
+                    raise ValueError("Temporary media does not match the selected video.")
+                downloaded.update(chunk)
+    except requests.RequestException:
+        raise ValueError("Temporary media verification failed; retry recovery in the admin.") from None
+    if received != size or downloaded.hexdigest() != digest:
+        invalidate()
+        raise ValueError("Temporary media does not match the selected video.")
+
+
+def _recovery_token(job, path: Path, expires: int) -> str:
+    stat = path.stat()
+    request_id = job.payload_json["instagram_url_recovery"]["request_id"]
+    message = (
+        f"instagram:{job.id}:{request_id}:{job.attempt_count}:{expires}:"
+        f"{stat.st_size}:{stat.st_mtime_ns}:{path.resolve()}"
+    ).encode()
+    return f"ig.{expires}." + hmac.new(_signing_key(), message, hashlib.sha256).hexdigest()
+
+
+def instagram_recovery_file(job, token: str) -> Path | None:
+    match = re.fullmatch(r"ig\.([0-9]{10})\.[a-f0-9]{64}", token)
+    if not match or int(match[1]) <= time.time():
+        return None
+    if job.platform != "instagram" or job.status != "publishing" or job.external_post_id:
+        return None
+    recovery = (job.payload_json or {}).get("instagram_url_recovery") or {}
+    if recovery.get("provider") != "content_fabric" or not instagram_recovery_requested(job):
+        return None
+    path = _signed_path(job)
+    if path.is_symlink() or not path.is_file():
+        return None
+    if not hmac.compare_digest(token, _recovery_token(job, path, int(match[1]))):
+        return None
+    return path
+
+
+def signed_instagram_video(job, video_path: Path) -> str:
+    base = recovery_base_url()
+    if not base:
+        raise ValueError("Для восстановления Instagram нужен HTTPS-адрес Content Fabric.")
+    if video_path != _signed_path(job) or video_path.is_symlink():
+        raise ValueError("Instagram delivery file changed. Reopen recovery in the admin.")
+    digest = _file_digest(video_path)
+    if (job.payload_json["instagram_url_recovery"].get("original") is True
+            and digest != job.payload_json.get("video_sha256")):
+        raise ValueError("Оригинал отличается от утверждённого файла. Загрузка остановлена.")
+    expires = int(time.time()) + 3600
+    token = _recovery_token(job, video_path, expires)
+    url = f"{base}/publication-media/{job.id}/{token}/video.mp4"
+    # Check the public route, including the tunnel, before contacting Meta.
+    _verify_download(url, video_path.stat().st_size, digest, lambda: None)
+    if expires <= time.time() + 600:
+        raise ValueError("Instagram media link is expiring. Retry recovery in the admin.")
     return url

@@ -37,7 +37,10 @@ from app.artifact_store import file_uri, persist_post_production_artifacts
 from app import empty_chair
 from app.day_story_silent import MUSIC_KEY, SILENT_KEY
 from app.db import SessionLocal
-from app.instagram_recovery import instagram_recovery_available, instagram_recovery_request
+from app.instagram_recovery import (
+    instagram_recovery_available, instagram_recovery_provider, instagram_recovery_request,
+    original_recovery_available, recovery_base_url,
+)
 from app.final_video_delivery import (
     all_final_artifacts_delivered,
     deliver_final_artifact_to_telegram,
@@ -6100,7 +6103,11 @@ class PublicationJobAdmin(admin.ModelAdmin):
         if not instagram_recovery_available(job):
             self.message_user(request, "Восстановление недоступно: проверьте текущий статус публикации.", messages.WARNING)
             return HttpResponseRedirect(monitor_url)
-        if request.method == "POST" and request.POST.get("confirm") == "tmpfiles":
+        provider = instagram_recovery_provider(job)
+        configured = provider == "tmpfiles" or bool(recovery_base_url())
+        allow_original = original_recovery_available(job)
+        original = allow_original and request.POST.get("confirm") == "original"
+        if request.method == "POST" and configured and (original or request.POST.get("confirm") == provider):
             old_values = None
             queued_payload = None
             try:
@@ -6109,12 +6116,18 @@ class PublicationJobAdmin(admin.ModelAdmin):
                     if not instagram_recovery_available(locked):
                         self.message_user(request, "Статус уже изменился; восстановление не запущено.", messages.WARNING)
                         return HttpResponseRedirect(monitor_url)
+                    recovery = instagram_recovery_request(locked, request.user.pk, original=original)
+                    if not original and recovery["provider"] != provider:
+                        self.message_user(request, "Файл изменился. Проверьте способ передачи ещё раз.", messages.WARNING)
+                        return HttpResponseRedirect(request.path)
                     old_values = {key: getattr(locked, key) for key in
                                   ("status", "publish_error", "approved_at", "scheduled_at", "payload_json")}
                     queued_payload = {
                         **(locked.payload_json or {}),
-                        "instagram_url_recovery": instagram_recovery_request(locked, request.user.pk),
+                        "instagram_url_recovery": recovery,
                     }
+                    if original:
+                        queued_payload["lower_quality_1080"] = False
                     locked.payload_json = queued_payload
                     locked.status = "approved"
                     locked.publish_error = None
@@ -6142,6 +6155,9 @@ class PublicationJobAdmin(admin.ModelAdmin):
         return TemplateResponse(request, "admin/pipeline_admin/publicationjob/instagram_recovery.html", {
             **self.admin_site.each_context(request),
             "title": f"Восстановление Instagram {job.language.upper()}",
+            "provider": provider,
+            "configured": configured,
+            "allow_original": allow_original,
             "job": job,
             "account": state.get("username") or state.get("account_id") or job.external_account_id,
             "monitor_url": monitor_url,
@@ -6181,12 +6197,21 @@ class PublicationJobAdmin(admin.ModelAdmin):
                 if lower_quality and not _can_lower_publication_quality(locked):
                     self.message_user(request, "Качество этой загрузки уже нельзя изменить.", messages.WARNING)
                     return HttpResponseRedirect(monitor_url)
+                previous_recovery = (locked.payload_json or {}).get("instagram_url_recovery") or {}
+                if (not lower_quality and instagram_recovery_available(locked)
+                        and previous_recovery.get("provider") == "tmpfiles"
+                        and instagram_recovery_provider(locked) == "content_fabric"):
+                    return HttpResponseRedirect(reverse(
+                        "admin:pipeline_admin_publicationjob_instagram_recovery", args=[locked.pk],
+                    ))
                 fields = ["status", "publish_error", "approved_at"]
                 if lower_quality:
                     fields.append("payload_json")
                 previous = {field: getattr(locked, field) for field in fields}
                 if lower_quality:
                     locked.payload_json = {**(locked.payload_json or {}), "lower_quality_1080": True}
+                    if previous_recovery.get("original") is True:
+                        locked.payload_json["instagram_url_recovery"] = {**previous_recovery, "original": False}
                 locked.status = "approved"
                 locked.publish_error = None
                 locked.approved_at = timezone.now()

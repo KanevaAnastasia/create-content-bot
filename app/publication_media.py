@@ -41,11 +41,15 @@ def original_or_reduced_video(job) -> Path:
     return source
 
 
+def delivery_1080_path(video_path: Path, *, reduced: bool = False) -> Path:
+    profile = "reduced1080" if reduced else "normal1080"
+    return video_path.with_name(f"{video_path.stem}.{profile}.mp4")
+
+
 def prepare_1080_video(video_path: Path, *, reduced: bool = False) -> Path:
     from .ai_approval_service import _resolve_ffmpeg
 
-    profile = "reduced1080" if reduced else "normal1080"
-    output_path = video_path.with_name(f"{video_path.stem}.{profile}.mp4")
+    output_path = delivery_1080_path(video_path, reduced=reduced)
     # A Trial Reel and its regular publication can share this exact source.
     # Preserve the cached file's mtime, which is part of the resumable upload fingerprint.
     with video_path.open("rb") as source:

@@ -139,3 +139,103 @@ def test_lower_quality_cannot_replace_submitted_tiktok(recovery_admin):
     model_admin.retry_publication_job_view(request(data={"quality": "lower_1080"}), job.pk)
     dispatch.assert_not_called()
     job.save.assert_not_called()
+
+
+def test_large_retry_reconfirms_host_before_dispatch(recovery_admin, monkeypatch, tmp_path):
+    model_admin, job, _, dispatch, request = recovery_admin
+    monkeypatch.setattr("app.instagram_recovery.shared_env", lambda name: "https://media.example.com")
+    job.payload_json["instagram_url_recovery"] = {"provider": "tmpfiles"}
+    with (tmp_path / "approved.normal1080.mp4").open("wb") as file:
+        file.truncate(108_817_123)
+    retry = model_admin.retry_publication_job_view(request(), job.pk)
+    assert retry.url.endswith(f"/{job.pk}/instagram-recovery/")
+    preview = model_admin.instagram_recovery_view(request(data={"confirm": "tmpfiles"}), job.pk)
+    html = preview.render().content.decode()
+    assert "без дополнительного сжатия" in html and "tmpfiles.org" not in html
+    assert 'value="content_fabric"' in html
+    dispatch.assert_not_called()
+    model_admin.instagram_recovery_view(request(data={"confirm": "content_fabric"}), job.pk)
+    dispatch.assert_called_once_with([str(job.pk)])
+    assert job.payload_json["instagram_url_recovery"]["provider"] == "content_fabric"
+    assert not job.payload_json.get("lower_quality_1080")
+
+
+def test_signed_recovery_serves_only_current_delivery_copy(recovery_admin, monkeypatch, tmp_path):
+    from django.http import Http404
+    from app import instagram_recovery as recovery
+    from pipeline_admin.views import publication_media_view
+
+    _, job, manager, _, _ = recovery_admin
+    delivery = tmp_path / "approved.normal1080.mp4"
+    delivery.write_bytes(b"approved delivery copy")
+    monkeypatch.setattr(recovery, "TMPFILES_LIMIT", 10)
+    monkeypatch.setattr(recovery, "shared_env", lambda name: "https://media.example.com")
+    monkeypatch.setattr(recovery, "_signing_key", lambda: b"test-secret")
+    job.payload_json["instagram_url_recovery"] = recovery.instagram_recovery_request(job, "admin")
+    job.status = "publishing"
+    manager.filter.return_value.first.return_value = job
+    response = Mock(status_code=200)
+    response.iter_content.return_value = [delivery.read_bytes()]
+    get = Mock(return_value=nullcontext(response))
+    monkeypatch.setattr(recovery.requests, "get", get)
+    url = recovery.signed_instagram_video(job, delivery)
+    assert url.startswith(f"https://media.example.com/publication-media/{job.pk}/ig.")
+    assert get.call_args.kwargs["allow_redirects"] is False
+    token = url.split("/")[-2]
+
+    def serve(value=token, **headers):
+        return publication_media_view(RequestFactory().get("/", **headers), job.pk, value)
+
+    result = serve()
+    assert result["Cache-Control"] == "private, no-store"
+    assert b"".join(result.streaming_content) == delivery.read_bytes()
+    result.close()
+    partial = serve(HTTP_RANGE="bytes=2-5")
+    assert partial.status_code == 206
+    assert b"".join(partial.streaming_content) == delivery.read_bytes()[2:6]
+    with pytest.raises(Http404):
+        serve(token[:-1] + ("0" if token[-1] != "0" else "1"))
+    for field, value in (("id", uuid.uuid4()), ("attempt_count", 5), ("status", "published"),
+                         ("platform", "vk"), ("description", "other caption")):
+        old = getattr(job, field)
+        setattr(job, field, value)
+        with pytest.raises(Http404):
+            serve()
+        setattr(job, field, old)
+    with monkeypatch.context() as context:
+        context.setattr(recovery.time, "time", lambda: int(token.split(".")[1]) + 1)
+        with pytest.raises(Http404):
+            serve()
+    delivery.write_bytes(b"different bytes")
+    with pytest.raises(Http404):
+        serve()
+    with pytest.raises(ValueError, match="does not match"):
+        recovery.signed_instagram_video(job, delivery)
+
+
+def test_original_requires_explicit_choice_and_verified_hash(recovery_admin, monkeypatch):
+    import hashlib
+    from pathlib import Path
+    from app import instagram_recovery as recovery
+
+    model_admin, job, _, dispatch, request = recovery_admin
+    monkeypatch.setattr(recovery, "shared_env", lambda name: "https://media.example.com")
+    monkeypatch.setattr(recovery, "_signing_key", lambda: b"test-secret")
+    model_admin.instagram_recovery_view(request(data={"confirm": "original"}), job.pk)
+    dispatch.assert_not_called()
+    source = Path(job.video_path)
+    job.payload_json["video_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    job.payload_json["lower_quality_1080"] = True
+    model_admin.instagram_recovery_view(request(data={"confirm": "original"}), job.pk)
+    dispatch.assert_called_once_with([str(job.pk)])
+    assert job.payload_json["instagram_url_recovery"]["original"] is True
+    assert job.payload_json["lower_quality_1080"] is False
+    job.status = "publishing"
+    check = Mock()
+    monkeypatch.setattr(recovery, "_verify_download", check)
+    url = recovery.signed_instagram_video(job, source)
+    assert recovery.instagram_recovery_file(job, url.split("/")[-2]) == source
+    job.payload_json["video_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="Оригинал отличается"):
+        recovery.signed_instagram_video(job, source)
+    check.assert_called_once()

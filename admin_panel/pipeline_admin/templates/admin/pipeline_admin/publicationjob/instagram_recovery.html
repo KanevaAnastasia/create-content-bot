@@ -7,14 +7,34 @@
   <p>Ролик: <strong>{{ job.video_label|default:job.title }}</strong> · Язык: <strong>{{ job.language|upper }}</strong></p>
   {% if job.payload_json.instagram_trial %}<p>Пробный Reel с ручным переводом в основную ленту.</p>{% endif %}
   <details><summary>Описание публикации</summary><p style="white-space:pre-wrap">{{ job.description }}</p></details>
-  <p>Сначала проверим состояние загрузки в Instagram. Если ролик уже обработан, завершим его публикацию.</p>
-  <p>Если Instagram подтвердит отказ загрузки, подготовим совместимую копию и разместим её на
+  <p>Сначала проверим состояние предыдущей загрузки в Instagram.</p>
+  <h2>Копия для Instagram · 1080p</h2>
+  {% if provider == "content_fabric" %}
+  <p>Файл для Instagram больше 100 МБ. Если потребуется новая загрузка, Instagram получит
+    готовый MP4 в 1080p <strong>без дополнительного сжатия</strong> по временной ссылке Content Fabric.
+    По ссылке доступен только этот файл до окончания попытки, максимум один час.</p>
+  {% else %}
+  <p>Если Instagram подтвердит отказ загрузки, разместим копию выбранного качества на
     <strong>tmpfiles.org</strong> с удалением через час. До удаления файл будет доступен по ссылке.
     Instagram заберёт его по этой ссылке. Доступ к аккаунту сервису хранения не передаётся.</p>
+  {% endif %}
+  {% if configured %}
   <p>Действие публикует только этот ролик в указанном аккаунте. Статус и ссылка на результат появятся на странице контроля.</p>
   <form method="post">{% csrf_token %}
-    <button class="button" type="submit" name="confirm" value="tmpfiles">Восстановить и опубликовать</button>
+    <button class="button" type="submit" name="confirm" value="{{ provider }}">Восстановить и опубликовать в 1080p</button>
     <a href="{{ monitor_url }}">Вернуться</a>
   </form>
+  {% if allow_original %}
+  <h2>Оригинал без перекодирования</h2>
+  <p>Instagram получит выбранный исходный MP4 по ссылке Content Fabric. Она действует до конца попытки,
+    максимум час. Instagram может отклонить файл, если ширина превышает 1920 пикселей или битрейт
+    видео выше 25 Мбит/с. При отказе автоматического перехода на 1080p не будет.</p>
+  <form method="post">{% csrf_token %}
+    <button class="button" type="submit" name="confirm" value="original">Опубликовать оригинал</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p>Для передачи файла укажите публичный HTTPS-адрес админки в INSTAGRAM_RECOVERY_BASE_URL.</p>
+  {% endif %}
 </div>
 {% endblock %}
