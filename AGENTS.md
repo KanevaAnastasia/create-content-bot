@@ -22,4 +22,5 @@
 
 ## Film and animation direction
 
-- For film, cartoon and video planning, prompts, edits and review, use `docs/shot_design/filmmaking_rules.md` together with the active project's approved brief. Consult the relevant chapter or lesson in `docs/shot_design/filmmaking.html` for examples. Keep only the relevant directions in each generation request.
+- For film, cartoon and video planning, prompts, edits and review, use `docs/shot_design/filmmaking_rules.md` together with the active project's approved brief. Use the matching Syntx example in `docs/shot_design/filmmaking.html`. Keep only the relevant directions in each generation request.
+- For revisions to the Syntx guide, apply `docs/shot_design/filmmaking_reviewer.md`. Walk through both examples, fix reported issues and repeat the walkthrough. When a separate reviewer is requested, reuse the Codex chat identified there.
