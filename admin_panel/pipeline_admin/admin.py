@@ -5724,6 +5724,8 @@ def _can_lower_publication_quality(job: PublicationJob) -> bool:
     payload = job.payload_json or {}
     if payload.get("lower_quality_1080"):
         return False
+    if job.platform == "youtube":
+        return not payload.get("youtube_upload")
     if job.platform == "instagram":
         state = payload.get("instagram_upload") or {}
         return not state.get("media_id") and not state.get("publish_ambiguous") and (
@@ -6105,7 +6107,7 @@ class PublicationJobAdmin(admin.ModelAdmin):
             return HttpResponseRedirect(monitor_url)
         provider = instagram_recovery_provider(job)
         configured = provider == "tmpfiles" or bool(recovery_base_url())
-        allow_original = original_recovery_available(job)
+        allow_original = bool((job.payload_json or {}).get("lower_quality_1080")) and original_recovery_available(job)
         original = allow_original and request.POST.get("confirm") == "original"
         if request.method == "POST" and configured and (original or request.POST.get("confirm") == provider):
             old_values = None

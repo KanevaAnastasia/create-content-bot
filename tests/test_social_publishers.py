@@ -286,7 +286,8 @@ def test_youtube_retry_resumes_saved_session_without_creating_duplicate(
     assert put.call_args_list[-1].kwargs["headers"]["Content-Range"] == "bytes 3-5/6"
 
 
-def test_youtube_upload_uses_confirmed_bounded_chunks(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("reduced", [False, True])
+def test_youtube_upload_uses_confirmed_bounded_chunks(monkeypatch, tmp_path: Path, reduced) -> None:
     video = tmp_path / "video.mp4"
     video.write_bytes(b"abcdef")
     job = Mock(
@@ -296,6 +297,11 @@ def test_youtube_upload_uses_confirmed_bounded_chunks(monkeypatch, tmp_path: Pat
         description="Description",
         payload_json={},
     )
+    compact = tmp_path / "compact.mp4"
+    compact.write_bytes(b"123456")
+    job.payload_json["lower_quality_1080"] = reduced
+    prepare = Mock(return_value=compact)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", prepare)
     monkeypatch.setattr("app.social_publishers.YOUTUBE_UPLOAD_CHUNK_SIZE", 3)
     monkeypatch.setattr("app.social_publishers._youtube_access_token", lambda *_args: "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_YOUTUBE_CHANNEL_ID_RU", "channel-1")
@@ -318,7 +324,9 @@ def test_youtube_upload_uses_confirmed_bounded_chunks(monkeypatch, tmp_path: Pat
         "bytes 0-2/6",
         "bytes 3-5/6",
     ]
-    assert [call.kwargs["data"] for call in put.call_args_list] == [b"abc", b"def"]
+    expected = [b"123", b"456"] if reduced else [b"abc", b"def"]
+    assert [call.kwargs["data"] for call in put.call_args_list] == expected
+    assert prepare.call_count == int(reduced)
     assert job.payload_json["youtube_upload"]["video_id"] == "video-123"
 
 
@@ -435,7 +443,7 @@ def test_instagram_readiness_accepts_language_token_without_legacy(monkeypatch) 
 def test_instagram_resumable_uploads_local_video_without_public_url(
     monkeypatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **kw: p)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", Mock(side_effect=AssertionError("unexpected downgrade")))
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN", "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN_RU", "token")
@@ -500,7 +508,7 @@ def test_instagram_resumable_uploads_local_video_without_public_url(
 def test_instagram_ru_trial_uses_manual_trial_params_without_share_to_feed(
     monkeypatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **kw: p)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", Mock(side_effect=AssertionError("unexpected downgrade")))
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN", "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_BUSINESS_ACCOUNT_ID_RU", "account")
@@ -548,7 +556,7 @@ def test_instagram_ru_trial_uses_manual_trial_params_without_share_to_feed(
 
 
 def test_instagram_rejects_non_meta_resumable_upload_uri(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **kw: p)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", Mock(side_effect=AssertionError("unexpected downgrade")))
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_ACCESS_TOKEN", "token")
     monkeypatch.setenv("PUBLISH_GRANDMA_KITCHEN_INSTAGRAM_BUSINESS_ACCOUNT_ID_RU", "account")
@@ -637,7 +645,7 @@ def test_vk_wall_denial_is_not_success_and_retry_reuses_video(monkeypatch, tmp_p
     )
     monkeypatch.setattr("app.social_publishers._vk_access_token", lambda _project: "token")
     monkeypatch.setattr("app.social_publishers._verify_vk_identity", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **_kwargs: p)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", lambda p, **_kwargs: p)
 
     def response(payload: dict) -> Mock:
         result = Mock(ok=True, status_code=200)
@@ -994,3 +1002,56 @@ def test_publication_media_token_is_bound_to_job_and_path(monkeypatch, tmp_path:
     assert publication_media_token_is_valid("job-1", path, token) is True
     assert publication_media_token_is_valid("job-2", path, token) is False
     assert publication_media_token_is_valid("job-1", tmp_path / "other.mp4", token) is False
+
+
+@pytest.mark.parametrize("size,target", [
+    ((1080, 1920), (2160, 3840)), ((1920, 1080), (3840, 2160)),
+    ((2160, 3840), (2160, 3840)), ((3840, 2160), (3840, 2160)),
+])
+def test_one_4k_master_shared_by_all_platforms(tmp_path, monkeypatch, size, target):
+    import hashlib
+    from app.publication_media import prepare_publication_master, original_or_reduced_video
+
+    source = tmp_path / "final.mp4"
+    source.write_bytes(b"selected final with music and subtitles")
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    monkeypatch.setattr("app.post_production._video_dimensions", lambda path: size if path == source else target)
+    monkeypatch.setattr("app.post_production._media_duration", lambda path: 30)
+    monkeypatch.setattr("app.post_production._has_audio_stream", lambda path: True)
+    monkeypatch.setattr("app.post_production._resolve_ffmpeg", lambda: "ffmpeg")
+    encode = Mock(side_effect=lambda **kw: kw["dest_path"].write_bytes(b"4K master"))
+    monkeypatch.setattr("app.post_production._upscale_master_to_4k", encode)
+    files = set()
+    for platform in ("youtube", "instagram", "vk", "tiktok"):
+        job = Mock(platform=platform, video_path=str(source), payload_json={"video_sha256": source_hash})
+        assert prepare_publication_master(job) == (size != target)
+        path = original_or_reduced_video(job)
+        files.add(path)
+        assert job.payload_json["video_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        if size != target:
+            assert job.payload_json["selected_video_sha256"] == source_hash
+        else:
+            assert path == source
+        assert not prepare_publication_master(job)
+    assert len(files) == 1
+    assert encode.call_count == int(size != target)
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+
+
+def test_failed_upscale_does_not_send_a_smaller_file_or_cache_partial_media(tmp_path, monkeypatch):
+    import hashlib
+    from app.publication_media import prepare_publication_master, PublicationDeliveryError
+
+    source = tmp_path / "old.mp4"
+    source.write_bytes(b"old final")
+    job = Mock(video_path=str(source), payload_json={"video_sha256": hashlib.sha256(source.read_bytes()).hexdigest()})
+    monkeypatch.setattr("app.post_production._video_dimensions", lambda path: (1080, 1920))
+    monkeypatch.setattr("app.post_production._media_duration", lambda path: 30)
+    monkeypatch.setattr("app.post_production._has_audio_stream", lambda path: True)
+    monkeypatch.setattr("app.post_production._resolve_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr("app.post_production._upscale_master_to_4k",
+                        lambda **kw: kw["dest_path"].write_bytes(b"partial"))
+    with pytest.raises(PublicationDeliveryError, match="4K"):
+        prepare_publication_master(job)
+    assert list(tmp_path.iterdir()) == [source]
+    assert job.video_path == str(source)

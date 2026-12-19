@@ -22,16 +22,19 @@ TMPFILES_LIMIT = 100_000_000
 
 
 def _delivery_path(job) -> Path:
-    return delivery_1080_path(
-        Path(job.video_path), reduced=(job.payload_json or {}).get("lower_quality_1080") is True,
-    )
+    path = Path(job.video_path)
+    if (job.payload_json or {}).get("lower_quality_1080") is True:
+        return delivery_1080_path(path, reduced=True)
+    return path
 
 
 def instagram_recovery_provider(job) -> str:
-    # The direct upload has already prepared the delivery copy. Never measure
-    # the 4K master or run an encoder from a GET request in the admin.
+    # Measure the actual delivery file. A cached 1080p copy must not influence
+    # the route when the operator is publishing the master.
     path = _delivery_path(job)
-    if path.is_file() and path.stat().st_size > TMPFILES_LIMIT:
+    if (path.is_file() and path.stat().st_size > TMPFILES_LIMIT) or (
+        recovery_base_url() and (job.payload_json or {}).get("video_sha256")
+    ):
         return "content_fabric"
     return "tmpfiles"
 
@@ -54,12 +57,6 @@ def original_recovery_available(job) -> bool:
         and (state.get("stage") in {"upload_rejected", "awaiting_url_upload"}
              or state.get("status_code") in {"ERROR", "EXPIRED"})
     )
-
-
-def _signed_path(job) -> Path:
-    if job.payload_json["instagram_url_recovery"].get("original") is True:
-        return Path(job.video_path)
-    return _delivery_path(job)
 
 
 def instagram_recovery_available(job) -> bool:
@@ -99,7 +96,7 @@ def instagram_recovery_request(job, user_id, *, original: bool = False) -> dict:
         raise ValueError("Оригинал недоступен для этой попытки восстановления.")
     return {
         "provider": "content_fabric" if original else instagram_recovery_provider(job),
-        "original": original,
+        "original": original or (job.payload_json or {}).get("lower_quality_1080") is not True,
         "request_id": uuid.uuid4().hex,
         "requested_by": str(user_id),
         "requested_at": datetime.now(timezone.utc).isoformat(),
@@ -260,7 +257,7 @@ def temporary_instagram_video(video_path: Path, saved_source: dict | None, check
 def _verify_download(url: str, size: int, digest: str, invalidate) -> None:
     downloaded = hashlib.sha256()
     received = 0
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + max(300, size / 500_000)
     try:
         with requests.get(url, stream=True, timeout=(20, 60), allow_redirects=False) as response:
             if response.status_code != 200:
@@ -301,7 +298,7 @@ def instagram_recovery_file(job, token: str) -> Path | None:
     recovery = (job.payload_json or {}).get("instagram_url_recovery") or {}
     if recovery.get("provider") != "content_fabric" or not instagram_recovery_requested(job):
         return None
-    path = _signed_path(job)
+    path = _delivery_path(job)
     if path.is_symlink() or not path.is_file():
         return None
     if not hmac.compare_digest(token, _recovery_token(job, path, int(match[1]))):
@@ -313,11 +310,10 @@ def signed_instagram_video(job, video_path: Path) -> str:
     base = recovery_base_url()
     if not base:
         raise ValueError("Для восстановления Instagram нужен HTTPS-адрес Content Fabric.")
-    if video_path != _signed_path(job) or video_path.is_symlink():
+    if video_path != _delivery_path(job) or video_path.is_symlink():
         raise ValueError("Instagram delivery file changed. Reopen recovery in the admin.")
     digest = _file_digest(video_path)
-    if (job.payload_json["instagram_url_recovery"].get("original") is True
-            and digest != job.payload_json.get("video_sha256")):
+    if video_path == Path(job.video_path) and digest != job.payload_json.get("video_sha256"):
         raise ValueError("Оригинал отличается от утверждённого файла. Загрузка остановлена.")
     expires = int(time.time()) + 3600
     token = _recovery_token(job, video_path, expires)

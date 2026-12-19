@@ -475,7 +475,7 @@ def queue_publication_bundle(
         # the behaviour of other communities.
         vk_stories = target.platform == "vk" and bool(account_meta.get("vk_stories", True))
         source_label = str((video_source_labels or {}).get(target.language) or "").strip()
-        lower_quality = target.key in lower_quality_targets and target.platform in {"vk", "tiktok", "instagram"}
+        lower_quality = target.key in lower_quality_targets and target.key in PUBLICATION_TARGET_LABELS
         variants: list[tuple[str, bool, str]] = []
         if target.key in trial_targets:
             trial_description = strip_instagram_ru_attribution(

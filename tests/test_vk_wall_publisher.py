@@ -20,7 +20,6 @@ def configured(monkeypatch):
                         values.get(key, default) if project == "grandma" else default)
     monkeypatch.setattr(p, "_vk_access_token", lambda project: "video-secret")
     monkeypatch.setattr(p, "_verify_vk_identity", lambda *a, **kw: None)
-    monkeypatch.setattr(p, "prepare_1080_video", lambda path, **kwargs: path)
     return values
 
 

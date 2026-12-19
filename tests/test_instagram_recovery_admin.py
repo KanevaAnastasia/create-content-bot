@@ -145,7 +145,7 @@ def test_large_retry_reconfirms_host_before_dispatch(recovery_admin, monkeypatch
     model_admin, job, _, dispatch, request = recovery_admin
     monkeypatch.setattr("app.instagram_recovery.shared_env", lambda name: "https://media.example.com")
     job.payload_json["instagram_url_recovery"] = {"provider": "tmpfiles"}
-    with (tmp_path / "approved.normal1080.mp4").open("wb") as file:
+    with (tmp_path / "approved.mp4").open("wb") as file:
         file.truncate(108_817_123)
     retry = model_admin.retry_publication_job_view(request(), job.pk)
     assert retry.url.endswith(f"/{job.pk}/instagram-recovery/")
@@ -166,7 +166,8 @@ def test_signed_recovery_serves_only_current_delivery_copy(recovery_admin, monke
     from pipeline_admin.views import publication_media_view
 
     _, job, manager, _, _ = recovery_admin
-    delivery = tmp_path / "approved.normal1080.mp4"
+    delivery = tmp_path / "approved.reduced1080.mp4"
+    job.payload_json["lower_quality_1080"] = True
     delivery.write_bytes(b"approved delivery copy")
     monkeypatch.setattr(recovery, "TMPFILES_LIMIT", 10)
     monkeypatch.setattr(recovery, "shared_env", lambda name: "https://media.example.com")
@@ -239,3 +240,15 @@ def test_original_requires_explicit_choice_and_verified_hash(recovery_admin, mon
     with pytest.raises(ValueError, match="Оригинал отличается"):
         recovery.signed_instagram_video(job, source)
     check.assert_called_once()
+
+
+def test_youtube_quality_button_is_locked_after_session_starts(recovery_admin):
+    model_admin, job, _, dispatch, request = recovery_admin
+    job.platform = "youtube"
+    job.payload_json = {"youtube_upload": {"stage": "uploading"}}
+    model_admin.retry_publication_job_view(request(data={"quality": "lower_1080"}), job.pk)
+    dispatch.assert_not_called()
+    job.payload_json = {}
+    model_admin.retry_publication_job_view(request(data={"quality": "lower_1080"}), job.pk)
+    dispatch.assert_called_once_with([str(job.pk)])
+    assert job.payload_json["lower_quality_1080"] is True

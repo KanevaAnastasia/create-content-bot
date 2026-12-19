@@ -35,7 +35,7 @@ def response(payload, ok=True):
 def upload(monkeypatch, tmp_path):
     monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_BUSINESS_ACCOUNT_ID_RU", "account")
     monkeypatch.setattr("app.social_publishers._instagram_access_token", lambda *args: "secret")
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda p, **_kwargs: p)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", lambda p, **_kwargs: p)
     monkeypatch.setattr("app.social_publishers._verify_instagram_publish_identity", lambda *args: {"account_id": "account"})
     monkeypatch.setattr("app.social_publishers.time.sleep", lambda seconds: None)
     path = tmp_path / "video.mp4"
@@ -161,7 +161,7 @@ def test_admin_recovery_hosts_normal_quality_for_dead_container(upload, monkeypa
     reject_initial_upload(upload, monkeypatch)
     compact = tmp_path / "compact.mp4"
     compact.write_bytes(b"small video")
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video",
+    monkeypatch.setattr("app.publication_media.prepare_1080_video",
                         lambda path, **kw: compact if kw.get("reduced") else path)
     status.update(status_code="ERROR")
     hosted = Mock(side_effect=ValueError("stop before Meta"))
@@ -384,19 +384,14 @@ def test_explicit_upload_rejection_replaces_stuck_unpublished_container(upload, 
     assert job.payload_json['instagram_upload']['previous_containers'][0]['status_code'] == 'IN_PROGRESS'
 
 
-def test_rejected_upload_that_later_finishes_reuses_original_profile(
-    upload, monkeypatch, tmp_path
-):
+@pytest.mark.parametrize("switch_quality", [False, True])
+def test_finished_original_cannot_be_substituted_on_retry(upload, monkeypatch, tmp_path, switch_quality):
     job, calls, _, status, persist = upload
     status.update(status_code="IN_PROGRESS", status="Processing")
-    normal = tmp_path / "video.instagram.v2.mp4"
-    recovery = tmp_path / "video.instagram.v3.mp4"
-    normal.write_bytes(b"normal-profile")
-    recovery.write_bytes(b"recovery-profile")
-    monkeypatch.setattr(
-        "app.social_publishers.prepare_1080_video",
-        lambda _path, **kwargs: recovery if kwargs.get("reduced") else normal,
-    )
+    reduced = tmp_path / "video.reduced1080.mp4"
+    reduced.write_bytes(b"manual 1080p")
+    prepare = Mock(return_value=reduced)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", prepare)
     original = requests.post
 
     def reject(url, **kwargs):
@@ -414,10 +409,16 @@ def test_rejected_upload_that_later_finishes_reuses_original_profile(
         _publish_instagram(job, "discipline", persist)
     saved_fingerprint = job.payload_json["instagram_upload"]["fingerprint"]
 
-    job.payload_json["lower_quality_1080"] = True
+    prepare.assert_not_called()
+    job.payload_json["lower_quality_1080"] = switch_quality
     status.update(status_code="FINISHED", status="Ready")
     monkeypatch.setattr("app.social_publishers.requests.post", original)
-    assert _publish_instagram(job, "discipline", persist) == "published-media"
+    if switch_quality:
+        with pytest.raises(PublicationNeedsReview, match="другая версия"):
+            _publish_instagram(job, "discipline", persist)
+        assert not any(url.endswith("/media_publish") for url, _ in calls)
+    else:
+        assert _publish_instagram(job, "discipline", persist) == "published-media"
     assert len([url for url, _ in calls if url.endswith("/account/media")]) == 1
     assert job.payload_json["instagram_upload"]["fingerprint"] == saved_fingerprint
 
@@ -436,9 +437,7 @@ def test_explicit_upload_rejection_can_retry_regenerated_video(upload, monkeypat
     with pytest.raises(PublicationDeliveryError, match="ProcessingFailedError"):
         _publish_instagram(job, "discipline", persist)
 
-    replacement = tmp_path / "video.instagram.v2.mp4"
-    replacement.write_bytes(b"stricter-video")
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", lambda _path, **_kwargs: replacement)
+    Path(job.video_path).write_bytes(b"regenerated approved original")
 
     def recover(url, **kwargs):
         result = original(url, **kwargs)
@@ -660,38 +659,39 @@ def test_expiring_media_manifest_rejects_wrong_file_and_expired_url(tmp_path, mo
         _instagram_hosted_video(source, "discipline")
 
 
-def test_pending_url_recovery_keeps_normal_delivery_profile(upload, monkeypatch):
+def test_pending_url_recovery_uses_original_without_encoding(upload, monkeypatch):
     job, calls, _, status, persist = upload
     job.payload_json = {"instagram_upload": {"account_id": "account", "upload_transport": "url_pull", "stage": "awaiting_url_upload"}}
     monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_URL_FALLBACK_RU", "public_media")
     monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_MEDIA_BASE_URL", "https://media.example.com")
     from pathlib import Path
     compatible = Mock(return_value=Path(job.video_path))
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", compatible)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", compatible)
     monkeypatch.setattr("app.social_publishers._instagram_hosted_video", Mock(return_value="https://media.example.com/exact.mp4"))
     status.update(status_code="FINISHED")
     assert _publish_instagram(job, "discipline", persist) == "published-media"
-    compatible.assert_called_once_with(Path(job.video_path), reduced=False)
+    compatible.assert_not_called()
     assert not any("rupload.facebook.com" in url for url, _ in calls)
 
 
 @pytest.mark.parametrize("language,size", [("ru", 108_817_123), ("en", 107_132_740)])
-def test_large_recovery_uses_same_1080_file_without_tmpfiles(upload, monkeypatch, tmp_path, language, size):
+def test_large_recovery_uses_master_and_ignores_old_1080_file(upload, monkeypatch, tmp_path, language, size):
     job, calls, _, _, persist = upload
     job.language = language
     monkeypatch.setenv(f"PUBLISH_DISCIPLINE_INSTAGRAM_BUSINESS_ACCOUNT_ID_{language.upper()}", "account")
     job.payload_json = {"instagram_upload": {"account_id": "account", "upload_transport": "url_pull",
                                              "stage": "awaiting_url_upload"}}
-    delivery = tmp_path / "video.normal1080.mp4"
+    delivery = Path(job.video_path)
+    (tmp_path / "video.normal1080.mp4").write_bytes(b"obsolete")
     with delivery.open("wb") as file:
         file.truncate(size)
     job.payload_json["instagram_url_recovery"] = instagram_recovery_request(job, "operator")
     prepare = Mock(return_value=delivery)
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", prepare)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", prepare)
     signed = Mock(return_value="https://media.example.com/signed/video.mp4")
     monkeypatch.setattr("app.instagram_recovery.signed_instagram_video", signed)
     assert _publish_instagram(job, "discipline", persist) == "published-media"
-    prepare.assert_called_once_with(Path(job.video_path), reduced=False)
+    prepare.assert_not_called()
     signed.assert_called_once_with(job, delivery)
     assert calls[0][1]["data"]["video_url"] == signed.return_value
     assert len(calls) == 2
@@ -709,7 +709,7 @@ def test_explicit_original_recovery_skips_encoder_and_never_downgrades(upload, m
     monkeypatch.setenv("INSTAGRAM_RECOVERY_BASE_URL", "https://media.example.com")
     job.payload_json["instagram_url_recovery"] = instagram_recovery_request(job, "admin", original=True)
     prepare = Mock(side_effect=AssertionError("unexpected encode"))
-    monkeypatch.setattr("app.social_publishers.prepare_1080_video", prepare)
+    monkeypatch.setattr("app.publication_media.prepare_1080_video", prepare)
     signed = Mock(return_value="https://media.example.com/original/video.mp4")
     monkeypatch.setattr("app.instagram_recovery.signed_instagram_video", signed)
     status.update(status_code="ERROR")

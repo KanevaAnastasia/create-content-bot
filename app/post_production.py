@@ -3545,12 +3545,19 @@ def _upscale_master_to_4k(
     dest_path: Path,
     target_width: int = UPSCALED_4K_WIDTH,
     target_height: int = UPSCALED_4K_HEIGHT,
-    fps: int = 30,
+    fps: int | None = 30,
+    fit: bool = False,
 ) -> None:
     vf = (
         f"scale={int(target_width)}:{int(target_height)}:flags=lanczos,"
         "unsharp=5:5:0.45:3:3:0.0"
     )
+    if fit:
+        vf = (
+            f"scale={target_width}:{target_height}:flags=lanczos:force_original_aspect_ratio=decrease:"
+            f"force_divisible_by=2,pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2,"
+            "setsar=1,unsharp=5:5:0.45:3:3:0.0"
+        )
     cmd = [
         ffmpeg,
         "-y",
@@ -3558,8 +3565,7 @@ def _upscale_master_to_4k(
         str(src_path),
         "-vf",
         vf,
-        "-r",
-        str(fps),
+        *(["-r", str(fps)] if fps is not None else []),
         "-c:v",
         "libx264",
         "-preset",

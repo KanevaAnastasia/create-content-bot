@@ -19,6 +19,7 @@ from django.utils.safestring import mark_safe
 from app.db import SessionLocal
 from app.publication_config import project_env
 from app.publications import (
+    PUBLICATION_TARGET_LABELS,
     apply_project_publication_copy_rules,
     build_publication_targets,
     publication_artifacts_dir,
@@ -53,7 +54,7 @@ class PublicationUploadForm(legacy.PublicationQueueAdminForm):
     """One form for a generated video or a completely custom upload."""
 
     lower_quality_targets = forms.MultipleChoiceField(
-        required=False, choices=[(key, key) for key in ("vk:ru", "tiktok:ru", "instagram:ru", "instagram:en")],
+        required=False, choices=list(PUBLICATION_TARGET_LABELS.items()),
     )
 
     def __init__(self, *args, **kwargs):

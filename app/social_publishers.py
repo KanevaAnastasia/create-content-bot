@@ -30,7 +30,7 @@ from sqlalchemy import or_, select
 from .db import SessionLocal
 from .models import Project, PublicationJob
 from .publication_config import project_env, project_env_name, shared_env
-from .publication_media import PublicationDeliveryError, original_or_reduced_video, prepare_1080_video
+from .publication_media import PublicationDeliveryError, original_or_reduced_video, prepare_publication_master
 from .publish_secret_store import set_project_secrets
 from .vk_credentials import locked_vk_credentials
 from . import instagram_sponsor_notifications, zernio_publisher
@@ -231,7 +231,7 @@ def _set_youtube_thumbnail(access_token: str, video_id: str, cover_path: str | P
 def _youtube_upload_fingerprint(job: PublicationJob, video_path: Path) -> str:
     payload = job.payload_json if isinstance(job.payload_json, dict) else {}
     source_digest = str(payload.get("video_sha256") or "").strip()
-    if not source_digest:
+    if not source_digest or payload.get("lower_quality_1080") is True:
         digest = hashlib.sha256()
         with video_path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -283,7 +283,7 @@ def _publish_youtube(
             f"YouTube OAuth belongs to {sorted(actual_ids) or ['unknown channel']}, expected {expected_id}."
         )
 
-    video_path = Path(job.video_path)
+    video_path = original_or_reduced_video(job)
     mime_type = mimetypes.guess_type(video_path.name)[0] or "video/mp4"
     privacy = shared_env("YOUTUBE_PRIVACY_STATUS", "public").lower()
     if privacy not in {"private", "unlisted", "public"}:
@@ -675,11 +675,8 @@ def _publish_instagram(
     video_path = Path(job.video_path)
     if not video_path.is_file():
         raise PublicationDeliveryError(f"Instagram video does not exist: {video_path}")
-    reduced = (job.payload_json or {}).get("lower_quality_1080") is True
-    original = (admin_recovery and url_fallback == "content_fabric"
-                and job.payload_json["instagram_url_recovery"].get("original") is True)
-    if not original:
-        video_path = prepare_1080_video(video_path, reduced=reduced)
+    original = (job.payload_json or {}).get("lower_quality_1080") is not True
+    video_path = original_or_reduced_video(job)
     file_size = video_path.stat().st_size
     if file_size > 1_000_000_000:
         raise PublicationDeliveryError("Instagram Reels video exceeds the 1 GB API limit.")
@@ -807,7 +804,10 @@ def _publish_instagram(
         # Do not persist the upload URL (it can contain credentials). A crash before
         # upload is reconciled through the saved container, not a blind new upload.
         if original:
-            state.update(delivery_source="approved_original", source_sha256=job.payload_json["video_sha256"])
+            state.update(delivery_source="approved_original",
+                         source_sha256=(job.payload_json or {}).get("video_sha256"))
+        else:
+            state.update(delivery_source="reduced1080")
         if use_url:
             state["upload_transport"] = "url_pull"
         save(creation_id=creation_id, account_id=account_id, fingerprint=fingerprint,
@@ -1823,7 +1823,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
             return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
         payload = job.payload_json or {}
         run_id = str(payload.get("run_id") or "").strip()
-        video_sha256 = str(payload.get("video_sha256") or "").strip()
+        video_sha256 = str(payload.get("selected_video_sha256") or payload.get("video_sha256") or "").strip()
         if run_id or video_sha256:
             published_candidates = session.scalars(
                 select(PublicationJob).where(
@@ -1846,8 +1846,8 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
                 )
                 same_video = (
                     video_sha256
-                    and str(published_payload.get("video_sha256") or "").strip()
-                    == video_sha256
+                    and video_sha256 in {published_payload.get("selected_video_sha256"),
+                                         published_payload.get("video_sha256")}
                 )
                 if not (same_run or same_video):
                     continue
@@ -1934,6 +1934,8 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
                                 or project_env(job.project.slug, "TIKTOK_PROVIDER", "direct")}
         session.commit()
         try:
+            if not vk_uploaded and prepare_publication_master(job):
+                session.commit()
             if job.platform == "tiktok" and job.payload_json.get("tiktok_provider") == "zernio":
                 external_post_id = zernio_publisher.publish(job, job.project.slug, session.commit)
             elif job.platform == "vk":
