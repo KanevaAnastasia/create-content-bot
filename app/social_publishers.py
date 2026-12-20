@@ -33,7 +33,7 @@ from .publication_config import project_env, project_env_name, shared_env
 from .publication_media import PublicationDeliveryError, original_or_reduced_video, prepare_publication_master
 from .publish_secret_store import set_project_secrets
 from .vk_credentials import locked_vk_credentials
-from . import instagram_sponsor_notifications, zernio_publisher
+from . import instagram_delivery, instagram_retry, instagram_sponsor_notifications, zernio_publisher
 from .publications import (
     PUBLICATION_STATUS_APPROVED,
     PUBLICATION_STATUS_FAILED,
@@ -146,9 +146,13 @@ def _response_json(response: requests.Response, context: str) -> dict[str, Any]:
     try:
         payload = response.json()
     except Exception as exc:
+        if context.startswith("Instagram") and instagram_retry.transient_response(response.status_code, {}):
+            raise instagram_retry.TemporaryFailure(f"{context}: HTTP {response.status_code}") from exc
         raise PublicationDeliveryError(f"{context}: invalid JSON response ({response.status_code})") from exc
     if not response.ok:
         detail = (payload.get("error") or payload) if isinstance(payload, dict) else payload
+        if context.startswith("Instagram") and instagram_retry.transient_response(response.status_code, detail):
+            raise instagram_retry.TemporaryFailure(f"{context}: HTTP {response.status_code}, temporary error")
         raise PublicationDeliveryError(f"{context}: HTTP {response.status_code}: {detail}")
     return payload if isinstance(payload, dict) else {}
 
@@ -589,6 +593,8 @@ def _verify_instagram_publish_identity(base_url: str, access_token: str, account
         if not response.ok or not isinstance(payload, dict):
             error = payload.get("error", {}) if isinstance(payload, dict) else {}
             code = error.get("code") if isinstance(error, dict) else None
+            if instagram_retry.transient_response(response.status_code, error):
+                raise instagram_retry.TemporaryFailure(f"Instagram identity check: HTTP {response.status_code}")
             raise PublicationNeedsReview(f"Instagram identity check denied (HTTP {response.status_code}, code {code}); reconnect this account.")
         return payload
 
@@ -638,7 +644,8 @@ def _publish_instagram(
     state = dict((job.payload_json or {}).get("instagram_upload") or {})
     url_fallback = project_env(project_slug, f"INSTAGRAM_URL_FALLBACK_{job.language.upper()}", "").lower()
     from .instagram_recovery import (
-        instagram_recovery_requested, signed_instagram_video, temporary_instagram_video,
+        instagram_recovery_request, instagram_recovery_requested, recovery_base_url,
+        signed_instagram_video, temporary_instagram_video,
     )
 
     def save(**values: Any) -> None:
@@ -663,25 +670,33 @@ def _publish_instagram(
         raise PublicationNeedsReview("Instagram account changed after upload; reconcile the saved container first.")
     if state.get("media_id"):
         return str(state["media_id"])
+    if job.external_post_id or (state.get("publish_ambiguous") and not state.get("creation_id")):
+        raise PublicationNeedsReview("Instagram publish may have succeeded. Check the account before retrying.")
     try:
         admin_recovery = instagram_recovery_requested(job)
     except (OSError, ValueError) as exc:
         raise PublicationNeedsReview(str(exc)) from exc
     if admin_recovery:
         url_fallback = job.payload_json["instagram_url_recovery"]["provider"]
-    url_fallback_enabled = admin_recovery or url_fallback in {"zernio", "public_media"}
+    automatic_signed = bool(
+        not admin_recovery and url_fallback in {"", "content_fabric"} and recovery_base_url()
+        and (job.payload_json or {}).get("video_sha256") and shared_env("PUBLICATION_MEDIA_SIGNING_KEY")
+    )
+    url_fallback_enabled = admin_recovery or automatic_signed or url_fallback in {"zernio", "public_media"}
     identity = _verify_instagram_publish_identity(base_url, access_token, account_id)
     save(**identity)
     video_path = Path(job.video_path)
     if not video_path.is_file():
         raise PublicationDeliveryError(f"Instagram video does not exist: {video_path}")
     original = (job.payload_json or {}).get("lower_quality_1080") is not True
-    video_path = original_or_reduced_video(job)
-    file_size = video_path.stat().st_size
-    if file_size > 1_000_000_000:
-        raise PublicationDeliveryError("Instagram Reels video exceeds the 1 GB API limit.")
     if len(str(job.description or "")) > 2200:
         raise PublicationDeliveryError("Instagram caption exceeds 2200 characters; shorten it before publishing.")
+
+    selected = original_or_reduced_video(job)
+    video_path = instagram_delivery.prepare_delivery(job, selected)
+    file_size = video_path.stat().st_size
+    if video_path != selected and persist:
+        persist()
 
     # Facebook Login for Business supports Meta's resumable upload flow.  It lets
     # us send the local MP4 directly instead of exposing the admin or media through
@@ -773,7 +788,16 @@ def _publish_instagram(
             ):
                 raise PublicationNeedsReview("Instagram public media source is not configured for this project.")
             create_data.pop("upload_type", None)
-            if admin_recovery and url_fallback == "content_fabric":
+            if automatic_signed:
+                # The saved state is already reconciled. Use only our expiring,
+                # job-specific URL. Never auto-consent to third-party hosting.
+                recovery = instagram_recovery_request(job, "automatic")
+                if recovery["provider"] != "content_fabric":
+                    raise PublicationNeedsReview("Instagram automatic recovery requires Content Fabric.")
+                job.payload_json = {**job.payload_json, "instagram_url_recovery": recovery}
+                if persist:
+                    persist()
+            if automatic_signed or (admin_recovery and url_fallback == "content_fabric"):
                 create_data["video_url"] = signed_instagram_video(job, video_path)
             elif admin_recovery:
                 def save_source(source):
@@ -803,7 +827,10 @@ def _publish_instagram(
                 raise PublicationDeliveryError("Instagram returned an unsafe resumable upload URI.")
         # Do not persist the upload URL (it can contain credentials). A crash before
         # upload is reconciled through the saved container, not a blind new upload.
-        if original:
+        if video_path != selected:
+            state.update(delivery_source="instagram_copy",
+                         source_sha256=job.payload_json["instagram_copy"]["sha256"])
+        elif original:
             state.update(delivery_source="approved_original",
                          source_sha256=(job.payload_json or {}).get("video_sha256"))
         else:
@@ -856,16 +883,22 @@ def _publish_instagram(
                         return _publish_instagram(job, project_slug, persist)
                     raise
 
-    deadline = time.monotonic() + 600
+    # A slow pull still needs the live per-attempt URL. Do not invalidate it
+    # at the old ten-minute mark while Meta is fetching the file.
+    signed_pull = (state.get("upload_transport") == "url_pull" and
+                   (job.payload_json.get("instagram_url_recovery") or {}).get("provider") == "content_fabric")
+    deadline = time.monotonic() + (2700 if signed_pull else 600)
     while time.monotonic() < deadline:
         status = container_status()
         if status == "FINISHED":
             break
         if status == "PUBLISHED":
             raise PublicationNeedsReview("Instagram container is already published; reconcile its media ID before retrying.")
-        if status in {"ERROR", "EXPIRED"}:
+        if status == "EXPIRED":
+            raise instagram_retry.TemporaryFailure("Instagram container expired.")
+        if status == "ERROR":
             raise PublicationDeliveryError(f"Instagram container failed: {state.get('status_detail') or status}.")
-        time.sleep(5)
+        time.sleep(15 if signed_pull else 5)
     else:
         raise PublicationDeliveryError("Instagram reel processing timed out.")
     for attempt in range(3):
@@ -1810,6 +1843,21 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
             return {"job_id": str(job.id), "status": job.status, "external_post_id": job.external_post_id}
         if job.status == PUBLICATION_STATUS_PUBLISHING:
             return {"job_id": str(job.id), "status": job.status}
+        # A stale task from an earlier queue scan must not retry a terminal
+        # Instagram failure. A deliberate admin retry first marks it approved.
+        if job.platform == "instagram":
+            if job.status not in (PUBLICATION_STATUS_APPROVED, PUBLICATION_STATUS_SCHEDULED):
+                return {"job_id": str(job.id), "status": job.status}
+            if job.status == PUBLICATION_STATUS_APPROVED:
+                job.payload_json = {k: v for k, v in (job.payload_json or {}).items()
+                                    if k not in ("instagram_alert", "instagram_retries")}
+
+        def commit_error(exc=None, *, review=False):
+            if job.status in (PUBLICATION_STATUS_FAILED, PUBLICATION_STATUS_NEEDS_MANUAL_ACTION):
+                instagram_retry.record_failure(job, exc, review=review)
+            session.commit()
+            return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+
         duplicate_of_bundle = str(
             (job.payload_json or {}).get("duplicate_of_bundle") or ""
         ).strip()
@@ -1819,8 +1867,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
                 f"Duplicate publication blocked: identical media already belongs to bundle "
                 f"{duplicate_of_bundle}."
             )
-            session.commit()
-            return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+            return commit_error()
         payload = job.payload_json or {}
         run_id = str(payload.get("run_id") or "").strip()
         video_sha256 = str(payload.get("selected_video_sha256") or payload.get("video_sha256") or "").strip()
@@ -1864,12 +1911,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
                     "Duplicate publication blocked: this platform/language already "
                     f"published the same source in bundle {original_bundle}."
                 )
-                session.commit()
-                return {
-                    "job_id": str(job.id),
-                    "status": job.status,
-                    "error": job.publish_error,
-                }
+                return commit_error()
         predecessor_id = str((job.payload_json or {}).get("publish_after_job_id") or "").strip()
         if predecessor_id:
             try:
@@ -1884,8 +1926,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
             if predecessor is None:
                 job.status = PUBLICATION_STATUS_NEEDS_MANUAL_ACTION
                 job.publish_error = "Previous publication in the sequence was not found."
-                session.commit()
-                return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+                return commit_error()
             if predecessor.status != PUBLICATION_STATUS_PUBLISHED:
                 if predecessor.status in {
                     PUBLICATION_STATUS_FAILED,
@@ -1895,8 +1936,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
                 job.publish_error = (
                     f"Waiting for previous publication {predecessor.id}: {predecessor.status}."
                 )
-                session.commit()
-                return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+                return commit_error()
         now = datetime.now(timezone.utc)
         scheduled_at = job.scheduled_at
         if scheduled_at is not None and scheduled_at.tzinfo is None:
@@ -1909,21 +1949,18 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
             if pinned and pinned != configured:
                 job.status = PUBLICATION_STATUS_NEEDS_MANUAL_ACTION
                 job.publish_error = "TikTok provider changed after submission. Reconcile the old publication before retrying."
-                session.commit()
-                return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+                return commit_error()
         readiness = platform_readiness(job.project.slug, job.platform, job.language)
         if not readiness.ready:
             job.status = PUBLICATION_STATUS_NEEDS_MANUAL_ACTION
             job.publish_error = readiness.note or f"Missing configuration: {', '.join(readiness.missing)}"
-            session.commit()
-            return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+            return commit_error()
         video_path = Path(job.video_path)
         vk_uploaded = job.platform == "vk" and bool((job.payload_json or {}).get("vk_video_external_id") or job.external_post_id)
         if not video_path.is_file() and not vk_uploaded:
             job.status = PUBLICATION_STATUS_FAILED
             job.publish_error = f"Video file not found: {video_path}"
-            session.commit()
-            return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+            return commit_error()
         job.status = PUBLICATION_STATUS_PUBLISHING
         job.publish_error = None
         job.attempt_count = int(job.attempt_count or 0) + 1
@@ -1955,8 +1992,7 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
             if not isinstance(exc, zernio_publisher.ZernioPending):
                 job.scheduled_at = None
             job.publish_error = str(exc)[:4000]
-            session.commit()
-            return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+            return commit_error(exc, review=True)
         except Exception as exc:
             # VK may need several minutes to transcode an accepted upload. Keep
             # polling the exact saved video ID through the normal due queue;
@@ -1973,8 +2009,9 @@ def publish_publication_job(job_id: str | uuid.UUID) -> dict[str, Any]:
             if vk_processing:
                 job.scheduled_at = datetime.now(timezone.utc) + timedelta(minutes=5)
             job.publish_error = f"{type(exc).__name__}: {exc}"[:4000]
-            session.commit()
-            return {"job_id": str(job.id), "status": job.status, "error": job.publish_error}
+            if job.platform == "instagram" and isinstance(exc, requests.RequestException):
+                job.publish_error = f"Instagram network error ({type(exc).__name__})"
+            return commit_error(exc)
         job.status = PUBLICATION_STATUS_PUBLISHED
         job.external_post_id = str(external_post_id or "") or None
         job.published_at = datetime.now(timezone.utc)
@@ -1996,11 +2033,13 @@ def publish_due_publication_jobs(limit: int = 20) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         rows = session.scalars(
             select(PublicationJob)
-            .where(PublicationJob.status.in_((PUBLICATION_STATUS_APPROVED, PUBLICATION_STATUS_SCHEDULED)))
+            .where(PublicationJob.status.in_((PUBLICATION_STATUS_APPROVED, PUBLICATION_STATUS_SCHEDULED)),
+                   or_(PublicationJob.scheduled_at.is_(None), PublicationJob.scheduled_at <= now))
             .order_by(PublicationJob.created_at.asc())
             .limit(batch_size)
         ).all()
-        ids = [row.id for row in rows if row.scheduled_at is None or row.scheduled_at <= now]
+        ids = [row.id for row in rows]
+    instagram_retry.deliver_alerts(SessionLocal, limit=batch_size)
     results = publish_publication_jobs(ids)
     instagram_sponsor_notifications.deliver_pending_notifications(SessionLocal, limit=batch_size)
     return results

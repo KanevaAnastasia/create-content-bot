@@ -1,0 +1,9 @@
+cf-admin.206-223-241-70.sslip.io {
+    @reel path_regexp reel ^/publication-media/[0-9a-f-]+/ig[.][0-9]+[.][a-f0-9]+/video[.]mp4$
+    handle @reel {
+        reverse_proxy 127.0.0.1:18081
+    }
+    handle {
+        reverse_proxy 172.18.0.1:18000
+    }
+}

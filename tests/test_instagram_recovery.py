@@ -721,3 +721,56 @@ def test_explicit_original_recovery_skips_encoder_and_never_downgrades(upload, m
     assert job.payload_json["instagram_upload"]["source_sha256"] == digest
     assert job.payload_json["instagram_upload"]["delivery_source"] == "approved_original"
     prepare.assert_not_called()
+
+
+def test_signed_fallback_after_definite_rejection(upload, monkeypatch):
+    import hashlib
+    job, calls, _, status, persist = upload
+    source = Path(job.video_path)
+    job.payload_json = {"video_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+    monkeypatch.setenv("INSTAGRAM_RECOVERY_BASE_URL", "https://media.example.com")
+    monkeypatch.setenv("PUBLICATION_MEDIA_SIGNING_KEY", "test-key")
+    monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_URL_FALLBACK_RU", "")
+    monkeypatch.setattr("app.instagram_recovery._verify_download", Mock())
+    original = requests.post
+    status.update(status_code="IN_PROGRESS")
+
+    def post(url, **kwargs):
+        if "rupload.facebook.com" in url:
+            return response({"debug_info": {"retriable": False, "type": "ProcessingFailedError"}}, ok=False)
+        if "video_url" in kwargs["data"]:
+            assert kwargs["data"]["video_url"].startswith(f"https://media.example.com/publication-media/{job.id}/ig.")
+            status.update(status_code="FINISHED")
+        return original(url, **kwargs)
+
+    monkeypatch.setattr(requests, "post", post)
+    assert _publish_instagram(job, "discipline", persist) == "published-media"
+    assert job.payload_json["instagram_url_recovery"]["requested_by"] == "automatic"
+    assert job.payload_json["instagram_upload"]["source_sha256"] == job.payload_json["video_sha256"]
+    assert sum(url.endswith("/media_publish") for url, _ in calls) == 1
+
+
+def test_meta_uses_exact_preflight_cache_key(upload, monkeypatch):
+    from app import instagram_recovery as recovery
+    import hashlib
+    job, _, _, _, _ = upload
+    source = Path(job.video_path)
+    job.attempt_count = 1
+    job.payload_json = {"video_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+    monkeypatch.setattr(recovery, "recovery_base_url", lambda: "https://media.example.com")
+    monkeypatch.setattr(recovery, "_signing_key", lambda: b"test")
+    job.payload_json["instagram_url_recovery"] = recovery.instagram_recovery_request(job, "automatic")
+    clock = Mock(return_value=1800000000)
+    monkeypatch.setattr(recovery.time, "time", clock)
+    checked = []
+    def verify(url, *args):
+        checked.append(url)
+        clock.return_value += 430
+    monkeypatch.setattr(recovery, "_verify_download", verify)
+    url = recovery.signed_instagram_video(job, source)
+    assert checked == [url]
+    job.status = "publishing"
+    token = url.split("/")[-2]
+    assert recovery.instagram_recovery_file(job, token) == source
+    job.status = "published"
+    assert recovery.instagram_recovery_file(job, token) is None

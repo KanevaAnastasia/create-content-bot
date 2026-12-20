@@ -5576,6 +5576,12 @@ def publish_selected_publication_jobs(modeladmin, request, queryset):
     try:
         from .tasks import dispatch_publication_jobs
 
+        # A manual bulk retry, like the single-platform action, starts a new
+        # retry budget. Stale Celery messages never grant this approval.
+        now = timezone.now()
+        queryset.filter(pk__in=job_ids, platform="instagram", status__in=_PUBLICATION_ERROR_STATUSES).update(
+            status="approved", approved_at=now, updated_at=now, publish_error=None, scheduled_at=None,
+        )
         dispatch_publication_jobs(job_ids)
     except Exception as exc:
         modeladmin.message_user(request, f"Direct API worker was not queued: {exc}", level=messages.ERROR)
@@ -5790,6 +5796,13 @@ def _publication_monitor_context(request, *, bundle_key: str = "") -> dict[str, 
             can_publish_now = True
         display_status = "vk_processing" if vk_processing else status
         display_error = "" if vk_processing else str(job.publish_error or "")
+        retry_number = payload.get("instagram_retries") if job.platform == "instagram" else None
+        auto_retry = status == "scheduled" and retry_number
+        ambiguous = (job.platform == "instagram"
+                     and bool((payload.get("instagram_upload") or {}).get("publish_ambiguous")
+                              or (payload.get("instagram_upload") or {}).get("status_code") == "PUBLISHED"))
+        if auto_retry:
+            display_error = ""
         rows.append(
             {
                 "label": "Instagram RU · Trial Reel" if is_trial else label,
@@ -5797,6 +5810,7 @@ def _publication_monitor_context(request, *, bundle_key: str = "") -> dict[str, 
                 "language_upper": str(job.language or "").upper(),
                 "status_label": (
                     "VK обрабатывает видео" if vk_processing
+                    else f"Автоповтор {retry_number} из 5" if auto_retry
                     else _PUBLICATION_STATUS_LABELS.get(status, status)
                 ),
                 "status_class": (
@@ -5842,7 +5856,7 @@ def _publication_monitor_context(request, *, bundle_key: str = "") -> dict[str, 
                 "can_lower_quality": _can_lower_publication_quality(job),
                 "retry_url": (
                     reverse("admin:pipeline_admin_publicationjob_retry", args=[job.pk])
-                    if status in _PUBLICATION_ERROR_STATUSES and not vk_processing
+                    if status in _PUBLICATION_ERROR_STATUSES and not vk_processing and not ambiguous
                     else ""
                 ),
                 "instagram_recovery_url": (
@@ -5850,7 +5864,11 @@ def _publication_monitor_context(request, *, bundle_key: str = "") -> dict[str, 
                     if instagram_recovery_available(job) else ""
                 ),
                 "retry_explanation": (
-                    "Можно безопасно повторить только эту площадку: остальные публикации запуска не затрагиваются."
+                    "Meta могла уже опубликовать ролик. Проверьте профиль перед повтором."
+                    if ambiguous
+                    else "Временный сбой. Следующая попытка начнётся автоматически."
+                    if auto_retry
+                    else "Можно повторить только эту площадку. Остальные публикации запуска не затрагиваются."
                     if status in _PUBLICATION_ERROR_STATUSES and not vk_processing
                     else "Повтор заблокирован, потому что публикация уже создана — это защищает от дублей."
                     if status == "published"

@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from .instagram_delivery import delivery_path
 from .publication_config import shared_env
 from .publication_media import _signing_key, delivery_1080_path
 
@@ -24,8 +25,8 @@ TMPFILES_LIMIT = 100_000_000
 def _delivery_path(job) -> Path:
     path = Path(job.video_path)
     if (job.payload_json or {}).get("lower_quality_1080") is True:
-        return delivery_1080_path(path, reduced=True)
-    return path
+        path = delivery_1080_path(path, reduced=True)
+    return delivery_path(job, path) if path.is_file() and (job.payload_json or {}).get("instagram_copy") else path
 
 
 def instagram_recovery_provider(job) -> str:
@@ -257,7 +258,7 @@ def temporary_instagram_video(video_path: Path, saved_source: dict | None, check
 def _verify_download(url: str, size: int, digest: str, invalidate) -> None:
     downloaded = hashlib.sha256()
     received = 0
-    deadline = time.monotonic() + max(300, size / 500_000)
+    deadline = time.monotonic() + min(2700, max(300, size / 150_000))
     try:
         with requests.get(url, stream=True, timeout=(20, 60), allow_redirects=False) as response:
             if response.status_code != 200:
@@ -315,6 +316,10 @@ def signed_instagram_video(job, video_path: Path) -> str:
     digest = _file_digest(video_path)
     if video_path == Path(job.video_path) and digest != job.payload_json.get("video_sha256"):
         raise ValueError("Оригинал отличается от утверждённого файла. Загрузка остановлена.")
+    copy = job.payload_json.get("instagram_copy")
+    if copy and video_path != Path(job.video_path) and video_path != delivery_1080_path(Path(job.video_path), reduced=True):
+        if digest != copy["sha256"]:
+            raise ValueError("Копия Instagram изменилась.")
     expires = int(time.time()) + 3600
     token = _recovery_token(job, video_path, expires)
     url = f"{base}/publication-media/{job.id}/{token}/video.mp4"
@@ -322,4 +327,8 @@ def signed_instagram_video(job, video_path: Path) -> str:
     _verify_download(url, video_path.stat().st_size, digest, lambda: None)
     if expires <= time.time() + 600:
         raise ValueError("Instagram media link is expiring. Retry recovery in the admin.")
+    # Meta must use the exact URL whose bytes were verified. The private
+    # edge cache is keyed by this signature and rechecks every request.
+    if not hmac.compare_digest(token, _recovery_token(job, video_path, expires)):
+        raise ValueError("Видео изменилось во время проверки.")
     return url

@@ -279,6 +279,20 @@ def test_publication_monitor_shows_schedule_and_publish_now_action(monkeypatch) 
     assert monitor["rows"][0]["scheduled_at"] == scheduled_at
 
 
+    job.platform = "instagram"
+    job.payload_json = {"instagram_retries": 3}
+    job.publish_error = "Temporary media verification timed out"
+    def row():
+        return admin_module._publication_monitor_context(RequestFactory().get("/"), bundle_key=root)["rows"][0]
+    assert row()["status_label"] == "Автоповтор 3 из 5"
+    assert row()["scheduled_at"] == scheduled_at
+    assert row()["retry_url"] == ""
+    job.status = "needs_manual_action"
+    job.payload_json = {"instagram_upload": {"publish_ambiguous": True}}
+    assert row()["retry_url"] == ""
+    assert "Проверьте профиль" in row()["retry_explanation"]
+
+
 def test_publish_bundle_now_marks_scheduled_jobs_due_and_dispatches_them(monkeypatch) -> None:
     from pipeline_admin import tasks
 
