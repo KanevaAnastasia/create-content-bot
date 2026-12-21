@@ -524,6 +524,85 @@ def test_network_uncertainty_never_activates_url_fallback(upload, monkeypatch, e
     assert job.payload_json['instagram_upload']['creation_id'] == 'container'
 
 
+@pytest.mark.parametrize("result", ["signed", "zernio", "direct", "ready", "published", "ambiguous", "changed", "slow"])
+def test_direct_transfer_timeout_reconciles_before_replacing(upload, monkeypatch, result):
+    import hashlib
+    from types import SimpleNamespace
+
+    job, calls, _, status, persist = upload
+    job.payload_json["video_sha256"] = hashlib.sha256(Path(job.video_path).read_bytes()).hexdigest()
+    monkeypatch.setenv("PUBLISH_DISCIPLINE_INSTAGRAM_URL_FALLBACK_RU", "zernio" if result == "zernio" else "")
+    monkeypatch.setenv("INSTAGRAM_RECOVERY_BASE_URL", "" if result == "direct" else "https://media.example.com")
+    monkeypatch.setenv("PUBLICATION_MEDIA_SIGNING_KEY", "test")
+    signed = Mock(return_value="https://media.example.com/video.mp4")
+    monkeypatch.setattr("app.instagram_recovery.signed_instagram_video", signed)
+    hosted = Mock(return_value="https://media.zernio.com/video.mp4")
+    monkeypatch.setattr("app.social_publishers._instagram_hosted_video", hosted)
+    original = requests.post
+    status.update(status_code="IN_PROGRESS")
+
+    def disconnect(url, **kwargs):
+        if "rupload.facebook.com" in url:
+            raise requests.ConnectionError("interrupted")
+        return original(url, **kwargs)
+
+    if result != "slow":
+        monkeypatch.setattr(requests, "post", disconnect)
+        with pytest.raises(requests.ConnectionError):
+            _publish_instagram(job, "discipline", persist)
+        monkeypatch.setattr(requests, "post", original)
+    with monkeypatch.context() as clock:
+        clock.setattr("app.social_publishers.time", SimpleNamespace(
+            monotonic=Mock(side_effect=[0, 1, 601]), sleep=Mock()))
+        with pytest.raises(PublicationDeliveryError, match="processing timed out"):
+            _publish_instagram(job, "discipline", persist)
+    state = job.payload_json["instagram_upload"]
+    assert state["stage"] == ("processing" if result == "slow" else "upload_timed_out")
+    assert sum(url.endswith("/account/media") for url, _ in calls) == 1
+    signed.assert_not_called()
+    hosted.assert_not_called()
+    calls.clear()
+    if result in {"ready", "slow"}:
+        status.update(status_code="FINISHED")
+    if result == "published":
+        status.update(status_code="PUBLISHED")
+    if result == "ambiguous":
+        state["publish_ambiguous"] = True
+    if result == "changed":
+        job.description += "!"
+    if result in {"published", "ambiguous", "changed"}:
+        with pytest.raises(PublicationNeedsReview):
+            _publish_instagram(job, "discipline", persist)
+        assert not calls
+        signed.assert_not_called()
+        hosted.assert_not_called()
+        return
+
+    sources = {"signed": signed.return_value, "zernio": hosted.return_value, "direct": None}
+
+    def replace(url, **kwargs):
+        if url.endswith("/account/media"):
+            data = kwargs["data"]
+            assert data["caption"] == job.description
+            assert data.get("video_url") == sources[result]
+            status.update(status_code="FINISHED")
+            return response({"id": "new", "uri": "https://rupload.facebook.com/upload"})
+        if "rupload.facebook.com" in url:
+            assert result == "direct" and kwargs["data"].read() == b"video"
+            return response({"success": True})
+        return original(url, **kwargs)
+
+    monkeypatch.setattr(requests, "post", replace)
+    assert _publish_instagram(job, "discipline", persist) == "published-media"
+    expected = "new" if result in sources else "container"
+    assert signed.call_count == int(result == "signed")
+    assert hosted.call_count == int(result == "zernio")
+    assert [kw["data"]["creation_id"] for url, kw in calls if url.endswith("/media_publish")] == [expected]
+    if expected == "new":
+        prior = job.payload_json["instagram_upload"]["previous_containers"][0]
+        assert prior["creation_id"] == "container" and prior["stage"] == "upload_timed_out"
+
+
 def test_storage_failure_resumes_url_path_without_repeating_rejected_upload(upload, monkeypatch):
     job, calls, _, status, persist = upload
     monkeypatch.setenv('PUBLISH_DISCIPLINE_INSTAGRAM_URL_FALLBACK_RU', 'zernio')

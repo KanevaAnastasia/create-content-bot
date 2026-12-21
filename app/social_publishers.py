@@ -759,19 +759,26 @@ def _publish_instagram(
         # a duplicate Reel for an upload Meta may still process.
         if not matches_container and not upload_rejected:
             raise PublicationNeedsReview("Instagram video or caption changed after upload; reconcile the saved container first.")
-        if status in {"ERROR", "EXPIRED"} or upload_rejected:
-            # An explicit non-retriable upload rejection can leave Meta reporting
-            # IN_PROGRESS forever. No publish was sent for this upload. Preserve
-            # diagnostics, and never replace after an ambiguous publish reply.
+        # A broken direct upload can leave an empty container IN_PROGRESS.
+        # Only abandon it after a full poll window and a fresh status check.
+        # An acknowledged transfer (processing) may still finish normally.
+        interrupted = (
+            status == "IN_PROGRESS" and state.get("stage") == "upload_timed_out"
+            and state.get("publish_ambiguous") is False and not state.get("upload_transport")
+            and saved_fingerprint == fingerprint
+        )
+        if status in {"ERROR", "EXPIRED"} or upload_rejected or interrupted:
             previous = list(state.get("previous_containers") or [])
             prior = {"creation_id": state["creation_id"], "status_code": status,
                      "status_detail": state.get("status_detail", "")}
+            if interrupted:
+                prior["stage"] = state["stage"]
             if state.get("upload_error"):
                 prior.update({key: state[key] for key in
                               ("upload_error", "upload_http_status", "upload_request_id") if key in state})
             previous.append(prior)
             use_url = state.get("upload_transport") == "url_pull" or (
-                url_fallback_enabled and state.get("stage") == "upload_rejected"
+                url_fallback_enabled and (state.get("stage") == "upload_rejected" or interrupted)
             ) or admin_recovery
             state = {"account_id": account_id, "previous_containers": previous[-5:]}
             if use_url:
@@ -900,6 +907,9 @@ def _publish_instagram(
             raise PublicationDeliveryError(f"Instagram container failed: {state.get('status_detail') or status}.")
         time.sleep(15 if signed_pull else 5)
     else:
+        if (state.get("stage") == "upload_started" and state.get("status_code") == "IN_PROGRESS"
+                and state.get("publish_ambiguous") is False and not state.get("upload_transport")):
+            save(stage="upload_timed_out")
         raise PublicationDeliveryError("Instagram reel processing timed out.")
     for attempt in range(3):
         # Persist BEFORE sending: a lost response must never cause a new Reel.
