@@ -22,5 +22,6 @@
 
 ## Film and animation direction
 
+- Always use the active project's approved voice for each character. Before recording, dubbing or manually replacing a line, check the character's current voice ID for the mode and language, including project overrides. If the assignment is missing, check approved past episodes. Never substitute another voice without the user's explicit approval. Compare the finished audio with the project's voice reference in each language.
 - For film, cartoon and video planning, prompts, edits and review, use `docs/shot_design/filmmaking_rules.md` together with the active project's approved brief. Use the matching Syntx example in `docs/shot_design/filmmaking.html`. Keep only the relevant directions in each generation request.
 - For revisions to the Syntx guide, apply `docs/shot_design/filmmaking_reviewer.md`. Walk through both examples, fix reported issues and repeat the walkthrough. When a separate reviewer is requested, reuse the Codex chat identified there.
