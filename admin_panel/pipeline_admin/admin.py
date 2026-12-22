@@ -111,7 +111,11 @@ from app.speech_alignment import (
 )
 from app.scene_media_candidates import approved_scene_video_cut, resolve_latest_approved_scene_video_for_final_build
 from app.series_store import advance_series_after_successful_render
-from app.session_store import DIALOGUE_SNAPSHOT_ARTIFACT_TYPE, restore_production_plan_from_db
+from app.session_store import (
+    DIALOGUE_SNAPSHOT_ARTIFACT_TYPE,
+    GUEST_RUN_SNAPSHOT_ARTIFACT_TYPE,
+    restore_production_plan_from_db,
+)
 
 from .forms import (
     PENDING_OVERLAY_TITLE_STYLE_KEY,
@@ -4588,6 +4592,10 @@ class RunVisibilityFilter(admin.SimpleListFilter):
         return queryset.exclude(condition)
 
 
+GUEST_PROJECT = Q(slug__startswith="guest-") | Q(owner__role="guest")
+GUEST_RUN_TITLES = ("Гостевой мультфильм", "Гостевое видео", "Гостевое изображение")
+
+
 class GuestRunFilter(RunVisibilityFilter):
     title = "Гостевые"
     parameter_name = "guest"
@@ -4595,7 +4603,39 @@ class GuestRunFilter(RunVisibilityFilter):
     only_label = "Только гостевые"
 
     def condition(self):
-        return Q(project__slug__startswith="guest-") | Q(project__owner__role="guest")
+        # A regular project can retain a guest snapshot after a transfer.
+        # Use these fallback signals only for runs without a project.
+        guest_snapshot = GenerationArtifact.objects.filter(
+            run_id=OuterRef("pk"), artifact_type=GUEST_RUN_SNAPSHOT_ARTIFACT_TYPE
+        )
+        legacy_guest = Q(project__isnull=True) & (
+            Q(status="guest_in_progress")
+            | Q(human_title__in=GUEST_RUN_TITLES)
+            | Q(script__in=GUEST_RUN_TITLES)
+            | Q(Exists(guest_snapshot))
+        )
+        return Q(project__in=Project.objects.filter(GUEST_PROJECT)) | legacy_guest
+
+
+class RunProjectFilter(admin.SimpleListFilter):
+    title = "Проект"
+    parameter_name = "project"
+
+    def lookups(self, request, model_admin):
+        projects = Project.objects.order_by("title", "slug")
+        selected = Q(slug=self.value())
+        if request.GET.get("guest") == "only":
+            projects = projects.filter(GUEST_PROJECT | selected)
+        elif request.GET.get("guest") != "all":
+            projects = projects.filter(~GUEST_PROJECT | selected)
+        return [*projects.values_list("slug", "title"), ("__none__", "Без проекта")]
+
+    def queryset(self, request, queryset):
+        if self.value() == "__none__":
+            return queryset.filter(project__isnull=True)
+        if self.value():
+            return queryset.filter(project__slug=self.value())
+        return queryset
 
 
 class PublishedRunFilter(RunVisibilityFilter):
@@ -4636,7 +4676,9 @@ class GenerationRunAdmin(admin.ModelAdmin):
     )
     list_editable = ("is_active", "is_draft", "series", "series_video_index", "series_total_videos")
     search_fields = ("human_title", "script", "id", "series__title_ru", "series__title_en")
-    list_filter = (GuestRunFilter, PublishedRunFilter, "status", "workflow_type", "language", "series", "is_draft")
+    list_filter = (
+        GuestRunFilter, PublishedRunFilter, RunProjectFilter, "status", "workflow_type", "language", "series", "is_draft",
+    )
     list_per_page = 50
     list_max_show_all = 200
     show_full_result_count = False
@@ -6741,7 +6783,7 @@ class PublicationJobAdmin(admin.ModelAdmin):
 class VideoOverviewAdmin(admin.ModelAdmin):
     list_display = ("display_title", "status", "language", "series", "created_at", "scene_count", "artifact_count")
     search_fields = ("human_title", "script", "id", "series__title_ru", "series__title_en")
-    list_filter = (GuestRunFilter, PublishedRunFilter, "status", "language", "series")
+    list_filter = (GuestRunFilter, PublishedRunFilter, RunProjectFilter, "status", "language", "series")
     actions = (build_final_title_and_videos,)
     readonly_fields = ("id", "created_at", "script", "media_approval_overview", "video_map")
     fields = ("id", "human_title", "status", "language", "created_at", "media_approval_overview", "script", "video_map")

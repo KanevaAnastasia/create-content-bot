@@ -36,21 +36,30 @@ def test_admin_run_visibility_filters(monkeypatch):
     from django.contrib import admin
     from django.db import connection, transaction
     from django.test import RequestFactory
-    from pipeline_admin.admin import GuestRunFilter, PublishedRunFilter
+    from pipeline_admin.admin import GuestRunFilter, PublishedRunFilter, RunProjectFilter
     from pipeline_admin.models import GenerationRun, VideoOverview
 
     assert connection.vendor == "sqlite"
     regular, guest, published, both = [uuid.uuid4() for _ in range(4)]
+    cartoon, video, snapshot, transferred = [uuid.uuid4() for _ in range(4)]
     with transaction.atomic(), connection.cursor() as cursor:
-        cursor.execute("CREATE TEMP TABLE generation_runs (id text, project_id text)")
-        cursor.execute("CREATE TEMP TABLE projects (id text, slug text, owner_user_id text)")
+        cursor.execute("CREATE TEMP TABLE generation_runs (id text, project_id text, status text, human_title text, script text)")
+        cursor.execute("CREATE TEMP TABLE generation_artifacts (run_id text, artifact_type text)")
+        cursor.execute("CREATE TEMP TABLE projects (id text, slug text, owner_user_id text, title text)")
         cursor.execute("CREATE TEMP TABLE bot_users (id text, role text)")
         cursor.execute("CREATE TEMP TABLE publication_jobs (status text, payload_json text)")
         cursor.execute("INSERT INTO bot_users VALUES ('1', 'guest')")
-        cursor.execute("INSERT INTO projects VALUES ('1', 'guest-a', NULL), ('2', 'renamed', '1')")
-        cursor.executemany("INSERT INTO generation_runs VALUES (%s, %s)", [
-            (regular.hex, None), (guest.hex, "1"), (published.hex, None), (both.hex, "2"),
+        cursor.execute("""INSERT INTO projects VALUES
+            ('1', 'guest-a', NULL, 'Guest'), ('2', 'renamed', '1', 'Other'), ('3', 'discipline', NULL, 'Дисциплина')""")
+        cursor.executemany("INSERT INTO generation_runs VALUES (%s, %s, 'media_in_progress', %s, %s)", [
+            (regular.hex, None, None, "Сцена"), (guest.hex, "1", None, ""),
+            (published.hex, "3", None, ""), (both.hex, "2", None, ""),
+            (cartoon.hex, None, "Гостевой мультфильм", ""),
+            (video.hex, None, "Новое название", "Гостевое видео"),
+            (snapshot.hex, None, "Мультфильм", ""), (transferred.hex, "3", "Персонаж", ""),
         ])
+        cursor.executemany("INSERT INTO generation_artifacts VALUES (%s, 'guest_run_session_snapshot')",
+                           [(snapshot.hex,), (transferred.hex,)])
         cursor.executemany("INSERT INTO publication_jobs VALUES (%s, %s)", [
             ("failed", json.dumps({"run_id": str(regular)})),
             ("scheduled", json.dumps({"run_id": str(regular)})),
@@ -62,7 +71,9 @@ def test_admin_run_visibility_filters(monkeypatch):
 
         for model in (GenerationRun, VideoOverview):
             model_admin = admin.site._registry[model]
-            assert model_admin.list_filter[:2] == (GuestRunFilter, PublishedRunFilter)
+            assert model_admin.list_filter[:3] == (GuestRunFilter, PublishedRunFilter, RunProjectFilter)
+            projects = RunProjectFilter(RequestFactory().get("/"), {}, model, model_admin)
+            assert projects.lookup_choices == [("discipline", "Дисциплина"), ("__none__", "Без проекта")]
             changelist = SimpleNamespace(add_facets=False, get_query_string=lambda *args, **kwargs: "?")
             for spec, label in ((GuestRunFilter, "Не гостевые"), (PublishedRunFilter, "Неопубликованные")):
                 options = spec(RequestFactory().get("/"), {}, model, model_admin).choices(changelist)
@@ -72,15 +83,21 @@ def test_admin_run_visibility_filters(monkeypatch):
                 request = RequestFactory().get("/", filters)
                 params = dict(request.GET.lists())
                 rows = model.objects.order_by()
-                for spec in model_admin.list_filter[:2]:
+                for spec in model_admin.list_filter[:3]:
                     rows = spec(request, params, model, model_admin).queryset(request, rows)
                 return list(rows.values_list("pk", flat=True))
 
-            assert visible() == [regular]
-            assert visible(guest="only") == [guest]
+            assert set(visible()) == {regular, transferred}
+            assert visible(project="__none__") == [regular]
+            assert visible(project="discipline") == [transferred]
+            assert visible(project="discipline", published="only") == [published]
+            assert set(visible(guest="only", project="__none__")) == {cartoon, video, snapshot}
+            assert set(visible(guest="only")) == {guest, cartoon, video, snapshot}
             assert visible(published="only") == [published]
             assert visible(guest="only", published="only") == [both]
-            assert set(visible(guest="all", published="all")) == {regular, guest, published, both}
+            assert set(visible(guest="all", published="all")) == {
+                regular, guest, published, both, cartoon, video, snapshot, transferred,
+            }
         transaction.set_rollback(True)
 
 
