@@ -235,10 +235,27 @@ def test_december_24_quota_stays_closed_until_new_year_in_moscow():
     status = quiet_mode.automatic_quiet_mode_status(now=new_year, session_factory=factory)
     assert status["quiet_mode_enabled"] is False
     assert status["generation_count"] == 0
-    assert status["generation_target"] == 5
-    quiet_mode.record_automatic_quiet_mode_generation(now=new_year, session_factory=factory)
+    assert status["generation_target"] == 1
+    result = quiet_mode.record_automatic_quiet_mode_generation(now=new_year, session_factory=factory)
+    assert result == {"counted": True, "count": 1, "target": 1, "closed": True}
+    assert not quiet_mode.record_automatic_quiet_mode_generation(now=new_year, session_factory=factory)["counted"]
     next_day = datetime(2027, 1, 1, 21, tzinfo=timezone.utc)
-    assert quiet_mode.automatic_quiet_mode_status(now=next_day, session_factory=factory)["generation_count"] == 0
+    status = quiet_mode.automatic_quiet_mode_status(now=next_day, session_factory=factory)
+    assert status["generation_count"] == 0
+    assert status["generation_target"] == 1
+    assert status["quiet_mode_enabled"] is False
+
+
+def test_guest_limit_is_one_after_missed_new_year_reset_and_on_later_resets():
+    factory = _factory()
+    before = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+    quiet_mode.enable_automatic_quiet_mode_from_next_midnight(now=before, session_factory=factory)
+    later = datetime(2027, 1, 4, 9, tzinfo=timezone.utc)
+    result = quiet_mode.record_automatic_quiet_mode_generation(now=later, session_factory=factory)
+    assert result == {"counted": True, "count": 1, "target": 1, "closed": True}
+    midnight = datetime(2027, 1, 31, 21, tzinfo=timezone.utc)
+    result = quiet_mode.reset_automatic_quiet_mode_cycle(now=midnight, session_factory=factory)
+    assert result == {"changed": True, "cycle_date": "2027-02-01", "generation_target": 1}
 
 
 def test_missed_midnight_keeps_remaining_december_24_quota():

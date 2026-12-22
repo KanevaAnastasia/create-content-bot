@@ -31,6 +31,7 @@ FIXED_GUEST_LIMIT_FROM = date(2026, 12, 23)
 GUEST_DAILY_GENERATION_LIMIT = 5
 LAST_GUEST_CYCLE_2026 = date(2026, 12, 24)
 DAILY_GUEST_CYCLES_RESUME = date(2027, 1, 1)
+GUEST_DAILY_GENERATION_LIMIT_FROM_2027 = 1
 MAX_GENERATION_TARGET = 2_147_483_647
 
 logger = logging.getLogger("bot.quiet_mode")
@@ -72,7 +73,9 @@ def _owner_row(db, *, lock: bool = False) -> BotUser | None:
 
 
 def _reset_cycle_row(row: BotUser, *, cycle_date: date, target: int | None = None) -> int:
-    if cycle_date >= FIXED_GUEST_LIMIT_FROM:
+    if cycle_date >= DAILY_GUEST_CYCLES_RESUME:
+        minimum = maximum = GUEST_DAILY_GENERATION_LIMIT_FROM_2027
+    elif cycle_date >= FIXED_GUEST_LIMIT_FROM:
         minimum = maximum = GUEST_DAILY_GENERATION_LIMIT
     elif cycle_date >= QUIET_MODE_LIMIT_CHANGE_DATE:
         minimum = QUIET_MODE_GENERATION_MIN_FROM_NOVEMBER_15
