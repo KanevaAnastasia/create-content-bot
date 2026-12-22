@@ -27,6 +27,8 @@ QUIET_MODE_GENERATION_MAX = 14
 QUIET_MODE_GENERATION_MIN_FROM_NOVEMBER_15 = 14
 QUIET_MODE_GENERATION_MAX_FROM_NOVEMBER_15 = 18
 QUIET_MODE_LIMIT_CHANGE_DATE = date(2026, 11, 15)
+FIXED_GUEST_LIMIT_FROM = date(2026, 12, 23)
+GUEST_DAILY_GENERATION_LIMIT = 5
 MAX_GENERATION_TARGET = 2_147_483_647
 
 logger = logging.getLogger("bot.quiet_mode")
@@ -61,17 +63,14 @@ def _owner_row(db, *, lock: bool = False) -> BotUser | None:
 
 
 def _reset_cycle_row(row: BotUser, *, cycle_date: date, target: int | None = None) -> int:
-    minimum = (
-        QUIET_MODE_GENERATION_MIN_FROM_NOVEMBER_15
-        if cycle_date >= QUIET_MODE_LIMIT_CHANGE_DATE
-        else QUIET_MODE_GENERATION_MIN
-    )
-    maximum = (
-        QUIET_MODE_GENERATION_MAX_FROM_NOVEMBER_15
-        if cycle_date >= QUIET_MODE_LIMIT_CHANGE_DATE
-        else QUIET_MODE_GENERATION_MAX
-    )
-    generation_target = int(target or random.randint(minimum, maximum))
+    if cycle_date >= FIXED_GUEST_LIMIT_FROM:
+        minimum = maximum = GUEST_DAILY_GENERATION_LIMIT
+    elif cycle_date >= QUIET_MODE_LIMIT_CHANGE_DATE:
+        minimum = QUIET_MODE_GENERATION_MIN_FROM_NOVEMBER_15
+        maximum = QUIET_MODE_GENERATION_MAX_FROM_NOVEMBER_15
+    else:
+        minimum, maximum = QUIET_MODE_GENERATION_MIN, QUIET_MODE_GENERATION_MAX
+    generation_target = int(target or (minimum if minimum == maximum else random.randint(minimum, maximum)))
     if not minimum <= generation_target <= maximum:
         raise ValueError(
             f"Quiet-mode generation target must be between "
@@ -110,7 +109,7 @@ def reset_automatic_quiet_mode_cycle(
     target: int | None = None,
     session_factory=None,
 ) -> dict[str, object]:
-    """Open quiet mode and start a fresh random daily generation cycle."""
+    """Open guest access and start a fresh daily generation cycle."""
     factory = session_factory or SessionLocal
     cycle_date = _moscow_date(now)
     with factory() as db:

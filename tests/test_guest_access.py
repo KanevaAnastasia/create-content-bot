@@ -1458,6 +1458,55 @@ def test_real_guest_video_runs_in_deduplicated_background_task(monkeypatch):
     ]
 
 
+def test_queued_guest_rechecks_last_slot_before_video_submission(monkeypatch):
+    submitted = []
+    monkeypatch.setattr(guest_handlers, "save_loaded_session_if_possible", lambda _id: None)
+    monkeypatch.setattr(guest_handlers, "_GUEST_VIDEO_LOCK", asyncio.Lock())
+    monkeypatch.setattr(guest_handlers, "_GUEST_SYNTAX_TASKS", {})
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        exhausted = False
+
+        async def reject(_update, _session):
+            return exhausted
+
+        async def fake_provider_call(func, *args, **kwargs):
+            if func is guest_handlers.video_bytes_from_fallback_result:
+                return b"video"
+            assert func is guest_handlers.try_generate_via_syntax
+            submitted.append(kwargs["start_image"])
+            started.set()
+            await release.wait()
+            return SimpleNamespace(success=True)
+
+        def record_success():
+            nonlocal exhausted
+            exhausted = True
+
+        async def deliver(_update, session, **kwargs):
+            session["state"] = guest_handlers.STATE_VIDEO_APPROVAL
+
+        monkeypatch.setattr(guest_handlers, "_reject_generation_in_quiet_mode", reject)
+        monkeypatch.setattr(guest_handlers.asyncio, "to_thread", fake_provider_call)
+        monkeypatch.setattr(guest_handlers, "read_media_uri_bytes", lambda uri: uri.encode())
+        monkeypatch.setattr(guest_handlers, "_persist_video_candidate", lambda *args, **kwargs: None)
+        monkeypatch.setattr(guest_handlers, "_record_automatic_quiet_mode_generation_safely", record_success)
+        monkeypatch.setattr(guest_handlers, "_deliver_current_video", deliver)
+        for chat_id in (101, 102):
+            update = SimpleNamespace(message=_Message(), effective_chat=SimpleNamespace(id=chat_id))
+            session = {"guest_data": {"current_image_uri": str(chat_id)}}
+            await guest_handlers._generate_video(update, session, target="video")
+            await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(*guest_handlers._GUEST_SYNTAX_TASKS.values())
+
+    asyncio.run(scenario())
+    assert submitted == [b"101"]
+
+
 def test_cancelled_guest_syntax_task_becomes_retryable(monkeypatch):
     session = {
         "state": guest_handlers.STATE_VIDEO_DESCRIPTION,

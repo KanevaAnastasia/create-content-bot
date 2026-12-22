@@ -190,3 +190,21 @@ def test_adjust_daily_limit_at_midnight_is_preserved_by_automatic_check(monkeypa
     quiet_mode.adjust_automatic_quiet_mode_target(owner, 3, now=after, session_factory=factory)
     assert not quiet_mode.ensure_automatic_quiet_mode_cycle(now=after, session_factory=factory)
     assert _owner(factory).quiet_mode_auto_generation_target == 17
+
+
+def test_five_guest_generations_per_moscow_day():
+    factory = _factory()
+    before = datetime(2026, 12, 22, 20, 59, tzinfo=timezone.utc)
+    midnight = datetime(2026, 12, 22, 21, tzinfo=timezone.utc)
+    tomorrow = datetime(2026, 12, 23, 21, tzinfo=timezone.utc)
+    quiet_mode.enable_automatic_quiet_mode_from_next_midnight(now=before, session_factory=factory)
+    quiet_mode.reset_automatic_quiet_mode_cycle(now=before, target=15, session_factory=factory)
+    for count in range(1, 6):
+        result = quiet_mode.record_automatic_quiet_mode_generation(now=midnight, session_factory=factory)
+        assert result == {"counted": True, "count": count, "target": 5, "closed": count == 5}
+    assert not quiet_mode.record_automatic_quiet_mode_generation(now=midnight, session_factory=factory)["counted"]
+    assert _owner(factory).quiet_mode_auto_generation_count == 5
+    status = quiet_mode.automatic_quiet_mode_status(now=tomorrow, session_factory=factory)
+    assert status["generation_target"] == 5
+    assert status["generation_count"] == 0
+    assert status["quiet_mode_enabled"] is False

@@ -62,6 +62,7 @@ from .vertex_images import generate_image_vertex
 logger = logging.getLogger("bot.guest")
 _QUIET_FAILURE_TASKS: set[asyncio.Task[Any]] = set()
 _GUEST_SYNTAX_TASKS: dict[str, asyncio.Task[Any]] = {}
+_GUEST_VIDEO_LOCK = asyncio.Lock()
 GUEST_VIDEO_SEND_TIMEOUT_SEC = 600.0
 GUEST_SYNTAX_TIMEOUT_SEC_DEFAULT = 2 * 60 * 60
 
@@ -1299,11 +1300,15 @@ async def _reply(update: Update, text: str, *, markup: object | None = None) -> 
     await update.message.reply_text(text, **kwargs)
 
 
+def _is_admin_workspace(session: dict[str, Any]) -> bool:
+    return str(session.get("user_role") or "guest").strip().lower() == "admin"
+
+
 async def _reject_generation_in_quiet_mode(update: Update, session: dict[str, Any]) -> bool:
     # The owner/admin workspace is never subject to the guest quiet-mode gate.
     # It shares this handler for the Discipline project, but must retain the
     # same access as the regular admin workflow while guests are paused.
-    if str(session.get("user_role") or "guest").strip().lower() == "admin":
+    if _is_admin_workspace(session):
         return False
     try:
         enabled = is_quiet_mode_enabled()
@@ -1955,7 +1960,8 @@ async def _generate_image(update: Update, session: dict[str, Any], *, target: st
         await _reply(update, "Не удалось сгенерировать изображение. Текущий шаг сохранён; можно повторить запрос.", markup=guest_keyboard_for_session(session))
         return
     _persist_image_candidate(session, image, kind=kind, generated_by_ai=True)
-    _record_automatic_quiet_mode_generation_safely()
+    if not _is_admin_workspace(session):
+        _record_automatic_quiet_mode_generation_safely()
     data["last_image_target"] = target
     data["effective_image_prompt"] = prompt
     session["state"] = approval_state
@@ -2058,7 +2064,8 @@ async def _generate_video_now(
         )
         return
     _persist_video_candidate(session, video_bytes, prompt=prompt, user_prompt=base)
-    _record_automatic_quiet_mode_generation_safely()
+    if not _is_admin_workspace(session):
+        _record_automatic_quiet_mode_generation_safely()
     data["last_video_target"] = target
     data["video_delivery_target"] = target
     data["effective_video_prompt"] = prompt
@@ -2106,13 +2113,14 @@ async def _generate_video(update: Update, session: dict[str, Any], *, target: st
 
     async def run() -> None:
         try:
-            await _generate_video_now(
-                update,
-                session,
-                target=target,
-                quiet_checked=True,
-                announce=False,
-            )
+            if _is_admin_workspace(session):
+                await _generate_video_now(update, session, target=target, announce=False)
+            else:
+                # Check the shared quota again after the previous guest's
+                # success has been counted, before submitting another video.
+                async with _GUEST_VIDEO_LOCK:
+                    if _guest_video_job_is_current(session, job_context):
+                        await _generate_video_now(update, session, target=target, announce=False)
         except asyncio.CancelledError:
             raise
         except Exception:
