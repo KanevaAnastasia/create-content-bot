@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.contentfabric.protect-finals</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/content_fabric/.venv/bin/python</string>
+        <string>-I</string>
+        <string>-B</string>
+        <string>/opt/content_fabric/scripts/guard_unpublished_finals.py</string>
+        <string>--apply</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/opt/content_fabric</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>/opt/content_fabric/logs/protect-finals.log</string>
+    <key>StandardErrorPath</key>
+    <string>/opt/content_fabric/logs/protect-finals.errors.log</string>
+</dict>
+</plist>

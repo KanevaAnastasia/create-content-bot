@@ -12,6 +12,12 @@
 - After every code change, review the complete task diff for correctness, regressions, security, and accidental unrelated edits; fix every issue found and run the relevant tests.
 - When the reviewed change is complete, commit only the task-related files and push the current branch to `origin` immediately, without waiting for a separate request, unless the user explicitly says not to commit or push.
 
+## Disk cleanup
+
+- Before cleaning Content Fabric media, run `.venv/bin/python -I -B scripts/guard_unpublished_finals.py --apply`. Stop cleanup on errors. Recheck the database and paths immediately before deleting anything.
+- Exclude every original final video of an unpublished run or language, its parent folders and `artifacts/protected_finals/`. Include old builds, drafts, runs without a project and files in publication folders. Preserve the only remaining delivery copy when a master is missing. A Telegram receipt, age, approval or scheduled post does not prove publication.
+- Never remove a run or its records as part of disk cleanup if that would detach a protected final. Check the original files and admin choices again after cleanup.
+
 ## Audience-facing writing, every project and language
 
 - Apply `app/writing_style.py` to new scripts, voiceovers, captions, posts and replies. Review meaning and speakability, not only forbidden punctuation or stock phrases.
