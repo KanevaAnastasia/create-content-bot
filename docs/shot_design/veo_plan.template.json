@@ -1,0 +1,28 @@
+{
+  "episode": "",
+  "format": "recipe",
+  "veo_allowed": false,
+  "max_requests": null,
+  "max_price": 0,
+  "rough_cut": {"ru": "", "en": ""},
+  "review": "",
+  "shots": {
+    "s01": {
+      "source": "archive",
+      "languages": ["ru", "en"],
+      "reason": ""
+    },
+    "s02": {
+      "source": "local",
+      "languages": ["ru", "en"],
+      "reason": ""
+    },
+    "s03": {
+      "source": "veo",
+      "languages": ["ru", "en"],
+      "reason": "",
+      "frame_check": ""
+    }
+  },
+  "attempts": []
+}
