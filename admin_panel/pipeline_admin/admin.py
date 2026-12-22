@@ -22,8 +22,9 @@ from django import forms as django_forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection, transaction
-from django.db.models import Count, IntegerField, OuterRef, Subquery, Value
-from django.db.models.functions import Coalesce
+from django.db.models import Count, Exists, IntegerField, OuterRef, Q, Subquery, TextField, Value
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast, Coalesce, Replace
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
 from django.template.response import TemplateResponse
@@ -4568,6 +4569,51 @@ class GenerationRunAdminForm(django_forms.ModelForm):
         return obj
 
 
+class RunVisibilityFilter(admin.SimpleListFilter):
+    def lookups(self, request, model_admin):
+        return (("all", "Показать все"), ("only", self.only_label))
+
+    def choices(self, changelist):
+        # Removing the parameter restores the default hidden state.
+        choices = super().choices(changelist)
+        yield {**next(choices), "display": "Скрыть"}
+        yield from choices
+
+    def queryset(self, request, queryset):
+        if self.value() == "all":
+            return queryset
+        condition = self.condition()
+        if self.value() == "only":
+            return queryset.filter(condition)
+        return queryset.exclude(condition)
+
+
+class GuestRunFilter(RunVisibilityFilter):
+    title = "Гостевые"
+    parameter_name = "guest"
+    only_label = "Только гостевые"
+
+    def condition(self):
+        return Q(project__slug__startswith="guest-") | Q(project__owner__role="guest")
+
+
+class PublishedRunFilter(RunVisibilityFilter):
+    title = "Опубликованные"
+    parameter_name = "published"
+    only_label = "Только опубликованные"
+
+    def condition(self):
+        # SQLite stores UUIDs without hyphens. Compare text so unrelated
+        # uploads with missing or malformed run IDs cannot break the list.
+        def compact_id(field):
+            return Replace(field, Value("-"), Value(""), output_field=TextField())
+
+        published = PublicationJob.objects.filter(status="published").alias(
+            source_id=compact_id(KT("payload_json__run_id"))
+        )
+        return Exists(published.filter(source_id=compact_id(Cast(OuterRef("pk"), TextField()))))
+
+
 @admin.register(GenerationRun)
 class GenerationRunAdmin(admin.ModelAdmin):
     form = GenerationRunAdminForm
@@ -4588,7 +4634,7 @@ class GenerationRunAdmin(admin.ModelAdmin):
     )
     list_editable = ("is_active", "is_draft", "series", "series_video_index", "series_total_videos")
     search_fields = ("human_title", "script", "id", "series__title_ru", "series__title_en")
-    list_filter = ("status", "workflow_type", "language", "series", "is_draft")
+    list_filter = (GuestRunFilter, PublishedRunFilter, "status", "workflow_type", "language", "series", "is_draft")
     list_per_page = 50
     list_max_show_all = 200
     show_full_result_count = False
@@ -6693,7 +6739,7 @@ class PublicationJobAdmin(admin.ModelAdmin):
 class VideoOverviewAdmin(admin.ModelAdmin):
     list_display = ("display_title", "status", "language", "series", "created_at", "scene_count", "artifact_count")
     search_fields = ("human_title", "script", "id", "series__title_ru", "series__title_en")
-    list_filter = ("status", "language", "series")
+    list_filter = (GuestRunFilter, PublishedRunFilter, "status", "language", "series")
     actions = (build_final_title_and_videos,)
     readonly_fields = ("id", "created_at", "script", "media_approval_overview", "video_map")
     fields = ("id", "human_title", "status", "language", "created_at", "media_approval_overview", "script", "video_map")

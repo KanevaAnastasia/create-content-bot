@@ -27,6 +27,59 @@ def test_django_settings_uses_sqlite_for_unsafe_database_under_pytest(monkeypatc
     assert "pytest" in database["NAME"]
 
 
+def test_admin_run_visibility_filters(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "admin_panel"))
+    monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
+    import django
+
+    django.setup()
+    from django.contrib import admin
+    from django.db import connection, transaction
+    from django.test import RequestFactory
+    from pipeline_admin.admin import GuestRunFilter, PublishedRunFilter
+    from pipeline_admin.models import GenerationRun, VideoOverview
+
+    assert connection.vendor == "sqlite"
+    regular, guest, published, both = [uuid.uuid4() for _ in range(4)]
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("CREATE TEMP TABLE generation_runs (id text, project_id text)")
+        cursor.execute("CREATE TEMP TABLE projects (id text, slug text, owner_user_id text)")
+        cursor.execute("CREATE TEMP TABLE bot_users (id text, role text)")
+        cursor.execute("CREATE TEMP TABLE publication_jobs (status text, payload_json text)")
+        cursor.execute("INSERT INTO bot_users VALUES ('1', 'guest')")
+        cursor.execute("INSERT INTO projects VALUES ('1', 'guest-a', NULL), ('2', 'renamed', '1')")
+        cursor.executemany("INSERT INTO generation_runs VALUES (%s, %s)", [
+            (regular.hex, None), (guest.hex, "1"), (published.hex, None), (both.hex, "2"),
+        ])
+        cursor.executemany("INSERT INTO publication_jobs VALUES (%s, %s)", [
+            ("failed", json.dumps({"run_id": str(regular)})),
+            ("scheduled", json.dumps({"run_id": str(regular)})),
+            ("published", "{}"),
+            ("published", json.dumps({"run_id": str(published)})),
+            ("published", json.dumps({"run_id": str(published)})),
+            ("published", json.dumps({"run_id": str(both)})),
+        ])
+
+        for model in (GenerationRun, VideoOverview):
+            model_admin = admin.site._registry[model]
+            assert model_admin.list_filter[:2] == (GuestRunFilter, PublishedRunFilter)
+
+            def visible(**filters):
+                request = RequestFactory().get("/", filters)
+                params = dict(request.GET.lists())
+                rows = model.objects.order_by()
+                for spec in model_admin.list_filter[:2]:
+                    rows = spec(request, params, model, model_admin).queryset(request, rows)
+                return list(rows.values_list("pk", flat=True))
+
+            assert visible() == [regular]
+            assert visible(guest="only") == [guest]
+            assert visible(published="only") == [published]
+            assert visible(guest="only", published="only") == [both]
+            assert set(visible(guest="all", published="all")) == {regular, guest, published, both}
+        transaction.set_rollback(True)
+
+
 def test_series_voice_choices_follow_character_recast_and_keep_existing_voice(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "admin_panel"))
     monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
