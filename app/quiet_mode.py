@@ -29,6 +29,8 @@ QUIET_MODE_GENERATION_MAX_FROM_NOVEMBER_15 = 18
 QUIET_MODE_LIMIT_CHANGE_DATE = date(2026, 11, 15)
 FIXED_GUEST_LIMIT_FROM = date(2026, 12, 23)
 GUEST_DAILY_GENERATION_LIMIT = 5
+LAST_GUEST_CYCLE_2026 = date(2026, 12, 24)
+DAILY_GUEST_CYCLES_RESUME = date(2027, 1, 1)
 MAX_GENERATION_TARGET = 2_147_483_647
 
 logger = logging.getLogger("bot.quiet_mode")
@@ -39,6 +41,13 @@ def _moscow_date(now: datetime | None = None) -> date:
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     return current.astimezone(QUIET_MODE_TIMEZONE).date()
+
+
+def _guest_cycle_date(day: date) -> date:
+    """Keep the December 24 quota through December 31, including across restarts."""
+    if LAST_GUEST_CYCLE_2026 <= day < DAILY_GUEST_CYCLES_RESUME:
+        return LAST_GUEST_CYCLE_2026
+    return day
 
 
 def seconds_until_next_moscow_midnight(now: datetime | None = None) -> float:
@@ -95,7 +104,7 @@ def enable_automatic_quiet_mode_from_next_midnight(
         if row is None:
             return False
         row.quiet_mode_auto_enabled = True
-        row.quiet_mode_auto_cycle_date = _moscow_date(now)
+        row.quiet_mode_auto_cycle_date = _guest_cycle_date(_moscow_date(now))
         row.quiet_mode_auto_generation_count = 0
         # Zero means the automation is armed but does not count until midnight.
         row.quiet_mode_auto_generation_target = 0
@@ -118,6 +127,8 @@ def reset_automatic_quiet_mode_cycle(
             return {"changed": False, "reason": "owner_not_found"}
         if not row.quiet_mode_auto_enabled:
             return {"changed": False, "reason": "automation_disabled"}
+        if _guest_cycle_date(cycle_date) != cycle_date:
+            return {"changed": False, "reason": "daily_reset_paused"}
         generation_target = _reset_cycle_row(row, cycle_date=cycle_date, target=target)
         db.commit()
     logger.info(
@@ -139,7 +150,7 @@ def ensure_automatic_quiet_mode_cycle(
 ) -> bool:
     """Reset a stale automatic cycle after a restart or a missed midnight tick."""
     factory = session_factory or SessionLocal
-    cycle_date = _moscow_date(now)
+    cycle_date = _guest_cycle_date(_moscow_date(now))
     with factory() as db:
         row = _owner_row(db, lock=True)
         if row is None or not row.quiet_mode_auto_enabled:
@@ -184,7 +195,7 @@ def record_automatic_quiet_mode_generation(
 ) -> dict[str, object]:
     """Count one successful guest media generation and close at the daily target."""
     factory = session_factory or SessionLocal
-    cycle_date = _moscow_date(now)
+    cycle_date = _guest_cycle_date(_moscow_date(now))
     with factory() as db:
         row = _owner_row(db, lock=True)
         if row is None or not row.quiet_mode_auto_enabled:
@@ -220,7 +231,7 @@ def adjust_automatic_quiet_mode_target(
     if not is_quiet_mode_owner(identity) or not delta:
         return
     factory = session_factory or SessionLocal
-    cycle_date = _moscow_date(now)
+    cycle_date = _guest_cycle_date(_moscow_date(now))
     with factory() as db:
         row = _owner_row(db, lock=True)
         if row is None or row.id != getattr(identity, "user_id", None) or not row.quiet_mode_auto_enabled:
