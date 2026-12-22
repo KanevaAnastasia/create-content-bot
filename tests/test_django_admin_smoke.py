@@ -63,6 +63,10 @@ def test_admin_run_visibility_filters(monkeypatch):
         for model in (GenerationRun, VideoOverview):
             model_admin = admin.site._registry[model]
             assert model_admin.list_filter[:2] == (GuestRunFilter, PublishedRunFilter)
+            changelist = SimpleNamespace(add_facets=False, get_query_string=lambda *args, **kwargs: "?")
+            for spec, label in ((GuestRunFilter, "Не гостевые"), (PublishedRunFilter, "Неопубликованные")):
+                options = spec(RequestFactory().get("/"), {}, model, model_admin).choices(changelist)
+                assert [item["display"] for item in options if item["selected"]] == [label]
 
             def visible(**filters):
                 request = RequestFactory().get("/", filters)

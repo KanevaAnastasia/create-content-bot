@@ -4576,7 +4576,7 @@ class RunVisibilityFilter(admin.SimpleListFilter):
     def choices(self, changelist):
         # Removing the parameter restores the default hidden state.
         choices = super().choices(changelist)
-        yield {**next(choices), "display": "Скрыть"}
+        yield {**next(choices), "display": self.default_label}
         yield from choices
 
     def queryset(self, request, queryset):
@@ -4591,6 +4591,7 @@ class RunVisibilityFilter(admin.SimpleListFilter):
 class GuestRunFilter(RunVisibilityFilter):
     title = "Гостевые"
     parameter_name = "guest"
+    default_label = "Не гостевые"
     only_label = "Только гостевые"
 
     def condition(self):
@@ -4600,6 +4601,7 @@ class GuestRunFilter(RunVisibilityFilter):
 class PublishedRunFilter(RunVisibilityFilter):
     title = "Опубликованные"
     parameter_name = "published"
+    default_label = "Неопубликованные"
     only_label = "Только опубликованные"
 
     def condition(self):
