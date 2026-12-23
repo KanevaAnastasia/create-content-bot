@@ -2278,7 +2278,8 @@ def test_django_admin_titled_only_build_uses_subtitled_source_fast_path(monkeypa
     assert "pending_overlay_title_style" not in production
 
 
-def test_django_admin_spoken_title_preserves_existing_captions(monkeypatch):
+@pytest.mark.parametrize("replace_phrases", [False, True])
+def test_django_admin_spoken_title_uses_matching_caption_source(monkeypatch, replace_phrases):
     admin_dir = Path(__file__).resolve().parents[1] / "admin_panel"
     sys.path.insert(0, str(admin_dir))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
@@ -2295,12 +2296,12 @@ def test_django_admin_spoken_title_preserves_existing_captions(monkeypatch):
         "overlay_title_by_lang": {"ru": "Борщ"},
         "overlay_subtitle_by_lang": {"ru": "КБЖУ на 100 гр: 126/10/4/24"},
         "overlay_title_style": {"title_color": "#c72638", "top_margin_ratio": 0.05},
-        "pending_overlay_title_style": {"title_color": "#1a2b3c", "replace_subtitle_phrases": True},
+        "pending_overlay_title_style": {"title_color": "#1a2b3c", "replace_subtitle_phrases": replace_phrases},
     }
     session = {
         "production": production,
         "overlay_title_style": {"title_color": "#c72638", "top_margin_ratio": 0.05},
-        "pending_overlay_title_style": {"title_color": "#1a2b3c", "replace_subtitle_phrases": True},
+        "pending_overlay_title_style": {"title_color": "#1a2b3c", "replace_subtitle_phrases": replace_phrases},
     }
     calls = []
 
@@ -2333,13 +2334,16 @@ def test_django_admin_spoken_title_preserves_existing_captions(monkeypatch):
         RunStub(id=run_id, human_title=""),
         target_language="ru",
         target_variants=["titled_subtitled_music"],
+        source_upscaled_video_path=Path("/tmp/clean_4k.mp4"),
         source_subtitled_video_path=Path("/tmp/source_subtitled.mp4"),
         synchronize_subtitles=True,
     )
 
     assert out["renders_by_language"]["ru"]["titled_subtitled_music"]["video_path"] == "/tmp/titled.mp4"
-    assert calls[0]["subtitled_video_path"] == Path("/tmp/source_subtitled.mp4")
-    assert calls[0]["overlay_title_style"]["replace_subtitle_phrases"] is True
+    expected = Path("/tmp/clean_4k.mp4") if replace_phrases else Path("/tmp/source_subtitled.mp4")
+    assert calls[0]["subtitled_video_path"] == expected
+    assert calls[0]["source_has_subtitles"] is (not replace_phrases)
+    assert calls[0]["overlay_title_style"]["replace_subtitle_phrases"] is replace_phrases
     assert calls[0]["use_candidate_subtitle_snapshot"] is True
     assert calls[0]["overlay_subtitle_by_lang"] == {"ru": "КБЖУ на 100 гр: 126/10/4/24"}
     assert calls[0]["overlay_title_style"]["title_color"] == "#1a2b3c"
@@ -2812,7 +2816,7 @@ def test_django_publication_queue_form_renders_rich_preflight(monkeypatch):
 
     assert 'type="checkbox"' in html
     assert "cf-pub-badge" in html
-    assert "Publication time" in html
+    assert "Время публикации (Москва, UTC+3)" in html
     assert "manual account" in html
     assert "no video" in html
 

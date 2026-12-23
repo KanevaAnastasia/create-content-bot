@@ -112,7 +112,9 @@ class PublicationUploadForm(legacy.PublicationQueueAdminForm):
         for language, label in (("ru", "Русское видео"), ("en", "English video")):
             source = self.fields[f"video_source_{language}"]
             source.label = "Версия видео"
-            source.choices = (("", "Не выбирать видео"), *tuple(source.choices))
+            choices = list(source.choices)
+            choices.insert(-1, ("", "Не выбирать видео"))
+            source.choices = choices
             source.widget = forms.RadioSelect(choices=source.choices)
             self.fields[f"custom_video_{language}"].label = f"Загрузить свой MP4 · {label}"
             self.fields[f"cover_{language}"] = forms.FileField(
@@ -1044,12 +1046,13 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
 
     sections: list[str] = []
     for language, title in (("ru", "Русская версия"), ("en", "English version")):
-        cards: list[str] = [
+        no_video = (
             '<label class="cf-publish-none">'
             f'<input type="radio" name="cf_publish_source_{language}" value="" checked>'
             '<span><strong>Не выбирать видео этого языка</strong><br>'
             '<span class="cf-publish-meta">Можно загрузить свой MP4 уже на странице заливки.</span></span></label>'
-        ]
+        )
+        cards: list[str] = []
         for artifact in by_language[language]:
             value = f"artifact:{artifact.id}"
             created = artifact.created_at.strftime("%Y-%m-%d %H:%M:%S") if artifact.created_at else ""
@@ -1067,6 +1070,7 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
                 f'<div class="cf-publish-open">{open_link}</div>'
                 '</article>'
             )
+        cards.append(no_video)
         sections.append(
             f'<section class="cf-publish-language"><h3>{title}</h3>'
             + "".join(cards)

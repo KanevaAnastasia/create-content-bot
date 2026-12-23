@@ -966,6 +966,24 @@ def test_run_upload_uses_common_final_artifacts(tmp_path):
         picker = str(upload_admin._final_video_publish_chooser(run))
         assert ru[0] in picker and en[0] in picker
         assert reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk]) in picker
+
+        titled = {}
+        for language in ("ru", "en"):
+            titled[language], _ = artifact("final_titled_subtitled_music", language, f"Title {language}", {})
+            artifact("final_clean", language, f"Clean {language}", {})
+        choices = admin_module._publication_video_source_choices(run)
+        upload = upload_admin.PublicationUploadForm(
+            copy=_empty_copy(), project_choices=(), video_source_choices=choices,
+            initial={"video_source_ru": ru[0], "video_source_en": ""},
+        )
+        picker = str(upload_admin._final_video_publish_chooser(run))
+        for language, first in titled.items():
+            assert choices[language][0][0] == first
+            assert list(upload.fields[f"video_source_{language}"].choices)[0][0] == first
+            assert picker.index(first) < picker.index(f'name="cf_publish_source_{language}" value=""')
+            assert admin_module._publication_video_source_initials(choices)[f"video_source_{language}"] == first
+        assert upload["video_source_ru"].value() == ru[0]
+        assert upload["video_source_en"].value() == ""
     finally:
         with connection.cursor() as cursor:
             cursor.execute("DROP TABLE temp.generation_artifacts")

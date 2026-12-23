@@ -2979,9 +2979,13 @@ def _publication_project_choices() -> tuple[tuple[str, str], ...]:
 
 def _publication_all_final_artifacts(run: GenerationRun) -> list[GenerationArtifact]:
     try:
-        return list(
-            GenerationArtifact.objects.filter(run_id=run.id, artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES)
-            .order_by("language", "-created_at", "artifact_type")
+        # Pin titled masters in the picker without changing build dependencies.
+        rows = GenerationArtifact.objects.filter(
+            run_id=run.id, artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES
+        ).order_by("language", "-created_at", "artifact_type", "-id")
+        return sorted(
+            rows,
+            key=lambda row: (row.language or "", row.artifact_type != f"final_{DEFAULT_PUBLICATION_VIDEO_VARIANT}"),
         )
     except Exception:
         return []
@@ -4043,8 +4047,10 @@ def _final_videos_panel(run: GenerationRun) -> str:
         '<th style="text-align:left;border-bottom:1px solid var(--border-color);padding:6px;">Build status</th>'
         "</tr></thead><tbody>"
     )
+    display_order = sorted(variant_labels, key=lambda variant: variant != DEFAULT_PUBLICATION_VIDEO_VARIANT)
     for language in languages:
-        for variant, label in variant_labels.items():
+        for variant in display_order:
+            label = variant_labels[variant]
             artifact = artifact_by_key.get((language, variant))
             payload = artifact.payload_json if artifact is not None and isinstance(artifact.payload_json, dict) else {}
             size = f'{payload.get("width")}x{payload.get("height")}' if payload.get("width") and payload.get("height") else ""
