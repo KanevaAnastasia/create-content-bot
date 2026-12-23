@@ -1855,6 +1855,8 @@ def test_django_generation_admin_shows_final_videos_panel(monkeypatch, tmp_path)
     assert "open latest video" in html
     assert "Показать в Finder" in html
     assert f'/{artifact_id}/finder/"' in html
+    assert "Создать ссылку на рабочем столе" in html
+    assert f'/{artifact_id}/desktop-link/"' in html
     assert video.as_uri() not in html
     assert 'file://' not in html
     assert f"/{artifact_id}/media/" in html
@@ -1911,6 +1913,58 @@ def test_finder_only_reveals_authorized_local_final_video(monkeypatch, tmp_path)
     monkeypatch.setattr(view, "has_view_permission", lambda *_: False)
     with pytest.raises(PermissionDenied):
         view.finder_view(factory.post("/"), obj.pk)
+
+
+def test_desktop_link_selects_original_and_preserves_existing_files(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "admin_panel"))
+    monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
+    import django
+
+    django.setup()
+    from django.test import RequestFactory
+    from django.urls import resolve, reverse
+    from pipeline_admin import admin as module
+
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setattr(module.settings, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(module.settings, "ALLOWED_HOSTS", ["localhost"])
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    video = tmp_path / "artifacts" / "final ru.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"video content")
+    obj = SimpleNamespace(
+        pk=uuid.uuid4(), artifact_type="final_clean", uri=video.as_uri(), language="ru",
+        run=SimpleNamespace(human_title="../../Сетка / или губка?"),
+    )
+    existing = desktop / "Сетка или губка — RU — без музыки.mp4"
+    existing.write_bytes(b"keep")
+    broken = desktop / "Сетка или губка — RU — без музыки (2).mp4"
+    broken.symlink_to(tmp_path / "missing")
+
+    route = resolve(reverse("admin:pipeline_admin_generationartifact_desktop_link", args=[obj.pk]))
+    view = module.GenerationArtifactAdmin(module.GenerationArtifact, module.admin.site)
+    monkeypatch.setattr(view, "get_object", lambda *_: obj)
+    monkeypatch.setattr(view, "has_view_permission", lambda *_: True)
+    factory = RequestFactory(HTTP_HOST="localhost")
+    assert view.finder_view(factory.get("/"), **route.kwargs).status_code == 405
+    for created in (True, False):
+        response = view.finder_view(factory.post("/", {"path": "/tmp/ignored"}), **route.kwargs)
+        assert response.status_code == 200
+        data = json.loads(response.content)
+        assert data["created"] is created
+        assert data["filename"] == "Сетка или губка — RU — без музыки (3).mp4"
+    link = desktop / data["filename"]
+    assert link.is_symlink() and link.samefile(video)
+    assert link.read_bytes() == video.read_bytes()
+    assert existing.read_bytes() == b"keep" and broken.is_symlink()
+    assert len(list(desktop.iterdir())) == 3
+    link.unlink()
+    assert video.read_bytes() == b"video content"
+    monkeypatch.setattr(module, "_desktop_video_link", lambda *_: pytest.fail("missing video"))
+    obj.uri = (tmp_path / "missing.mp4").as_uri()
+    assert view.finder_view(factory.post("/"), **route.kwargs).status_code == 404
 
 
 def test_django_admin_overlay_title_style_normalizes_legacy_top_margin():

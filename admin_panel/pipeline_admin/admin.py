@@ -404,13 +404,43 @@ def _finder_video_path(obj: GenerationArtifact | None) -> Path | None:
     return None
 
 
+def _desktop_video_link(obj: GenerationArtifact, video: Path) -> tuple[Path, bool]:
+    """Keep the video extension for upload dialogs. Never overwrite a Desktop item."""
+    desktop = Path.home() / "Desktop"
+    title = re.sub(r"[^\w .()–—-]+", " ", obj.run.human_title or "")
+    title = " ".join(title.split())[:40].strip(" .") or "Видео"
+    language = re.sub(r"[^A-Z0-9-]", "", (obj.language or "").upper())[:8]
+    variant = {
+        "final_clean": "без музыки",
+        "final_upscaled_4k": "без титров",
+        "final_subtitled_music": "субтитры и музыка",
+        "final_titled_subtitled_music": "заголовок, субтитры и музыка",
+    }[obj.artifact_type]
+    stem = " — ".join(filter(None, (title, language, variant)))
+    for number in range(1, 101):
+        suffix = "" if number == 1 else f" ({number})"
+        link = desktop / f"{stem}{suffix}{video.suffix}"
+        try:
+            link.symlink_to(video)
+        except FileExistsError:
+            if link.is_symlink() and link.readlink() == video:
+                return link, False
+        else:
+            return link, True
+    raise FileExistsError("No unused desktop link name")
+
+
 def _artifact_finder_link(obj: GenerationArtifact | None) -> str:
     if sys.platform != "darwin" or _finder_video_path(obj) is None:
         return ""
     return format_html(
-        '<span hidden data-finder-url="{}"><button type="button" class="button">'
-        'Показать в Finder</button> <small role="status"></small></span>',
+        '<span hidden data-finder-url="{}" data-desktop-url="{}">'
+        '<button type="button" class="button">Показать в Finder</button> '
+        '<button type="button" class="button" style="white-space:normal" data-desktop-link>'
+        'Создать ссылку на рабочем столе</button>'
+        ' <small role="status"></small></span>',
         reverse("admin:pipeline_admin_generationartifact_finder", args=[obj.pk]),
+        reverse("admin:pipeline_admin_generationartifact_desktop_link", args=[obj.pk]),
     )
 
 
@@ -7192,6 +7222,12 @@ class GenerationArtifactAdmin(admin.ModelAdmin):
                 name="pipeline_admin_generationartifact_finder",
             ),
             path(
+                "<uuid:object_id>/desktop-link/",
+                self.admin_site.admin_view(self.finder_view),
+                {"desktop_link": True},
+                name="pipeline_admin_generationartifact_desktop_link",
+            ),
+            path(
                 "<path:object_id>/media/",
                 self.admin_site.admin_view(self.media_view),
                 name="pipeline_admin_generationartifact_media",
@@ -7199,7 +7235,7 @@ class GenerationArtifactAdmin(admin.ModelAdmin):
         ]
         return custom + urls
 
-    def finder_view(self, request, object_id):
+    def finder_view(self, request, object_id, *, desktop_link=False):
         if request.method != "POST":
             return JsonResponse({"error": "POST required."}, status=405)
         # A local reverse proxy can also connect from loopback.
@@ -7217,6 +7253,14 @@ class GenerationArtifactAdmin(admin.ModelAdmin):
         video = _finder_video_path(obj)
         if video is None:
             return JsonResponse({"error": "Файл недоступен. Обновите страницу."}, status=404)
+        if desktop_link:
+            try:
+                link, created = _desktop_video_link(obj, video)
+            except PermissionError:
+                return JsonResponse({"error": "У админки нет доступа к рабочему столу."}, status=403)
+            except OSError:
+                return JsonResponse({"error": "Не удалось создать ссылку на рабочем столе."}, status=503)
+            return JsonResponse({"ok": True, "created": created, "filename": link.name})
         try:
             subprocess.run(["/usr/bin/open", "-R", str(video)], check=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
