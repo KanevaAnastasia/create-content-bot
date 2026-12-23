@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlencode, urlparse
 
 from django import forms as django_forms
+from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection, transaction
@@ -66,6 +67,7 @@ from app.post_production import (
     build_titled_post_production_from_subtitled_master,
     build_upscaled_post_production_from_clean_master,
     latinize_cyrillic_title,
+    post_production_artifacts_dir,
     production_languages_for_scenes,
     selected_scene_video_fingerprint_for_language,
     subtitle_fingerprint_for_language,
@@ -379,18 +381,36 @@ def _candidate_media_response(
     return HttpResponse(payload, content_type=content_type)
 
 
+def _finder_video_path(obj: GenerationArtifact | None) -> Path | None:
+    if obj is None or obj.artifact_type not in FINAL_VIDEO_ARTIFACT_TYPES:
+        return None
+    raw = str(getattr(obj, "uri", "") or "").strip()
+    try:
+        if raw.startswith("file://") and urlparse(raw).netloc not in ("", "localhost"):
+            return None
+        path_obj = _artifact_local_path(obj) if raw.startswith("file://") else Path(raw)
+        if not path_obj or not path_obj.is_absolute():
+            return None
+        resolved = path_obj.resolve(strict=True)
+        roots = (settings.PROJECT_ROOT / "artifacts", publication_artifacts_dir(), post_production_artifacts_dir())
+        if (
+            resolved.suffix.lower() in {".mp4", ".mov", ".m4v", ".webm"}
+            and any(resolved.is_relative_to(root.resolve()) for root in roots)
+            and resolved.is_file()
+        ):
+            return resolved
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
 def _artifact_finder_link(obj: GenerationArtifact | None) -> str:
-    if obj is None:
+    if sys.platform != "darwin" or _finder_video_path(obj) is None:
         return ""
-    path_obj = _artifact_local_path(obj)
-    if path_obj is None:
-        return ""
-    folder = path_obj.parent
-    folder_uri = folder.as_uri() if folder.is_absolute() else f"file://{quote(str(folder), safe='/')}"
     return format_html(
-        '<a href="{}" target="_blank" rel="noopener" title="{}">open folder in Finder</a>',
-        folder_uri,
-        str(folder),
+        '<span hidden data-finder-url="{}"><button type="button" class="button">'
+        'Показать в Finder</button> <small role="status"></small></span>',
+        reverse("admin:pipeline_admin_generationartifact_finder", args=[obj.pk]),
     )
 
 
@@ -4664,6 +4684,9 @@ class PublishedRunFilter(RunVisibilityFilter):
 
 @admin.register(GenerationRun)
 class GenerationRunAdmin(admin.ModelAdmin):
+    class Media:
+        js = ("pipeline_admin/finder.js",)
+
     form = GenerationRunAdminForm
     list_display = (
         "display_title",
@@ -7164,12 +7187,41 @@ class GenerationArtifactAdmin(admin.ModelAdmin):
         urls = super().get_urls()
         custom = [
             path(
+                "<uuid:object_id>/finder/",
+                self.admin_site.admin_view(self.finder_view),
+                name="pipeline_admin_generationartifact_finder",
+            ),
+            path(
                 "<path:object_id>/media/",
                 self.admin_site.admin_view(self.media_view),
                 name="pipeline_admin_generationartifact_media",
             )
         ]
         return custom + urls
+
+    def finder_view(self, request, object_id):
+        if request.method != "POST":
+            return JsonResponse({"error": "POST required."}, status=405)
+        # A local reverse proxy can also connect from loopback.
+        proxy_headers = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto")
+        if (
+            sys.platform != "darwin"
+            or request.META.get("REMOTE_ADDR") not in {"127.0.0.1", "::1"}
+            or urlparse(request.build_absolute_uri("/")).hostname not in {"127.0.0.1", "localhost", "::1"}
+            or any(name in request.headers for name in proxy_headers)
+        ):
+            raise PermissionDenied
+        obj = self.get_object(request, str(object_id))
+        if obj is None or not self.has_view_permission(request, obj):
+            raise PermissionDenied
+        video = _finder_video_path(obj)
+        if video is None:
+            return JsonResponse({"error": "Файл недоступен. Обновите страницу."}, status=404)
+        try:
+            subprocess.run(["/usr/bin/open", "-R", str(video)], check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return JsonResponse({"error": "Не удалось открыть Finder на Mac."}, status=503)
+        return JsonResponse({"ok": True})
 
     def media_view(self, request, object_id):
         obj = self.get_object(request, object_id)

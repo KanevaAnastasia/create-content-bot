@@ -1067,7 +1067,7 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
                 f'<span class="cf-publish-meta">{escape(source_label)}'
                 f'{" · " + escape(created) if created else ""}</span></span></label>'
                 f'<div class="cf-publish-preview">{preview}</div>'
-                f'<div class="cf-publish-open">{open_link}</div>'
+                f'<div class="cf-publish-open">{open_link} {legacy._artifact_finder_link(artifact)}</div>'
                 '</article>'
             )
         cards.append(no_video)
@@ -1088,7 +1088,8 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
         '.cf-publish-none{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:10px;margin:0 0 10px;border:1px dashed var(--border-color);border-radius:10px;cursor:pointer}'
         '.cf-publish-none:has(input:checked){border-color:#7c3aed;background:color-mix(in srgb,var(--body-bg) 92%,#7c3aed 8%)}'
         '.cf-publish-meta{color:var(--body-quiet-color);font-size:12px}.cf-publish-preview video{max-width:280px!important;margin:9px 0!important}'
-        '.cf-publish-open{margin-top:5px}.cf-publish-action{margin:14px 0 0}.cf-publish-action .button{padding:9px 16px}'
+        '.cf-publish-open{margin-top:5px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}'
+        '.cf-publish-action{margin:14px 0 0}.cf-publish-action .button{padding:9px 16px}'
         '@media(max-width:900px){.cf-publish-grid{grid-template-columns:1fr}}'
         '</style>'
         '<div class="cf-final-publish-picker" data-upload-url="' + escape(action) + '">'

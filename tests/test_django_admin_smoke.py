@@ -1779,7 +1779,7 @@ def test_django_admin_scene_sync_updates_chat_session_payload(monkeypatch):
     assert saved and saved[0]["update_fields"] == ["session_json", "generation_run_id", "updated_at"]
 
 
-def test_django_generation_admin_shows_final_videos_panel(monkeypatch):
+def test_django_generation_admin_shows_final_videos_panel(monkeypatch, tmp_path):
     admin_dir = Path(__file__).resolve().parents[1] / "admin_panel"
     sys.path.insert(0, str(admin_dir))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
@@ -1791,12 +1791,17 @@ def test_django_generation_admin_shows_final_videos_panel(monkeypatch):
     import pipeline_admin.admin as admin_module
     from pipeline_admin.admin import GenerationArtifactAdmin, GenerationRunAdmin
 
+    monkeypatch.setattr(admin_module.sys, "platform", "darwin")
+    monkeypatch.setattr(admin_module.settings, "PROJECT_ROOT", tmp_path)
+    video = tmp_path / "artifacts" / "ролик с музыкой.mp4"
+    video.parent.mkdir()
+    video.touch()
     run_id = uuid.uuid4()
     artifact_id = uuid.uuid4()
     old_artifact_id = uuid.uuid4()
     artifact = SimpleNamespace(
         pk=artifact_id,
-        uri="file:///tmp/final_titled_subtitled_music_master_ru.mp4",
+        uri=video.as_uri(),
         mime_type="video/mp4",
         artifact_type="final_titled_subtitled_music",
         language="ru",
@@ -1848,15 +1853,64 @@ def test_django_generation_admin_shows_final_videos_panel(monkeypatch):
     assert "Первая сборка всегда остаётся бесплатной" in html
     assert html.index("Build/rebuild this video") < html.index("Синхронизировать и пересобрать субтитры")
     assert "open latest video" in html
-    assert "open folder in Finder" in html
-    assert "file:///tmp" in html
+    assert "Показать в Finder" in html
+    assert f'/{artifact_id}/finder/"' in html
+    assert video.as_uri() not in html
+    assert 'file://' not in html
     assert f"/{artifact_id}/media/" in html
     assert f"/{old_artifact_id}/media/" not in html
-    assert "file:///tmp/final_titled_subtitled_music_master_ru.mp4" not in html
     assert "final_videos" in GenerationRunAdmin.readonly_fields
     assert "final_videos" in GenerationRunAdmin.fields
     assert "run__id" in GenerationArtifactAdmin.search_fields
     assert GenerationArtifactAdmin.list_filter[0].parameter_name == "final_builds"
+
+
+def test_finder_only_reveals_authorized_local_final_video(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "admin_panel"))
+    monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
+    import django
+
+    django.setup()
+    from unittest.mock import Mock
+    from django.core.exceptions import PermissionDenied
+    from django.test import RequestFactory
+    from pipeline_admin import admin as module
+
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setattr(module.settings, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(module.settings, "ALLOWED_HOSTS", ["localhost", "remote.example"])
+    folder = tmp_path / "artifacts"
+    folder.mkdir()
+    video = folder / "Сетка или губка?.mp4"
+    video.touch()
+    obj = SimpleNamespace(pk=uuid.uuid4(), artifact_type="final_clean", uri=video.as_uri())
+    view = module.GenerationArtifactAdmin(module.GenerationArtifact, module.admin.site)
+    monkeypatch.setattr(view, "get_object", lambda *_: obj)
+    monkeypatch.setattr(view, "has_view_permission", lambda *_: True)
+    run = Mock()
+    monkeypatch.setattr(module.subprocess, "run", run)
+    factory = RequestFactory(HTTP_HOST="localhost")
+    assert view.finder_view(factory.get("/"), obj.pk).status_code == 405
+    for headers in ({"HTTP_HOST": "remote.example"}, {"REMOTE_ADDR": "192.0.2.1"}, {"HTTP_X_FORWARDED_FOR": "127.0.0.1"}):
+        with pytest.raises(PermissionDenied):
+            view.finder_view(factory.post("/", **headers), obj.pk)
+    outside = tmp_path / "other.mp4"
+    outside.touch()
+    link = folder / "link.mp4"
+    link.symlink_to(outside)
+    for uri in (link.as_uri(), outside.as_uri(), (folder / "missing.mp4").as_uri(), "https://example.org/a.mp4"):
+        obj.uri = uri
+        assert not module._artifact_finder_link(obj)
+        assert view.finder_view(factory.post("/"), obj.pk).status_code == 404
+    obj.uri = video.as_uri()
+    run.assert_not_called()
+    assert view.finder_view(factory.post("/", {"path": str(outside)}), obj.pk).status_code == 200
+    run.assert_called_once_with(["/usr/bin/open", "-R", str(video.resolve())], check=True, timeout=5)
+    run.side_effect = OSError
+    assert view.finder_view(factory.post("/"), obj.pk).status_code == 503
+    monkeypatch.setattr(view, "has_view_permission", lambda *_: False)
+    with pytest.raises(PermissionDenied):
+        view.finder_view(factory.post("/"), obj.pk)
 
 
 def test_django_admin_overlay_title_style_normalizes_legacy_top_margin():
