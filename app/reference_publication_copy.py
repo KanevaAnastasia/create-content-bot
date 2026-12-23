@@ -2,6 +2,8 @@
 import asyncio
 import json
 
+from .discipline_publication_copy import CAPTION_RULE, validate_caption
+from .project_profiles import DISCIPLINE_PROJECT_SLUG
 from .llm_utils import gemini_generate_sync, extract_json_object, GEMINI_MODEL_PROFILE_CREATIVE
 from .publication_copy_store import save_bot_publication_copy
 from .reference_generation import STATE_WAITING_REFERENCE_DESCRIPTION_APPROVAL
@@ -25,6 +27,13 @@ EMPTY_CHAIR_DIRECTION = (
 def generate_copy(*, image_prompt: str, video_prompt: str, comment: str = '',
                   feedback: str = '', current: dict | None = None, project: str = '',
                   editorial_direction: str = '') -> dict[str, str]:
+    discipline = (project or '').strip().lower() == DISCIPLINE_PROJECT_SLUG
+    format_rules = CAPTION_RULE if discipline else (
+        'Пиши коротко, обычно от одного до трёх предложений, без искусственного лимита в одно предложение. '
+        'YouTube: отдельный цепляющий заголовок и описание, которое развивает его мысль. '
+        'Instagram: сильная первая строка, затем при необходимости короткое развитие. '
+        'VK: самостоятельный небольшой текст с понятной мыслью. TikTok: самая короткая ёмкая формулировка. '
+    )
     prompt = with_writing_style(
         'Напиши публикационные тексты к короткому ролику для разных платформ. '
         'Они должны заинтересовать зрителя и дать повод посмотреть ролик. '
@@ -38,10 +47,7 @@ def generate_copy(*, image_prompt: str, video_prompt: str, comment: str = '',
         'Не придумывай биографию героя, точное число лет, обещания результата или товар. '
         'Избегай пафоса, клише про успех, пустых призывов и механической замены слов синонимами. '
         'Каждый вариант должен быть понятен сам по себе. Не обязан называть имя героя. '
-        'Пиши коротко, обычно от одного до трёх предложений, без искусственного лимита в одно предложение. '
-        'YouTube: отдельный цепляющий заголовок и описание, которое развивает его мысль. '
-        'Instagram: сильная первая строка, затем при необходимости короткое развитие. '
-        'VK: самостоятельный небольшой текст с понятной мыслью. TikTok: самая короткая ёмкая формулировка. '
+        f'{format_rules} '
         'Английские YouTube и Instagram: естественная адаптация той же мысли для англоязычного читателя, '
         'не буквальный перевод и не новые факты. Различай варианты по подаче без смены смысла. '
         'Не добавляй хэштеги, эмодзи, рекламные обещания и просьбы подписаться без запроса. '
@@ -59,6 +65,9 @@ def generate_copy(*, image_prompt: str, video_prompt: str, comment: str = '',
     result = extract_json_object(gemini_generate_sync(prompt, model_profile=GEMINI_MODEL_PROFILE_CREATIVE))
     if any(not isinstance(result.get(key), str) or not result[key].strip() for key in FIELDS):
         raise ValueError('Не получен полный набор описаний для платформ. Повторите генерацию.')
+    if discipline:
+        for key in FIELDS:
+            validate_caption(key, result[key].strip())
     return {key: result[key].strip() for key in FIELDS}
 
 

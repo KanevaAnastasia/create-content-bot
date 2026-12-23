@@ -6211,7 +6211,7 @@ def test_discipline_copy_gets_separate_editorial_review_and_rejects_failed_edit(
         "youtube_en_title": "Asking for a fresh baguette",
         "youtube_en_description": "Alan wants to ask for a different loaf.",
     }
-    edit = {**draft, "instagram_ru": "Вам дали чёрствый багет. Попросите другой, если сзади очередь? #бабушкинырецепты"}
+    edit = {**draft, "instagram_ru": "Попросите свежий багет, если за вами очередь?"}
 
     def generate(prompt, **_kwargs):
         prompts.append(prompt)
@@ -6226,10 +6226,8 @@ def test_discipline_copy_gets_separate_editorial_review_and_rejects_failed_edit(
     assert len(prompts) == 2
     assert voiceover["en"] in prompts[0] and voiceover["en"] in prompts[1]
     assert "CONTENT_FABRIC_WRITING_STYLE" in prompts[1]
-    assert result["instagram_ru"].split("\n\n", 1)[0] == edit["instagram_ru"].split(" #", 1)[0]
-    assert "#тихаядисциплина" in result["instagram_ru"]
-    assert "#quietdiscipline" in result["instagram_en"]
-    assert "#бабушкинырецепты" not in result["instagram_ru"]
+    assert result == edit
+    assert "одно короткое предложение" in prompts[0]
 
     prompts.clear()
 

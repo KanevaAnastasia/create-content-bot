@@ -75,3 +75,29 @@ def test_failed_regeneration_cannot_approve_stale_copy(monkeypatch):
     ready.assert_not_called()
     save.assert_not_called()
     assert session['reference_description_approved'] is False
+
+
+@pytest.mark.parametrize('bad', [
+    'Он встал. Потом сел.', 'Он встал? Да!', 'Одна мысль.\n#тег',
+    'По мотивам ролика @test', 'Inspired by another creator', 'https://example.org',
+])
+def test_discipline_rejects_recaps_and_credits_without_changing_other_projects(monkeypatch, bad):
+    candidate = {**sample(), 'instagram_en': bad}
+    generate = Mock(return_value=json.dumps(candidate))
+    monkeypatch.setattr(copy, 'gemini_generate_sync', generate)
+    with pytest.raises(ValueError, match='instagram_en'):
+        copy.generate_copy(image_prompt='', video_prompt='', project='discipline')
+    assert 'одно короткое предложение' in generate.call_args.args[0]
+    assert 'до трёх предложений' not in generate.call_args.args[0]
+    assert copy.generate_copy(image_prompt='', video_prompt='', project='grandma_kitchen') == candidate
+
+
+def test_discipline_editor_corrects_bad_caption_and_preserves_title():
+    from app.discipline_publication_copy import generate_reviewed_copy
+
+    candidate = {**sample(), 'youtube_ru_title': 'Знаю, но не делаю. Почему так?',
+                 'instagram_ru': 'Я ещё успею позвонить маме…'}
+    bad = {**candidate, 'youtube_en_description': 'One. Two.'}
+    generate = Mock(side_effect=[json.dumps(x) for x in (bad, bad, candidate)])
+    assert generate_reviewed_copy('Первый шаг', generate=generate) == candidate
+    assert 'youtube_en_description: оставь одно' in generate.call_args.args[0]

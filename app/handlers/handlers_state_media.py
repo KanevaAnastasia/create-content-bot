@@ -3272,9 +3272,8 @@ async def _reviewed_discipline_social_copy(
         feedback=feedback,
         previous_copy=previous_copy,
     )
-    for language, keys in (("ru", SOCIAL_COPY_RU_KEYS), ("en", SOCIAL_COPY_EN_KEYS)):
-        for key in keys:
-            out[key] = _with_social_hashtags(out[key], recipe=recipe, language=language, project_slug=project_slug)
+    for key in (*SOCIAL_COPY_RU_KEYS, *SOCIAL_COPY_EN_KEYS):
+        out[key] = _clean_social_copy_message(out[key], preserve_punctuation=True)
     return out
 
 

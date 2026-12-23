@@ -20,6 +20,9 @@
 
 ## Audience-facing writing, every project and language
 
+- Keep reference links and author credits internal. Never append “По мотивам ролика”, “Inspired by”, or equivalent credits to viewer copy in any language.
+- For «Дисциплина», each platform description, including Instagram Trial, conveys the central idea in one short, natural sentence. Skip the scene recap, technical commentary, hashtags and extra lines. Read RU and EN independently before bot delivery or saving in admin. This does not shorten titles, dialogue or subtitles.
+
 - Apply `app/writing_style.py` to new scripts, voiceovers, captions, posts and replies. Review meaning and speakability, not only forbidden punctuation or stock phrases.
 - Establish who speaks, the concrete situation, what the character wants, the action and its consequence. Reject unexplained fragments such as “Сначала путался” or “Я уже немного другой” when the surrounding speech does not explain what happened.
 - Keep one coherent point of view and natural connections. Do not assemble generic aphorisms, forced jokes or repeated abstract lessons. Never invent historical facts or quotations to make prose vivid.
