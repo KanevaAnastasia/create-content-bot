@@ -78,13 +78,17 @@ def test_alert_retries_independently_and_stops_after_success(queue):
         assert session.get(PublicationJob, pk).payload_json["instagram_alert"]["status"] == "sent"
 
 
-def test_ambiguous_never_retries_even_on_timeout(queue):
+@pytest.mark.parametrize("error", [
+    requests.Timeout(),
+    pub.PublicationDeliveryError("Instagram container failed: Error: Media upload has failed with error code 2207053."),
+])
+def test_ambiguous_never_retries(queue, error):
     factory, pk, publish, send = queue
     with factory() as session:
         j = session.get(PublicationJob, pk)
         j.payload_json = {"instagram_upload": {"publish_ambiguous": True}}
         session.commit()
-    publish.side_effect = requests.Timeout()
+    publish.side_effect = error
     assert pub.publish_publication_job(pk)["status"] == "needs_manual_action"
     pub.publish_due_publication_jobs()
     assert "дубль" in send.call_args.args[0]
@@ -106,7 +110,8 @@ def test_scheduled_retry_succeeds_without_alert(queue):
 
 @pytest.mark.parametrize("http,body,temporary", [
     (400, {"code": 190}, False), (400, {"is_transient": True}, True),
-    (400, {"error_subcode": 2207085}, True), (429, {}, True), (503, {}, True),
+    (400, {"error_subcode": 2207053}, True), (400, {"error_subcode": 2207085}, True),
+    (429, {}, True), (503, {}, True),
 ])
 def test_meta_response_classification(http, body, temporary):
     response = Mock(status_code=http, ok=False)
@@ -155,11 +160,23 @@ def test_size_copy_real_ffmpeg(tmp_path, monkeypatch, padding):
     mtime = target.stat().st_mtime_ns
     assert delivery.prepare_delivery(job, source).stat().st_mtime_ns == mtime
 
-def test_interrupted_meta_download_is_rescheduled(queue):
+
+@pytest.mark.parametrize("code", [2207077, 2207052, 2207053])
+def test_meta_upload_error_is_rescheduled(queue, code):
     factory, pk, publish, send = queue
-    error = "Instagram container failed: Error: Media upload has failed with error code 2207077."
+    error = f"Instagram container failed: Error: Media upload has failed with error code {code}."
+    with factory() as session:
+        j = session.get(PublicationJob, pk)
+        j.status = "scheduled"
+        j.scheduled_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        j.payload_json = {"instagram_retries": 1, "instagram_upload": {"status_code": "ERROR"}}
+        session.commit()
     publish.side_effect = pub.PublicationDeliveryError(error)
     assert pub.publish_publication_job(pk)["status"] == "scheduled"
+    with factory() as session:
+        j = session.get(PublicationJob, pk)
+        assert j.payload_json["instagram_retries"] == 2
+        assert "instagram_alert" not in j.payload_json
     send.assert_not_called()
 
 

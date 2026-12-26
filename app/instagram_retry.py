@@ -27,7 +27,7 @@ def transient_response(status, error):
     return (status in (408, 425, 429) or 500 <= status < 600
             or isinstance(error, dict) and (error.get("is_transient") is True
                 or error.get("code") in (1, 2, 4, 17, 32, 613)
-                or error.get("error_subcode") == 2207085))
+                or error.get("error_subcode") in (2207053, 2207085)))
 
 
 def _transient(exc):
@@ -39,7 +39,7 @@ def _transient(exc):
             r"HTTP (?:408|425|429|5\d\d)\b|timed out|verification failed; retry|"
             r"media link is expiring|storage unavailable|upload failed; retry|"
             r"Zernio (?:network error|media upload failed; no post)|download (?:has )?failed|"
-            r"Instagram container failed: .*\b(?:2207077|2207052)\b",
+            r"Instagram container failed: .*\b(?:2207077|2207052|2207053)\b",
             str(exc), re.I,
         )) or isinstance(exc.__cause__, (requests.Timeout, requests.ConnectionError))
     return False
