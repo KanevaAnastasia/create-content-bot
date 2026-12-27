@@ -624,6 +624,7 @@ def test_article_hook_carries_selected_promise_into_post_and_teaser(setup, monke
     assert topic["title"] in prompt and topic["angle"] in prompt
     assert "в первом абзаце" in prompt
     assert "сумму на кассе" in prompt and "не выдумывай цены" in prompt.lower()
+    assert "Цену за порцию и пояснения к расчёту добавляй только по прямому запросу" in prompt
     assert "анонс для сториз" in prompt
     assert "дословно оставляй" in prompt
 

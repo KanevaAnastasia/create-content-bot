@@ -127,7 +127,7 @@ V4_HUMAN_WRITING_RULES = V3_HUMAN_WRITING_RULES.replace('WRITING_STYLE_V3', 'WRI
     '[/CONTENT_FABRIC_WRITING_STYLE_V4]', NARRATIVE_CLARITY_RULES + '[/CONTENT_FABRIC_WRITING_STYLE_V4]'
 )
 
-HUMAN_WRITING_RULES = """[CONTENT_FABRIC_WRITING_STYLE_V5]
+V5_HUMAN_WRITING_RULES = """[CONTENT_FABRIC_WRITING_STYLE_V5]
 Редакционные требования ко всей новой прозе на любом языке:
 Пиши конкретно, естественно и понятно аудитории. Простые слова, глаголы и связки;
 устойчивые названия предметов, без канцелярита и механической замены синонимов.
@@ -179,11 +179,22 @@ HUMAN_WRITING_RULES = """[CONTENT_FABRIC_WRITING_STYLE_V5]
 не запрещай обычные слова сами по себе и не обещай обход детекторов.
 [/CONTENT_FABRIC_WRITING_STYLE_V5]"""
 
+HUMAN_WRITING_RULES = V5_HUMAN_WRITING_RULES.replace("WRITING_STYLE_V5", "WRITING_STYLE_V6").replace(
+    "Сохраняй рецепт, количества и порядок.",
+    """Сохраняй рецепт, количества и порядок.
+В рецептах, репликах и описаниях указывай цену за порцию и пояснения к расчёту
+только по прямому запросу пользователя. Бюджетное блюдо или цена в примере
+сами по себе такого запроса не означают.""",
+)
+
 
 def with_writing_style(prompt: str) -> str:
     """Attach all current rules to every text request; preserve the task payload."""
     text = str(prompt)
-    for existing in (HUMAN_WRITING_RULES, V4_HUMAN_WRITING_RULES, V3_HUMAN_WRITING_RULES, PREVIOUS_HUMAN_WRITING_RULES, LEGACY_HUMAN_WRITING_RULES):
+    for existing in (
+        HUMAN_WRITING_RULES, V5_HUMAN_WRITING_RULES, V4_HUMAN_WRITING_RULES,
+        V3_HUMAN_WRITING_RULES, PREVIOUS_HUMAN_WRITING_RULES, LEGACY_HUMAN_WRITING_RULES,
+    ):
         if text.startswith(existing + "\n\n"):
             text = text[len(existing) + 2:]
             break
