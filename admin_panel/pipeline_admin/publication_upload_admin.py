@@ -9,6 +9,7 @@ from typing import Any
 
 from django import forms
 from django.contrib import admin, messages
+from django.db.models import Count, Q
 from django.http import Http404, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -31,7 +32,10 @@ from app.publications import (
 from app.social_publishers import platform_readiness
 
 from . import admin as legacy
-from .models import ChatSession, GenerationArtifact, GenerationRun, Project, ProjectPublishAccount, PublicationJob
+from .models import (
+    ChatSession, GenerationArtifact, GenerationRun, Project, ProjectPublishAccount, PublicationJob,
+    Scene, SceneVideoCandidate,
+)
 
 
 MAX_COVER_BYTES = 50 * 1024 * 1024
@@ -1029,6 +1033,25 @@ _original_prep_panel = legacy._publication_prep_panel
 _original_final_videos_panel = legacy._final_videos_panel
 
 
+def _missing_upload_video_reason(run: GenerationRun, artifacts: list[GenerationArtifact]) -> str:
+    if artifacts:
+        return "Финальные версии зарегистрированы, но доступных локальных файлов RU или EN нет."
+    if run.workflow_type == "image":
+        return "Это генерация изображения. Готового видео нет."
+    total = Scene.objects.filter(run_id=run.pk).count()
+    if not total:
+        return "Для этого запуска пока нет готового видео."
+    progress = SceneVideoCandidate.objects.filter(scene__run_id=run.pk).values("language").annotate(
+        recorded=Count("scene_id", distinct=True),
+        approved=Count("scene_id", distinct=True, filter=Q(approved_for_production=True)),
+    ).order_by("language")
+    details = [
+        f"{row['language'].upper()} — сцены с дублями {row['recorded']} из {total}, утверждено {row['approved']}."
+        for row in progress
+    ]
+    return "Финал ещё не собран. " + (" ".join(details) if details else f"Сцен по плану {total}, видеодублей пока нет.")
+
+
 def _final_video_publish_chooser(run: GenerationRun) -> str:
     try:
         artifacts = legacy._publication_all_final_artifacts(run)
@@ -1042,7 +1065,10 @@ def _final_video_publish_chooser(run: GenerationRun) -> str:
         by_language[language].append(artifact)
     action = reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk])
     if not any(by_language.values()):
-        return format_html('<p><a class="button" href="{}">Загрузить свой MP4</a></p>', action)
+        return format_html(
+            '<p>{}</p><p><a class="button" href="{}">Загрузить свой MP4</a></p>',
+            _missing_upload_video_reason(run, artifacts), action,
+        )
 
     sections: list[str] = []
     for language, title in (("ru", "Русская версия"), ("en", "English version")):

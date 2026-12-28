@@ -992,13 +992,24 @@ def test_run_upload_uses_common_final_artifacts(tmp_path):
 def test_run_without_a_final_video_still_has_visible_upload_link(monkeypatch):
     from django.urls import reverse
 
-    run = SimpleNamespace(pk=uuid.uuid4())
+    run = SimpleNamespace(pk=uuid.uuid4(), workflow_type=None)
     monkeypatch.setattr(admin_module, "_publication_all_final_artifacts", lambda _run: [])
+    scenes = Mock()
+    scenes.filter.return_value.count.return_value = 6
+    candidates = Mock()
+    candidates.filter.return_value.values.return_value.annotate.return_value.order_by.return_value = [
+        {"language": language, "recorded": 2, "approved": 0} for language in ("ru", "en")
+    ]
+    monkeypatch.setattr(upload_admin.Scene, "objects", scenes)
+    monkeypatch.setattr(upload_admin.SceneVideoCandidate, "objects", candidates)
 
     html = str(upload_admin._final_video_publish_chooser(run))
 
     assert reverse("admin:pipeline_admin_generationrun_queue_publications", args=[run.pk]) in html
     assert "Загрузить свой MP4" in html
+    for language in ("RU", "EN"):
+        assert f"{language} — сцены с дублями 2 из 6, утверждено 0" in html
+    assert "доступных локальных файлов" in upload_admin._missing_upload_video_reason(run, [Mock()])
 
 
 def test_empty_chair_build_panel_lists_three_saved_variants_without_title(monkeypatch):

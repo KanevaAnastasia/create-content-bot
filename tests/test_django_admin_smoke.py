@@ -27,7 +27,7 @@ def test_django_settings_uses_sqlite_for_unsafe_database_under_pytest(monkeypatc
     assert "pytest" in database["NAME"]
 
 
-def test_admin_run_visibility_filters(monkeypatch):
+def test_admin_run_visibility_filters(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "admin_panel"))
     monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "cf_admin.settings")
     import django
@@ -36,7 +36,9 @@ def test_admin_run_visibility_filters(monkeypatch):
     from django.contrib import admin
     from django.db import connection, transaction
     from django.test import RequestFactory
-    from pipeline_admin.admin import GuestRunFilter, PublishedRunFilter, RunProjectFilter
+    from pipeline_admin.admin import (
+        AdvertisingRunFilter, GuestRunFilter, PublishedRunFilter, RunProjectFilter, UploadVideoFilter,
+    )
     from pipeline_admin.models import GenerationRun, VideoOverview
 
     assert connection.vendor == "sqlite"
@@ -44,7 +46,9 @@ def test_admin_run_visibility_filters(monkeypatch):
     cartoon, video, snapshot, transferred = [uuid.uuid4() for _ in range(4)]
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("CREATE TEMP TABLE generation_runs (id text, project_id text, status text, human_title text, script text)")
-        cursor.execute("CREATE TEMP TABLE generation_artifacts (run_id text, artifact_type text)")
+        cursor.execute("""CREATE TEMP TABLE generation_artifacts (
+            id text, run_id text, artifact_type text, payload_json text, language text, uri text)""")
+        cursor.execute("CREATE TEMP TABLE scenes (run_id text, prompt_meta_json text)")
         cursor.execute("CREATE TEMP TABLE projects (id text, slug text, owner_user_id text, title text)")
         cursor.execute("CREATE TEMP TABLE bot_users (id text, role text)")
         cursor.execute("CREATE TEMP TABLE publication_jobs (status text, payload_json text)")
@@ -58,8 +62,24 @@ def test_admin_run_visibility_filters(monkeypatch):
             (video.hex, None, "Новое название", "Гостевое видео"),
             (snapshot.hex, None, "Мультфильм", ""), (transferred.hex, "3", "Персонаж", ""),
         ])
-        cursor.executemany("INSERT INTO generation_artifacts VALUES (%s, 'guest_run_session_snapshot')",
+        cursor.executemany("INSERT INTO generation_artifacts (run_id, artifact_type) VALUES (%s, 'guest_run_session_snapshot')",
                            [(snapshot.hex,), (transferred.hex,)])
+        scene_ad, reference, board, manual = ads = [uuid.uuid4() for _ in range(4)]
+        cursor.executemany("INSERT INTO generation_runs VALUES (%s, '3', 'draft', 'Клип', '')",
+                           [(pk.hex,) for pk in ads])
+        cursor.execute("INSERT INTO scenes VALUES (%s, %s)", [scene_ad.hex, json.dumps({"generation_mode": "advertising"})])
+        video_path = tmp_path / "Видео для заливки.mp4"
+        video_path.write_bytes(b"mp4")
+        for owner, kind, payload, uri in [
+            (reference, "advertising_product_reference", {}, ""),
+            (board, "storyboard", {"product_id": str(uuid.uuid4())}, ""),
+            (manual, "final_clean", {"advertising_queue_product_id": str(uuid.uuid4())}, video_path.as_uri()),
+            (regular, "final_clean", {"advertising_queue_product_id": None}, str(tmp_path / "missing.mp4")),
+            (regular, "scene_video_candidate", {}, str(video_path)),
+            (transferred, "final_titled_subtitled_music", {}, str(video_path)),
+        ]:
+            cursor.execute("INSERT INTO generation_artifacts VALUES (%s, %s, %s, %s, 'ru', %s)",
+                           [uuid.uuid4().hex, owner.hex, kind, json.dumps(payload), uri])
         cursor.executemany("INSERT INTO publication_jobs VALUES (%s, %s)", [
             ("failed", json.dumps({"run_id": str(regular)})),
             ("scheduled", json.dumps({"run_id": str(regular)})),
@@ -71,11 +91,13 @@ def test_admin_run_visibility_filters(monkeypatch):
 
         for model in (GenerationRun, VideoOverview):
             model_admin = admin.site._registry[model]
-            assert model_admin.list_filter[:3] == (GuestRunFilter, PublishedRunFilter, RunProjectFilter)
+            filter_specs = (GuestRunFilter, PublishedRunFilter, RunProjectFilter, AdvertisingRunFilter, UploadVideoFilter)
+            assert model_admin.list_filter[:len(filter_specs)] == filter_specs
             projects = RunProjectFilter(RequestFactory().get("/"), {}, model, model_admin)
             assert projects.lookup_choices == [("discipline", "Дисциплина"), ("__none__", "Без проекта")]
             changelist = SimpleNamespace(add_facets=False, get_query_string=lambda *args, **kwargs: "?")
-            for spec, label in ((GuestRunFilter, "Не гостевые"), (PublishedRunFilter, "Неопубликованные")):
+            for spec, label in ((GuestRunFilter, "Не гостевые"), (PublishedRunFilter, "Неопубликованные"),
+                                (AdvertisingRunFilter, "Без рекламы")):
                 options = spec(RequestFactory().get("/"), {}, model, model_admin).choices(changelist)
                 assert [item["display"] for item in options if item["selected"]] == [label]
 
@@ -83,11 +105,16 @@ def test_admin_run_visibility_filters(monkeypatch):
                 request = RequestFactory().get("/", filters)
                 params = dict(request.GET.lists())
                 rows = model.objects.order_by()
-                for spec in model_admin.list_filter[:3]:
+                for spec in filter_specs:
                     rows = spec(request, params, model, model_admin).queryset(request, rows)
                 return list(rows.values_list("pk", flat=True))
 
             assert set(visible()) == {regular, transferred}
+            assert set(visible(advertising="only")) == set(ads)
+            assert set(visible(advertising="all")) == {regular, transferred, *ads}
+            assert visible(upload_video="yes") == [transferred]
+            assert visible(upload_video="no") == [regular]
+            assert visible(advertising="only", upload_video="yes", project="discipline") == [manual]
             assert visible(project="__none__") == [regular]
             assert visible(project="discipline") == [transferred]
             assert visible(project="discipline", published="only") == [published]
@@ -1832,6 +1859,7 @@ def test_django_generation_admin_shows_final_videos_panel(monkeypatch, tmp_path)
     )
     monkeypatch.setattr(admin_module, "_final_target_languages_for_run", lambda _run, _artifacts, _statuses: ["ru"])
 
+    monkeypatch.setattr("pipeline_admin.publication_upload_admin._missing_upload_video_reason", lambda *_: "Нет видео")
     html = str(admin_module._final_videos_panel(SimpleNamespace(id=run_id, pk=run_id)))
 
     assert "Rebuild all final videos" in html
@@ -2071,6 +2099,7 @@ def test_django_generation_admin_running_status_renders_without_format_html_args
     )
     monkeypatch.setattr(admin_module, "_final_target_languages_for_run", lambda _run, _artifacts, _statuses: ["ru"])
 
+    monkeypatch.setattr("pipeline_admin.publication_upload_admin._missing_upload_video_reason", lambda *_: "Нет видео")
     html = str(admin_module._final_videos_panel(SimpleNamespace(id=run_id, pk=run_id)))
 
     assert "Build is running in final_build_worker; refresh for status." in html
@@ -2103,6 +2132,7 @@ def test_django_generation_admin_stale_running_status_allows_rebuild(monkeypatch
     )
     monkeypatch.setattr(admin_module, "_final_target_languages_for_run", lambda _run, _artifacts, _statuses: ["ru"])
 
+    monkeypatch.setattr("pipeline_admin.publication_upload_admin._missing_upload_video_reason", lambda *_: "Нет видео")
     html = str(admin_module._final_videos_panel(SimpleNamespace(id=run_id, pk=run_id)))
 
     assert "stale" in html

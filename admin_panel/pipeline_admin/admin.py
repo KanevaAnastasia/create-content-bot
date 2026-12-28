@@ -4673,6 +4673,54 @@ class GuestRunFilter(RunVisibilityFilter):
         return Q(project__in=Project.objects.filter(GUEST_PROJECT)) | legacy_guest
 
 
+class AdvertisingRunFilter(RunVisibilityFilter):
+    title = "Реклама"
+    parameter_name = "advertising"
+    default_label = "Без рекламы"
+    only_label = "Только рекламные"
+
+    def condition(self):
+        # Older clips can have only scene metadata. Manually assembled ads
+        # can have no scenes at all, just the queue reference on the files.
+        scenes = Scene.objects.alias(mode=Cast(KT("prompt_meta_json__generation_mode"), TextField())).filter(mode="advertising")
+        artifacts = GenerationArtifact.objects.filter(
+            artifact_type__in=("advertising_product_reference", "storyboard", *FINAL_VIDEO_ARTIFACT_TYPES),
+        ).alias(
+            queue_product=Cast(KT("payload_json__advertising_queue_product_id"), TextField()),
+            product=Cast(KT("payload_json__product_id"), TextField()),
+        ).filter(
+            Q(artifact_type="advertising_product_reference")
+            | (Q(artifact_type="storyboard", product__isnull=False) & ~Q(product__in=("", "null")))
+            | (Q(queue_product__isnull=False) & ~Q(queue_product__in=("", "null")))
+        )
+        return Q(pk__in=scenes.values("run_id")) | Q(pk__in=artifacts.values("run_id"))
+
+
+class UploadVideoFilter(admin.SimpleListFilter):
+    title = "Видео для заливки"
+    parameter_name = "upload_video"
+
+    def lookups(self, request, model_admin):
+        return (("yes", "Есть готовое видео"), ("no", "Нет готового видео"))
+
+    def queryset(self, request, queryset):
+        if self.value() not in ("yes", "no"):
+            return queryset
+        # Check the same local files as the picker, only on explicit request.
+        artifacts = GenerationArtifact.objects.filter(
+            run__in=queryset, artifact_type__in=FINAL_VIDEO_ARTIFACT_TYPES
+        ).order_by().only("run_id", "language", "uri")
+        available = set()
+        for item in artifacts:
+            if item.run_id in available or (item.language or "").strip().lower() not in ("ru", "en"):
+                continue
+            if _publication_artifact_video_payload(item):
+                available.add(item.run_id)
+        if self.value() == "yes":
+            return queryset.filter(pk__in=available)
+        return queryset.exclude(pk__in=available)
+
+
 class RunProjectFilter(admin.SimpleListFilter):
     title = "Проект"
     parameter_name = "project"
@@ -4736,7 +4784,8 @@ class GenerationRunAdmin(admin.ModelAdmin):
     list_editable = ("is_active", "is_draft", "series", "series_video_index", "series_total_videos")
     search_fields = ("human_title", "script", "id", "series__title_ru", "series__title_en")
     list_filter = (
-        GuestRunFilter, PublishedRunFilter, RunProjectFilter, "status", "workflow_type", "language", "series", "is_draft",
+        GuestRunFilter, PublishedRunFilter, RunProjectFilter, AdvertisingRunFilter, UploadVideoFilter,
+        "status", "workflow_type", "language", "series", "is_draft",
     )
     list_per_page = 50
     list_max_show_all = 200
@@ -6842,7 +6891,10 @@ class PublicationJobAdmin(admin.ModelAdmin):
 class VideoOverviewAdmin(admin.ModelAdmin):
     list_display = ("display_title", "status", "language", "series", "created_at", "scene_count", "artifact_count")
     search_fields = ("human_title", "script", "id", "series__title_ru", "series__title_en")
-    list_filter = (GuestRunFilter, PublishedRunFilter, RunProjectFilter, "status", "language", "series")
+    list_filter = (
+        GuestRunFilter, PublishedRunFilter, RunProjectFilter, AdvertisingRunFilter, UploadVideoFilter,
+        "status", "language", "series",
+    )
     actions = (build_final_title_and_videos,)
     readonly_fields = ("id", "created_at", "script", "media_approval_overview", "video_map")
     fields = ("id", "human_title", "status", "language", "created_at", "media_approval_overview", "script", "video_map")
