@@ -32,7 +32,7 @@ from django.template.response import TemplateResponse
 from django.urls import NoReverseMatch, path, reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from django.utils.html import escape, format_html
+from django.utils.html import escape, format_html, format_html_join
 from django.utils.safestring import mark_safe
 
 from app.artifact_store import file_uri, persist_post_production_artifacts
@@ -4682,7 +4682,9 @@ class AdvertisingRunFilter(RunVisibilityFilter):
     def condition(self):
         # Older clips can have only scene metadata. Manually assembled ads
         # can have no scenes at all, just the queue reference on the files.
-        scenes = Scene.objects.alias(mode=Cast(KT("prompt_meta_json__generation_mode"), TextField())).filter(mode="advertising")
+        scenes = Scene.objects.alias(
+            mode=Cast(KT("prompt_meta_json__generation_mode"), TextField())
+        ).filter(mode="advertising")
         artifacts = GenerationArtifact.objects.filter(
             artifact_type__in=("advertising_product_reference", "storyboard", *FINAL_VIDEO_ARTIFACT_TYPES),
         ).alias(
@@ -4742,6 +4744,16 @@ class RunProjectFilter(admin.SimpleListFilter):
         return queryset
 
 
+def _verified_youtube_publications():
+    # Historical exports published before the queue have no PublicationJob.
+    # Only explicit verification records count, never a draft or delivery.
+    return GenerationArtifact.objects.filter(
+        artifact_type="verified_youtube_publication",
+        uri__startswith="https://www.youtube.com/watch?v=",
+        language__in=("ru", "en"),
+    )
+
+
 class PublishedRunFilter(RunVisibilityFilter):
     title = "Опубликованные"
     parameter_name = "published"
@@ -4757,7 +4769,8 @@ class PublishedRunFilter(RunVisibilityFilter):
         published = PublicationJob.objects.filter(status="published").alias(
             source_id=compact_id(KT("payload_json__run_id"))
         )
-        return Exists(published.filter(source_id=compact_id(Cast(OuterRef("pk"), TextField()))))
+        queued = published.filter(source_id=compact_id(Cast(OuterRef("pk"), TextField())))
+        return Q(Exists(queued)) | Q(pk__in=_verified_youtube_publications().values("run_id"))
 
 
 @admin.register(GenerationRun)
@@ -5293,7 +5306,14 @@ class GenerationRunAdmin(admin.ModelAdmin):
 
     @admin.display(description="Final videos")
     def final_videos(self, obj: GenerationRun) -> str:
-        return _final_videos_panel(obj)
+        panel = _final_videos_panel(obj)
+        links = format_html_join(
+            " · ", '<a href="{}" target="_blank" rel="noopener">{}</a>',
+            _verified_youtube_publications().filter(run_id=obj.pk).order_by("language").values_list("uri", "label"),
+        )
+        if links:
+            return format_html("<p><strong>Уже опубликовано на YouTube</strong><br>{}</p>{}", links, panel)
+        return panel
 
     @admin.display(description="Publication prep")
     def publication_prep(self, obj: GenerationRun) -> str:

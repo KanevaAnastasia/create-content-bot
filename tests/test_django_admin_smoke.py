@@ -125,6 +125,13 @@ def test_admin_run_visibility_filters(monkeypatch, tmp_path):
             assert set(visible(guest="all", published="all")) == {
                 regular, guest, published, both, cartoon, video, snapshot, transferred,
             }
+            cursor.execute("""INSERT INTO generation_artifacts (run_id, artifact_type, language, uri)
+                              VALUES (%s, 'verified_youtube_publication', 'ru', %s)""",
+                           [transferred.hex, "https://www.youtube.com/watch?v=abcdefghijk"])
+            assert visible() == [regular]
+            assert set(visible(published="only")) == {published, transferred}
+            assert visible(published="only", upload_video="yes") == [transferred]
+            cursor.execute("DELETE FROM generation_artifacts WHERE artifact_type='verified_youtube_publication'")
         transaction.set_rollback(True)
 
 
