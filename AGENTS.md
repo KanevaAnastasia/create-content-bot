@@ -1,5 +1,6 @@
 # Content Fabric Agent Rules
 
+- Treat “восстанови бота” as a request to restore all Content Fabric services unless the user narrows the scope. Check Docker and the existing PostgreSQL database, Redis, Telegram polling, both Celery workers and beat, scheduled jobs, and the local and public Django admin login pages, including the SSH tunnel. Verify live responses and queue activity before reporting recovery. Keep healthy services running and report any deferred or unavailable service.
 - Start, stop, restart, and inspect the Telegram bot only through `scripts/botctl.sh`.
 - Do not run the bot directly with `.venv/bin/python main.py` unless the user explicitly asks for a foreground debug run.
 - Do not start the bot with `launchctl`, `nohup`, PyCharm, or ad hoc shell commands from Codex.
